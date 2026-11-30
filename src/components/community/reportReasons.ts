@@ -20,8 +20,9 @@ import type { ReportReason } from "../../server/community/moderation/public";
  * *after* `OTHER` by mistake, which would demote the fallback from last; the
  * test does.
  *
- * Lives apart from `reportDialog.tsx` because Jest matches `.ts` only, and a
- * list worth pinning should not have to be pinned through a component.
+ * Lives apart from `reportDialog.tsx` so it can be tested as plain data, without
+ * rendering a dialog: a list worth pinning should not have to be pinned through
+ * a component.
  */
 const LABELS = {
   HARASSMENT: "Harassment or bullying",
