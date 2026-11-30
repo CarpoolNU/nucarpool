@@ -61,7 +61,10 @@ describe("route titles", () => {
     // make every assertion below pass.
     expect(files.map(rel).sort()).toEqual([
       "admin.tsx",
+      "community/[postId].tsx",
       "community/index.tsx",
+      "community/new.tsx",
+      "community/saved.tsx",
       "community/search.tsx",
       "community/u/[handle].tsx",
       "index.tsx",

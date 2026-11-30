@@ -1,0 +1,408 @@
+/**
+ * One post and its thread.
+ *
+ * **Every refusal here renders the same way**, because the service makes them
+ * identical on purpose: a post that is deleted, moderator-hidden, or written by
+ * someone the reader has a block with all arrive as NOT_FOUND, and telling them
+ * apart in the UI would undo the §7.2 reasoning the server implements.
+ *
+ * **Guarded on the server**, like the feed. `communityPageGuard` decides who
+ * reaches this page, so the thread's queries wait only for the post id the
+ * router hands back.
+ */
+import Link from "next/link";
+import { useRouter } from "next/router";
+import { useState } from "react";
+import { trpc } from "../../utils/trpc";
+import { COMMENT_CONTENT_MAX_LENGTH } from "../../server/community/content/domain/textLimits";
+import {
+  CommunityShell,
+  EmptyState,
+  ErrorNote,
+  ListFooter,
+} from "../../components/community/shell";
+import { listFooterState } from "../../components/community/listFooterState";
+import { readableError } from "../../components/community/readableError";
+import {
+  drainAfterReply,
+  hasMorePages,
+} from "../../components/community/drainPages";
+import {
+  AuthorActions,
+  CommentEditor,
+  PostEditor,
+} from "../../components/community/authorEdit";
+import { HandleGate } from "../../components/community/handleGate";
+import { HandleLink } from "../../components/community/handleLink";
+import { ReportControl } from "../../components/community/reportDialog";
+import { SaveButton } from "../../components/community/saveButton";
+import { timeAgo } from "../../components/community/timeAgo";
+import { VoteButton } from "../../components/community/voteButton";
+import PageTitle from "../../components/PageTitle";
+import { communityPageGuard } from "../../utils/community/pageGuard";
+
+export const getServerSideProps = communityPageGuard;
+
+const CommentComposer = ({
+  postId,
+  onPosted,
+}: {
+  postId: string;
+  onPosted: () => Promise<unknown> | void;
+}) => {
+  const [content, setContent] = useState("");
+  const create = trpc.community.comments.create.useMutation({
+    onSuccess: async () => {
+      setContent("");
+      await onPosted();
+    },
+  });
+
+  const remaining = COMMENT_CONTENT_MAX_LENGTH - content.length;
+
+  return (
+    <form
+      className="mt-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        create.mutate({ postId, content });
+      }}
+    >
+      <label htmlFor="comment" className="font-montserrat text-sm font-bold">
+        Add a reply
+      </label>
+      <textarea
+        id="comment"
+        value={content}
+        onChange={(event) => setContent(event.target.value)}
+        rows={3}
+        className="focus:border-northeastern-red mt-2 w-full rounded-md border border-gray-300 px-3 py-2 text-sm leading-relaxed focus:outline-none"
+      />
+      <div className="mt-2 flex items-center justify-between">
+        {/* The counter appears only as the limit comes into view. A permanent
+            "0 / 2000" tells a person their reply is being measured before they
+            have written anything. */}
+        <span
+          className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-400"}`}
+        >
+          {remaining <= 200 ? `${remaining} characters left` : ""}
+        </span>
+        <button
+          type="submit"
+          disabled={create.isPending || content.trim().length === 0}
+          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+        >
+          {create.isPending ? "Posting…" : "Post reply"}
+        </button>
+      </div>
+      {create.error ? <ErrorNote>{create.error.message}</ErrorNote> : null}
+    </form>
+  );
+};
+
+const PostDetail = () => {
+  const router = useRouter();
+  const utils = trpc.useUtils();
+
+  // Which of the author's own things is open for editing. The post and a reply
+  // are tracked separately rather than as one "what is open", because they are
+  // independent rows and closing one must not close the other.
+  const [editingPost, setEditingPost] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+
+  const raw = router.query.postId;
+  const postId = Array.isArray(raw) ? raw[0] : raw;
+  const enabled = typeof postId === "string";
+
+  const me = trpc.community.profiles.me.useQuery();
+  const post = trpc.community.posts.byId.useQuery(
+    { postId: postId ?? "" },
+    { enabled, retry: false },
+  );
+  // Paged, for the reason SCRUM-680 gives: a thread that fetched one page
+  // could swallow the reader's own reply if it landed past the first twenty.
+  const comments = trpc.community.comments.list.useInfiniteQuery(
+    { postId: postId ?? "" },
+    {
+      enabled,
+      retry: false,
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+    },
+  );
+
+  /**
+   * Deleting the post leaves nowhere to stand: `posts.byId` would refuse the
+   * next read, and the page would fall through to its "isn't available"
+   * state — which is true but reads as an error rather than as the thing the
+   * author just asked for. So it navigates, and `replace` rather than `push`
+   * keeps Back from returning to a post that is gone.
+   *
+   * **The feed is invalidated before the navigation**, or the author arrives at
+   * a cached feed still listing what they deleted.
+   */
+  const deletePost = trpc.community.posts.delete.useMutation({
+    onSuccess: async () => {
+      await utils.community.posts.list.invalidate();
+      await router.replace("/community");
+    },
+  });
+
+  const deleteComment = trpc.community.comments.delete.useMutation();
+
+  if (!postId) {
+    return <CommunityShell />;
+  }
+
+  if (post.error) {
+    return (
+      <CommunityShell>
+        <EmptyState heading="This post isn't available">
+          It may have been removed.{" "}
+          <Link href="/community" className="underline">
+            Back to the community
+          </Link>
+        </EmptyState>
+      </CommunityShell>
+    );
+  }
+
+  if (!post.data) {
+    return (
+      <CommunityShell>
+        <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+      </CommunityShell>
+    );
+  }
+
+  const commentPages = comments.data?.pages ?? [];
+  const commentRows = commentPages.flatMap((page) => page.comments);
+  const commentFooter = listFooterState({
+    isLoading: comments.isLoading,
+    isFetchingNextPage: comments.isFetchingNextPage,
+    hasNextPage: comments.hasNextPage,
+    itemCount: commentRows.length,
+    pagesLoaded: commentPages.length,
+    // The post's own refusal is handled above; this is the thread's, which is
+    // a separate query and was going unread. "No replies yet. Be the first."
+    // over a thread that failed to load is the one place in the module where
+    // the false empty invites a *write* — a reply duplicating one already
+    // there, which is the SCRUM-691 failure arrived at from the other side.
+    error: readableError(comments.error?.message),
+  });
+
+  const isMember = me.data !== null && me.data !== undefined;
+  const refresh = async () => {
+    // Invalidation refetches the pages already held, and a new reply is on the
+    // last one — so on a thread the reader has not paged through, their own
+    // reply would be absent from every page on screen. Drain forward to it.
+    //
+    // **The seed is read back out of the cache, not off `comments`.** This
+    // closure was built in an earlier render and the result it captured still
+    // describes the thread as it was before the reply (SCRUM-691); the
+    // refetched pages the invalidation just wrote are the current ones.
+    await drainAfterReply(
+      async () => {
+        await Promise.all([
+          utils.community.posts.byId.invalidate({ postId }),
+          utils.community.comments.list.invalidate({ postId }),
+        ]);
+
+        const refetched = utils.community.comments.list.getInfiniteData({
+          postId,
+        });
+        return { hasNextPage: hasMorePages(refetched?.pages) };
+      },
+      async () => {
+        const result = await comments.fetchNextPage();
+        return { hasNextPage: result.hasNextPage };
+      },
+    );
+  };
+
+  return (
+    <CommunityShell>
+      <Link href="/community" className="text-sm text-gray-500 hover:underline">
+        Back to the community
+      </Link>
+
+      <article className="mt-4 flex gap-3">
+        <VoteButton
+          postId={post.data.id}
+          voteCount={post.data.voteCount}
+          viewerHasVoted={post.data.viewerHasVoted}
+          canVote={isMember}
+          onChanged={() => utils.community.posts.byId.invalidate({ postId })}
+        />
+
+        <div className="min-w-0 flex-1">
+          {editingPost ? null : (
+            <h1 className="font-montserrat text-xl leading-tight font-bold">
+              {post.data.title}
+            </h1>
+          )}
+          <p className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
+            <HandleLink handle={post.data.author.handle} />
+            <span className="rounded bg-gray-100 px-1.5 py-0.5">
+              {post.data.categorySlug}
+            </span>
+            <span>{timeAgo(post.data.dateCreated)}</span>
+            {post.data.edited ? <span>edited</span> : null}
+            <SaveButton
+              postId={post.data.id}
+              viewerHasSaved={post.data.viewerHasSaved}
+              canSave={isMember}
+              onChanged={() =>
+                utils.community.posts.byId.invalidate({ postId })
+              }
+            />
+            {/* **No report control on your own post.** Reporting yourself files
+                a real row a moderator then has to read, and the author of a
+                post they want gone has Delete one button along. */}
+            {post.data.viewerIsAuthor ? null : (
+              <ReportControl
+                targetType="POST"
+                targetId={post.data.id}
+                canReport={isMember}
+              />
+            )}
+            {post.data.viewerIsAuthor && !editingPost ? (
+              <AuthorActions
+                noun="post"
+                busy={deletePost.isPending}
+                onEdit={() => setEditingPost(true)}
+                onDelete={() => deletePost.mutate({ postId })}
+              />
+            ) : null}
+          </p>
+          {deletePost.error ? (
+            <ErrorNote>{deletePost.error.message}</ErrorNote>
+          ) : null}
+          {editingPost ? (
+            <div className="mt-4">
+              <PostEditor
+                post={post.data}
+                onSaved={() =>
+                  utils.community.posts.byId.invalidate({ postId })
+                }
+                onCancel={() => setEditingPost(false)}
+              />
+            </div>
+          ) : (
+            /* `whitespace-pre-wrap`, not a markdown renderer. The content
+               column is `VARCHAR` plain text and rendering it as markup would
+               be an injection surface for a feature nobody asked for. */
+            <p className="mt-4 text-base leading-relaxed whitespace-pre-wrap text-gray-800">
+              {post.data.content}
+            </p>
+          )}
+        </div>
+      </article>
+
+      <section className="mt-10 border-t border-gray-200 pt-6">
+        <h2 className="font-montserrat text-sm font-bold">
+          {post.data.commentCount === 1
+            ? "1 reply"
+            : `${post.data.commentCount} replies`}
+        </h2>
+
+        {commentFooter.kind === "loading" ? (
+          <p className="mt-4 text-sm text-gray-500">Loading replies…</p>
+        ) : commentFooter.kind === "error" ? (
+          // The count in the heading above comes from the post, which loaded,
+          // so a reader who sees "3 replies" over this can tell that the three
+          // exist and that this page has not got them.
+          <ErrorNote>{commentFooter.message}</ErrorNote>
+        ) : commentFooter.kind === "empty" ? (
+          <p className="mt-4 text-sm text-gray-500">
+            No replies yet. Be the first.
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y divide-gray-100">
+            {commentRows.map((comment) => (
+              <li key={comment.id} className="py-4">
+                <p className="flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
+                  <HandleLink handle={comment.author.handle} />
+                  <span>{timeAgo(comment.dateCreated)}</span>
+                  {comment.edited ? <span>edited</span> : null}
+                  {/* No report control on your own reply — see the post's. */}
+                  {comment.viewerIsAuthor ? null : (
+                    <ReportControl
+                      targetType="COMMENT"
+                      targetId={comment.id}
+                      canReport={isMember}
+                    />
+                  )}
+                  {comment.viewerIsAuthor && editingCommentId !== comment.id ? (
+                    <AuthorActions
+                      noun="reply"
+                      // Scoped to the row being deleted. A shared `isPending`
+                      // would grey out every reply the author wrote while one
+                      // of them was being removed.
+                      busy={
+                        deleteComment.isPending &&
+                        deleteComment.variables?.commentId === comment.id
+                      }
+                      onEdit={() => setEditingCommentId(comment.id)}
+                      onDelete={() =>
+                        deleteComment.mutate(
+                          { commentId: comment.id },
+                          // The thread *and* the post: `commentCount` moves
+                          // with the row, so the heading above would otherwise
+                          // keep counting a reply that is gone.
+                          { onSuccess: () => refresh() },
+                        )
+                      }
+                    />
+                  ) : null}
+                </p>
+                {deleteComment.error &&
+                deleteComment.variables?.commentId === comment.id ? (
+                  <ErrorNote>{deleteComment.error.message}</ErrorNote>
+                ) : null}
+                {editingCommentId === comment.id ? (
+                  <CommentEditor
+                    comment={comment}
+                    onSaved={() =>
+                      utils.community.comments.list.invalidate({ postId })
+                    }
+                    onCancel={() => setEditingCommentId(null)}
+                  />
+                ) : (
+                  <p className="mt-1 text-sm leading-relaxed whitespace-pre-wrap text-gray-800">
+                    {comment.content}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <ListFooter
+          state={commentFooter}
+          onLoadMore={() => comments.fetchNextPage()}
+          endNote="That's every reply."
+        />
+
+        {isMember ? (
+          <CommentComposer postId={postId} onPosted={refresh} />
+        ) : (
+          <div className="mt-6">
+            <HandleGate reason="reply" onClaimed={refresh} />
+          </div>
+        )}
+      </section>
+    </CommunityShell>
+  );
+};
+
+// Outside `PostDetail` so each of its returns has the title. It is static on
+// purpose: `pageTitle.test.ts` refuses a dynamic one, so the post's own title
+// is not in it.
+const PostDetailPage = () => (
+  <>
+    <PageTitle page="Community Post" />
+    <PostDetail />
+  </>
+);
+
+export default PostDetailPage;
