@@ -7,6 +7,9 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { useEffect, useRef, type ReactNode } from "react";
 import { SEARCH_TERM_MAX_LENGTH } from "../../server/community/content/domain/searchTerm";
+import Header from "../Header";
+import { MOBILE_NAV_SPACE } from "../../utils/breakpoints";
+import useIsMobile from "../../utils/useIsMobile";
 import { readFeedView, searchSubmitHref } from "./feedView";
 import type { ListFooterState } from "./listFooterState";
 
@@ -74,14 +77,45 @@ export const SearchBox = () => {
  * One column rather than a sidebar layout, because the only navigation this
  * product has is a category filter that belongs above the thing it filters. A
  * sidebar would be chrome built for a hierarchy that does not exist.
+ *
+ * **The app's own `Header` sits above it (SCRUM-762)**, so a reader on
+ * Community can get back to the map. The other option was a "back to map"
+ * link inside this chrome. The Header was chosen because it is what every
+ * other signed-in page has: the red bar with a Map button on desktop, and the
+ * bottom navigation on a phone, with Community lit. A link here would have
+ * left Community as the only page in the app without that navigation.
+ *
+ * The Header and the scrolling column are a flex column, so the column takes
+ * whatever height the bar leaves. On a phone the bar is `position: fixed` at
+ * the bottom instead, and the column reserves `MOBILE_NAV_SPACE` under its
+ * content so the last post is not hidden behind it. That reservation follows
+ * `useIsMobile`, the same check that decides whether `Header` draws the bottom
+ * bar at all, so the two cannot disagree at any width.
  */
 export const CommunityShell = ({
   children,
 }: {
   /** Optional, so a page can render the frame while its first query resolves. */
   children?: ReactNode;
-}) => (
-  <div className="font-lato h-full overflow-y-auto bg-white text-gray-900">
+}) => {
+  const isMobile = useIsMobile();
+
+  return (
+    <div className="font-lato flex h-full flex-col bg-white text-gray-900">
+      <Header community />
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        style={isMobile ? { paddingBottom: MOBILE_NAV_SPACE } : undefined}
+      >
+        <CommunityChrome>{children}</CommunityChrome>
+      </div>
+    </div>
+  );
+};
+
+/** Community's own header, search box and reading column. */
+const CommunityChrome = ({ children }: { children?: ReactNode }) => (
+  <>
     <header className="border-b border-gray-200">
       <div className="mx-auto flex max-w-2xl items-baseline justify-between px-4 py-4">
         <Link
@@ -118,7 +152,7 @@ export const CommunityShell = ({
     </header>
 
     <main className="mx-auto max-w-2xl px-4 pt-6 pb-16">{children}</main>
-  </div>
+  </>
 );
 
 /**

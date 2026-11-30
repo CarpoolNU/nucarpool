@@ -2131,7 +2131,7 @@ const MOBILE_NAV_ITEM_CSS = `
   justify-content: center;
   height: 100%;
   padding: 8px 0;
-  width: 25%;
+  width: 20%;
   background: none;
   border: none;
   color: inherit;
@@ -2157,7 +2157,8 @@ const mobileNavActiveUnderline: LayoutFixture = {
   viewportWidth: 375,
   viewportHeight: 667,
   /* No horizontal chain: the defect and the fix are both vertical, and the
-     item's width (25% of the bar) is unrelated to either. */
+     item's width (20% of the bar since SCRUM-762, 25% before) is unrelated
+     to either. */
   insets: [],
   markup: `
     <style>
@@ -2211,7 +2212,7 @@ const mobileNavActiveUnderline: LayoutFixture = {
     {
       file: "src/components/Header.tsx",
       className:
-        "  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 8px 0;\n  width: 25%;",
+        "  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 8px 0;\n  width: 20%;",
     },
     {
       file: "src/components/Header.tsx",
@@ -2238,15 +2239,17 @@ const mobileNavActiveUnderline: LayoutFixture = {
 
 /**
  * This fixture: the same `MobileNav`/`MobileNavItem` pair above, all
- * four real tabs, at a landscape phone (667x375) with a horizontal
- * safe-area-inset applied.
+ * five real items, at a landscape phone (667x375) with a horizontal
+ * safe-area-inset applied. Four until SCRUM-762 added Community, which is
+ * when the item width went from 25% to 20% and the AFTER figures below were
+ * measured again.
  *
  * `viewport-fit=cover` opts every page into drawing under a notched or
  * Dynamic Island iPhone's sensor housing, so `MobileNav` reads all three of
  * `env(safe-area-inset-bottom)`, `-left` and `-right`. In portrait the
  * horizontal insets are 0, so only the bottom one is observable there; in
  * landscape a notched iPhone reports roughly 44px on whichever side the
- * housing rotated to, and the four `space-around` tabs need that inset to
+ * housing rotated to, and the five `space-around` items need that inset to
  * stay clear of it.
  *
  * Same reasoning as `mobileNavActiveUnderline` above for why one fixture
@@ -2262,7 +2265,7 @@ const mobileNavActiveUnderline: LayoutFixture = {
 const mobileNavHorizontalSafeArea: LayoutFixture = {
   name: "mobile-nav-horizontal-safe-area",
   summary:
-    "The mobile bottom nav's four tabs against a left/right safe-area inset in landscape",
+    "The mobile bottom nav's five items against a left/right safe-area inset in landscape",
   source: "src/components/Header.tsx:131",
   issue: "SCRUM-530",
   viewportWidth: 667,
@@ -2300,6 +2303,12 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
       <button type="button" data-probe="item-3">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
+          <span style="font-size: 12px; font-weight: 500;">Community</span>
+        </span>
+      </button>
+      <button type="button" data-probe="item-4">
+        <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
+        <span style="position: relative; display: block;">
           <span style="font-size: 12px; font-weight: 500;">Profile</span>
         </span>
       </button>
@@ -2311,12 +2320,15 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
       "[data-probe='nav']",
       "[data-probe='item-0']",
       "[data-probe='item-3']",
+      "[data-probe='item-4']",
     ],
   },
   recorded: [
-    "0px inset (no CDP override) at 667x375: nav rect left 0 / right 667, height 60. item-0 left 0 / right 166.75. item-3 left 500.25 / right 667. Identical whether measured before or after this fix - the zero-inset control the criteria require.",
-    "AFTER, 44px left / 34px bottom (housing rotated to the left edge, home indicator band at the reduced landscape height the earlier fixture already accounts for vertically): nav rect left 0 / right 667 - the bar's own box, and therefore its background, still spans the full viewport and covers the housing band. item-0 left 44 / right 199.75, width 155.75 - entirely inside the safe content box `[44, 667]` and well clear of the 44px WCAG/HIG floor. item-3 left 511.25 / right 667, also entirely inside.",
-    "AFTER, 44px right / 34px bottom (housing rotated to the right edge): item-0 left 0 / right 155.75 - unaffected side, unchanged shape. item-3 left 467.25 / right 623, entirely inside the safe content box `[0, 623]`.",
+    "SCRUM-762, five items at 20% each. 0px inset (no CDP override) at 667x375: nav rect left 0 / right 667, height 60. Every item 133.4 wide and 59 tall: item-0 left 0 / right 133.4, item-3 (Community) left 400.2 / right 533.6, item-4 (Profile) left 533.6 / right 667.",
+    "SCRUM-762, 44px left / 34px bottom: nav rect left 0 / right 667, height 94 - still the full viewport. Every item 124.59 wide: item-0 left 44 / right 168.59, item-4 left 542.4 / right 666.99. All five sit inside the safe content box `[44, 667]` and far above the 44px floor.",
+    "SCRUM-762, 44px right / 34px bottom: item-0 left 0 / right 124.59, item-4 left 498.4 / right 622.99, inside the safe content box `[0, 623]`.",
+    "SCRUM-762, portrait with no inset, to check the labels fit a fifth of the bar. At 375x667 each item is 75 wide. At 320x568 each is 64 wide, and the widest label, Community, measures 66.05 - 2px wider than its item, so it spills about 1px into the empty padding on each side. The neighbouring labels are 56.13 (My Group) and 37.44 (Profile), so about 3px of space remains between My Group and Community. Measured in this harness's fallback font, not the app's webfont, so the real figure may differ slightly. The other labels: Explore 43.25, Requests 53.73.",
+    "SCRUM-530, four items at 25% each (superseded above, kept for the BEFORE entry below). 0px inset: item-0 left 0 / right 166.75, item-3 left 500.25 / right 667. 44px left / 34px bottom: item-0 left 44 / right 199.75, item-3 left 511.25 / right 667. 44px right / 34px bottom: item-0 left 0 / right 155.75, item-3 left 467.25 / right 623.",
     "BEFORE (the defect, reproduced by removing this fixture's `padding-right`/`padding-left` and restoring the single `padding: 0px 0;` MobileNav used to declare): 44px left / 34px bottom at 667x375 - item-0 left 0 / right 166.75, **unmoved by the inset**, because nothing in the unfixed CSS read it. 44px of that tab's 166.75px width sits under the housing band. 44px right / 34px bottom: item-3 left 500.25 / right 667, the same 44px of its width under the housing on the opposite edge. The bar's own rect was already full-width before the fix, so the background-coverage half of the criteria held even before this ticket - only the items were wrong.",
   ],
   reproduces: [
@@ -2338,7 +2350,7 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
     },
     {
       file: "src/components/Header.tsx",
-      className: "width: 25%;",
+      className: "width: 20%;",
     },
   ],
 };

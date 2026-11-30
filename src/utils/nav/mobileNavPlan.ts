@@ -19,7 +19,10 @@
  * guard nothing, so no `beforeunload` fallback is needed.
  */
 
-/** The three destinations the bottom navigation can reach besides the profile. */
+/**
+ * The three map-page tabs the bottom navigation can reach. The profile and
+ * Community are the other two items, and both are routes of their own.
+ */
 export type NavTab = "explore" | "requests" | "mygroup";
 
 const NAV_TABS: readonly NavTab[] = ["explore", "requests", "mygroup"];
@@ -36,15 +39,41 @@ export const isNavTab = (option: string): option is NavTab =>
  */
 export const tabHref = (tab: NavTab): string => `/?tab=${tab}`;
 
+/**
+ * A bottom-navigation item that is a route of its own rather than a sidebar
+ * tab on the map page (SCRUM-762).
+ *
+ * Kept out of `NavTab` on purpose. Everything that accepts a `NavTab` means
+ * "a view of the map page reached through `/?tab=`": `isNavTab`,
+ * `isNavItemDisabled`, `Header`'s `?tab=` effect and `setSidebar`. Community is
+ * none of those, so widening that union would make each of them accept a value
+ * it cannot handle.
+ */
+export type NavRoute = "community";
+
+/** Where the Community item goes once the flag is on. */
+export const COMMUNITY_HREF = "/community";
+
+/** Whether `pathname` is one of the Community pages. */
+export const isCommunityPath = (pathname: string): boolean =>
+  pathname === COMMUNITY_HREF || pathname.startsWith(`${COMMUNITY_HREF}/`);
+
 export type MobileNavPlan =
   /** Ask the page's unsaved-changes guard first; it navigates when ready. */
-  | { kind: "guard"; href: string; tab: NavTab }
+  | { kind: "guard"; href: string; tab: NavTab | NavRoute }
   /** Leave the profile page with a full page load. */
-  | { kind: "hardNavigate"; href: string; tab: NavTab }
+  | { kind: "hardNavigate"; href: string; tab: NavTab | NavRoute }
   /** Client-side tab switch, staying on the map page. */
   | { kind: "switchTab"; tab: NavTab; reselected: boolean }
   /** Go to the profile page. */
   | { kind: "openProfile" }
+  /** Client-side push to a route of its own, from anywhere but the profile page. */
+  | { kind: "openRoute"; href: string }
+  /**
+   * Community while its flag is off: tell the user it is coming and stay
+   * put. No navigation, so no guard either - nothing is being left.
+   */
+  | { kind: "comingSoon" }
   /** An option the bottom navigation does not handle. */
   | { kind: "ignore" };
 
@@ -63,20 +92,42 @@ export type MobileNavPlan =
  *   `reselected`, tapping My Group again while its sheet sits collapsed (from
  *   the header's Close button) would do nothing at all; only leaving for
  *   another tab and back would reopen it.
+ * @param communityEnabled `NEXT_PUBLIC_COMMUNITY_ENABLED`, passed in rather
+ *   than read here so this stays pure. While it is off the Community item is
+ *   still shown but only announces itself: `/community` is a 404 until the
+ *   flag is on, so navigating there would be a dead end.
  */
 export function planMobileNav({
   option,
   pathname,
   hasUnsavedGuard,
   currentTab,
+  communityEnabled,
 }: {
   option: string;
   pathname: string;
   hasUnsavedGuard: boolean;
   currentTab?: string;
+  communityEnabled: boolean;
 }): MobileNavPlan {
   if (option === "profile") {
     return { kind: "openProfile" };
+  }
+
+  if (option === "community") {
+    if (!communityEnabled) {
+      return { kind: "comingSoon" };
+    }
+
+    if (!pathname.includes("/profile")) {
+      return { kind: "openRoute", href: COMMUNITY_HREF };
+    }
+
+    // Leaving the profile page, so the same two plans the tabs get below: ask
+    // the guard first when there is one, and leave with a full page load.
+    return hasUnsavedGuard
+      ? { kind: "guard", href: COMMUNITY_HREF, tab: "community" }
+      : { kind: "hardNavigate", href: COMMUNITY_HREF, tab: "community" };
   }
 
   if (!isNavTab(option)) {
@@ -113,7 +164,7 @@ export function planMobileNav({
  * render with nothing selected, which a value drawn only from `NavTab` could
  * not express.
  */
-export type ActiveNavItem = NavTab | "profile" | null;
+export type ActiveNavItem = NavTab | NavRoute | "profile" | null;
 
 /**
  * @param pathname the current route. `includes` rather than equality, matching
@@ -143,6 +194,12 @@ export function activeMobileNavItem({
 }): ActiveNavItem {
   if (pathname.includes("/profile")) {
     return "profile";
+  }
+
+  // A route, like the profile page, so the URL decides it rather than
+  // whichever tab was tapped last.
+  if (isCommunityPath(pathname)) {
+    return "community";
   }
 
   // Before the group modal, so that opening it on the admin page - which has

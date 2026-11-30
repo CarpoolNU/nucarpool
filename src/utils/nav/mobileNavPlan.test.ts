@@ -23,9 +23,15 @@ import {
  */
 
 const from =
-  (pathname: string, hasUnsavedGuard = true) =>
+  (pathname: string, hasUnsavedGuard = true, communityEnabled = false) =>
   (option: string, currentTab?: string) =>
-    planMobileNav({ option, pathname, hasUnsavedGuard, currentTab });
+    planMobileNav({
+      option,
+      pathname,
+      hasUnsavedGuard,
+      currentTab,
+      communityEnabled,
+    });
 
 describe("planMobileNav — leaving the profile page", () => {
   const onProfile = from("/profile");
@@ -125,11 +131,91 @@ describe("planMobileNav — elsewhere", () => {
   });
 });
 
+/**
+ * Community, a route of its own rather than a map tab (SCRUM-762).
+ *
+ * While the flag is off the item is shown and only announces itself, because
+ * `/community` is a 404 until the flag is on. While it is on, the item obeys
+ * the same profile-page rule as the tabs: ask the guard first, then leave
+ * with a full page load.
+ */
+describe("planMobileNav — Community", () => {
+  describe("with the flag off", () => {
+    it.each(["/", "/admin", "/profile", "/profile/setup"])(
+      "only announces it is coming soon on %s",
+      (pathname) => {
+        expect(from(pathname, true, false)("community")).toEqual({
+          kind: "comingSoon",
+        });
+      },
+    );
+
+    it("does not consult the guard on the profile page, because nothing is left", () => {
+      // `comingSoon` is the whole plan: no href, so the caller has nothing to
+      // hand `checkChanges` and the modal cannot appear.
+      expect(from("/profile", true, false)("community")).not.toHaveProperty(
+        "href",
+      );
+    });
+  });
+
+  describe("with the flag on", () => {
+    it("pushes to /community from anywhere but the profile page", () => {
+      for (const pathname of ["/", "/admin", "/community/[postId]"]) {
+        expect(from(pathname, true, true)("community")).toEqual({
+          kind: "openRoute",
+          href: "/community",
+        });
+      }
+    });
+
+    it("asks the unsaved-changes guard first when leaving the profile page", () => {
+      expect(from("/profile", true, true)("community")).toEqual({
+        kind: "guard",
+        href: "/community",
+        tab: "community",
+      });
+    });
+
+    it("treats a nested profile route as the profile page", () => {
+      expect(from("/profile/setup", true, true)("community").kind).toBe(
+        "guard",
+      );
+    });
+
+    it("leaves the profile page with a full load when no guard is supplied", () => {
+      expect(from("/profile", false, true)("community")).toEqual({
+        kind: "hardNavigate",
+        href: "/community",
+        tab: "community",
+      });
+    });
+  });
+
+  it("leaves the tabs' plans unchanged by the flag", () => {
+    // The flag is about Community alone. A tab press must plan the same
+    // whichever way it is set.
+    for (const option of ["explore", "requests", "mygroup", "profile"]) {
+      for (const pathname of ["/", "/profile"]) {
+        expect(from(pathname, true, true)(option)).toEqual(
+          from(pathname, true, false)(option),
+        );
+      }
+    }
+  });
+});
+
 describe("isNavTab and tabHref", () => {
   it("accepts exactly the three tabs", () => {
     expect(["explore", "requests", "mygroup"].every(isNavTab)).toBe(true);
     expect(isNavTab("profile")).toBe(false);
     expect(isNavTab("")).toBe(false);
+  });
+
+  it("does not accept Community, which is a route and not a map tab", () => {
+    // Everything that takes a `NavTab` means a view of the map page reached
+    // through `/?tab=`. Community accepted here would reach `setSidebar`.
+    expect(isNavTab("community")).toBe(false);
   });
 
   it("builds the href the destination page reads back", () => {
@@ -176,6 +262,21 @@ describe("activeMobileNavItem", () => {
     expect(active({ pathname: "/profile", displayGroup: true })).toBe(
       "profile",
     );
+  });
+
+  it("lights Community on every Community page, whatever was last tapped", () => {
+    for (const pathname of [
+      "/community",
+      "/community/[postId]",
+      "/community/new",
+      "/community/u/[handle]",
+    ]) {
+      expect(active({ pathname, lastTapped: "requests" })).toBe("community");
+    }
+  });
+
+  it("does not take a path that only starts with the same letters for Community", () => {
+    expect(active({ pathname: "/communityguidelines" })).not.toBe("community");
   });
 
   it("reflects the group modal on the map page", () => {
@@ -251,6 +352,10 @@ describe("isNavItemDisabled", () => {
     for (const option of ["explore", "requests", "mygroup", "profile"]) {
       expect(isNavItemDisabled({ option })).toBe(false);
     }
+  });
+
+  it("leaves Community live, because it is a page and not a view of the map", () => {
+    expect(whenBlocked("community")).toBe(false);
   });
 
   it("does not grey out an id the bar does not handle", () => {

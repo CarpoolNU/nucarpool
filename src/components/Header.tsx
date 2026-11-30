@@ -30,15 +30,19 @@ import {
 } from "../utils/breakpoints";
 import {
   activeMobileNavItem,
+  COMMUNITY_HREF,
   isNavItemDisabled,
   planMobileNav,
   type NavTab,
 } from "../utils/nav/mobileNavPlan";
 import { type UnsavedChangesGuard } from "../utils/profile/signOutWithGuard";
+import { browserEnv } from "../utils/env/browser";
+import { showCommunityComingSoon } from "../utils/community/comingSoon";
 import {
   HiOutlineMap,
   HiOutlineChatAlt2,
   HiOutlineUserGroup,
+  HiOutlineNewspaper,
   HiOutlineUser,
 } from "react-icons/hi";
 
@@ -159,6 +163,11 @@ const MobileNav = styled.div`
 // flexbox lets that overflow bleed into the padding rather than past the box
 // itself - so nothing here depends on the label wrapper's inherited
 // line-height either.
+//
+// `width: 20%` is one fifth each: Explore, Requests, My Group, Community and
+// Profile. It was 25% until SCRUM-762 added Community as the fifth item.
+// `layoutFixtures.ts` copies this block for two measured fixtures, so a change
+// here means measuring them again.
 const MobileNavItem = styled.button<{ $active: boolean }>`
   display: flex;
   flex-direction: column;
@@ -166,7 +175,7 @@ const MobileNavItem = styled.button<{ $active: boolean }>`
   justify-content: center;
   height: 100%;
   padding: 8px 0;
-  width: 25%;
+  width: 20%;
   background: none;
   border: none;
   color: inherit;
@@ -370,6 +379,12 @@ interface HeaderProps {
   signIn?: boolean;
   profile?: boolean;
   /**
+   * Set by `CommunityShell`, so the header on a Community page underlines
+   * Community and offers a Map button back, the way the profile page's header
+   * does. SCRUM-762.
+   */
+  community?: boolean;
+  /**
    * The profile page's unsaved-changes guard. Given the navigation the header
    * wants to perform, it either runs it immediately or shows `UnsavedModal`
    * and runs it after the user decides.
@@ -470,6 +485,30 @@ const Header = (props: HeaderProps) => {
     }
   };
 
+  /**
+   * The desktop Community button.
+   *
+   * While the flag is off it only shows the coming-soon toast:
+   * `/community` is a 404 until then, so there is nowhere to go yet.
+   *
+   * With the flag on it is a plain `router.push`, the same as
+   * `handleAdminClick` above and for the same reason. On `/profile`,
+   * `useUnsavedChangesGuard` intercepts the push at the router, so the
+   * unsaved-changes modal still appears without a guard call here.
+   */
+  const handleCommunityClick = async () => {
+    if (!browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED) {
+      showCommunityComingSoon();
+      return;
+    }
+    setIsLoading(true);
+    try {
+      await router.push(COMMUNITY_HREF);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleMapClick = async () => {
     if (props.checkChanges) {
       await props.checkChanges(async () => {
@@ -503,17 +542,24 @@ const Header = (props: HeaderProps) => {
    * SCRUM-712.
    */
   const handleMobileNavClick = (option: string) => {
-    // Set before the guard runs, and harmless there: `renderMobileNav` pins
-    // the highlight to "profile" whenever the route is the profile page, so a
-    // cancelled modal cannot leave a tab lit that was never reached.
-    setActiveNav(option);
-
     const plan = planMobileNav({
       option,
       pathname: router.pathname,
       hasUnsavedGuard: props.checkChanges !== undefined,
       currentTab: props.data?.sidebarValue,
+      communityEnabled: browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED,
     });
+
+    // Coming soon goes nowhere, so it must not move the highlight either.
+    if (plan.kind === "comingSoon") {
+      showCommunityComingSoon();
+      return;
+    }
+
+    // Set before the guard runs, and harmless there: `renderMobileNav` pins
+    // the highlight to "profile" whenever the route is the profile page, so a
+    // cancelled modal cannot leave a tab lit that was never reached.
+    setActiveNav(option);
 
     // The full page load the profile page needs, deliberately not run until
     // the guard below has had its say.
@@ -547,6 +593,10 @@ const Header = (props: HeaderProps) => {
 
       case "openProfile":
         void router.push("/profile");
+        return;
+
+      case "openRoute":
+        void router.push(plan.href);
         return;
 
       case "ignore":
@@ -716,6 +766,12 @@ const Header = (props: HeaderProps) => {
         testId: "mygroup-sidebar",
       },
       {
+        id: "community",
+        icon: <HiOutlineNewspaper />,
+        label: "Community",
+        testId: "community-sidebar",
+      },
+      {
         id: "profile",
         icon: <HiOutlineUser />,
         label: "Profile",
@@ -782,6 +838,36 @@ const Header = (props: HeaderProps) => {
     );
   };
 
+  /**
+   * The desktop Community button, rendered on every signed-in desktop header
+   * (the map, profile, admin and Community pages).
+   *
+   * **Outside `renderSidebarOptions`, so the inactive blocker does not disable
+   * it.** That is the rule `isNavItemDisabled` states for the mobile bar: only
+   * the map tabs go dead, because only they are views of the map the blocker
+   * covers. Community is a page of its own, the same as the profile.
+   *
+   * Styled like the profile page's Map and Admin buttons rather than the map
+   * tabs, because it is a route and not a tab. It is underlined on Community's
+   * own pages, the same way the active map tab is marked.
+   */
+  const renderCommunityButton = () => {
+    if (props.signIn) return null;
+    return (
+      <button
+        type="button"
+        onClick={handleCommunityClick}
+        aria-current={props.community ? "page" : undefined}
+        data-testid="community-desktop"
+        className={`rounded-xl pr-10 text-xl font-medium text-white ${
+          props.community ? "underline underline-offset-8" : ""
+        }`}
+      >
+        Community
+      </button>
+    );
+  };
+
   if (isMobile && !props.signIn) {
     return (
       <>
@@ -816,6 +902,7 @@ const Header = (props: HeaderProps) => {
             >
               Home
             </button>
+            {renderCommunityButton()}
             {!props.signIn && (
               <DropDownMenu checkChanges={props.checkChanges} />
             )}
@@ -841,6 +928,19 @@ const Header = (props: HeaderProps) => {
                 )}
               </div>
             )}
+            {/* The way back to the map from Community, the same button the
+                profile page has. No guard to consult: Community has no edits
+                that a navigation could lose. */}
+            {props.community && (
+              <button
+                type="button"
+                onClick={handleMapClick}
+                className="rounded-xl pr-10 text-xl font-medium text-white"
+              >
+                Map
+              </button>
+            )}
+            {renderCommunityButton()}
             {/* The guard reaches the dropdown's Sign Out the same way it
                 reaches the Map button above: `undefined` everywhere except
                 `/profile`, which is the only page with edits to lose. */}
