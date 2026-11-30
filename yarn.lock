@@ -1086,10 +1086,10 @@
     "@tanstack/react-virtual" "^3.13.9"
     use-sync-external-store "^1.5.0"
 
-"@hookform/resolvers@7.0.6":
-  version "7.0.6"
-  resolved "https://registry.yarnpkg.com/@hookform/resolvers/-/resolvers-7.0.6.tgz#c5a489b153989670bec2824dc5f2e29cf305d21c"
-  integrity sha512-LSTMwW4tmRWtM7pS5HkSqahi71USbhrmjc9pNHNa7UyYTbKIK/e0G1EAw6xsEnp9GahTjXhunxRJp0Bd8E6NZA==
+"@hookform/resolvers@7.0.8":
+  version "7.0.8"
+  resolved "https://registry.yarnpkg.com/@hookform/resolvers/-/resolvers-7.0.8.tgz#580a251b31002460189ca76ffe94409a7dbe0a77"
+  integrity sha512-44+R4PUy3MWIBJR4sOjW0bZaz+H81k26urkTYeXAvEa8h45ueHrvQpZR/96iyLOobL6/yO0BJTaRPwwyDlL1/A==
   dependencies:
     "@standard-schema/utils" "^0.3.0"
 
@@ -6473,10 +6473,10 @@ map-obj@^4.0.0:
   resolved "https://registry.npmjs.org/map-obj/-/map-obj-4.3.0.tgz"
   integrity sha512-hdN1wVrZbb29eBGiGjJbeP8JbKjq1urkHJ/LIP/NY48MZ1QVXUsQBV1G1zvYFHn1XE06cwjBsOI2K3Ulnj1YXQ==
 
-mapbox-gl@^3.35.0:
-  version "3.35.0"
-  resolved "https://registry.yarnpkg.com/mapbox-gl/-/mapbox-gl-3.35.0.tgz#b8fbd1c5d53ffe39a601061c8c4332ab41af3fbf"
-  integrity sha512-kMe3klYmwU8Lw9kPU2tB/AKDcYUfPrhkQU/M67FiYgFDn7rCBllLU4XbUhnUoRjPyIaB7HVT63EO8jbzhoKGMA==
+mapbox-gl@^3.35.2:
+  version "3.35.2"
+  resolved "https://registry.yarnpkg.com/mapbox-gl/-/mapbox-gl-3.35.2.tgz#25732ccb71a3a3a68a5a5b09a2837b1261e98a4a"
+  integrity sha512-xM+0319FNTS2iOxl0Jelousi31L+ckzOxaXKkIlelanSe2jMlRRNVv3ESezPj6eUGlTDrfaxefk5QM6wQ3ICgg==
 
 math-intrinsics@^1.1.0:
   version "1.1.0"
@@ -6596,10 +6596,10 @@ mitt@^3.0.0:
   resolved "https://registry.npmjs.org/mitt/-/mitt-3.0.1.tgz"
   integrity sha512-vKivATfr97l2/QBCYAkXYDbrIWPM2IIKEl7YPhjCvKlG3kE2gm+uBo6nEXK3M5/Ffh/FLpKExzOQ3JJoJGFKBw==
 
-mixpanel-browser@*, mixpanel-browser@2.85.0:
-  version "2.85.0"
-  resolved "https://registry.yarnpkg.com/mixpanel-browser/-/mixpanel-browser-2.85.0.tgz#960a04d914a87c41c485b695f28d30f6a0e94e43"
-  integrity sha512-8W9xHj/ki39FtFFIrZh3k4zwB68m1set4cbiZTcGYheGx9vCt1fS3M1tBNlSz74dHej024orjfgWSY5e51KPTQ==
+mixpanel-browser@*, mixpanel-browser@2.86.0:
+  version "2.86.0"
+  resolved "https://registry.yarnpkg.com/mixpanel-browser/-/mixpanel-browser-2.86.0.tgz#031ddd42356c32720c11e75a4c2760db92a0f3f6"
+  integrity sha512-zv6xeLIr5celiLoQJNkZA+nl+Bq7k5+Ofumi7DxNAiJ3ZvFliFxcJm3asIGqnDt+8DsTj8NtLeGjB6JEpldT/A==
   dependencies:
     "@mixpanel/rrweb" "2.0.0-alpha.18.6"
     "@mixpanel/rrweb-plugin-console-record" "2.0.0-alpha.18.6"
