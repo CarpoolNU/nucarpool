@@ -14,8 +14,9 @@
  * which puts an "edited" marker on a post nobody edited. Refusing it here is
  * cheaper and more honest than a no-op write.
  *
- * Lives apart from the components that use it because Jest matches `.ts` only,
- * and this is the part of an edit form worth pinning.
+ * Lives apart from the components that use it so it can be tested as a plain
+ * function, without rendering a form to reach it — and this is the part of an
+ * edit form worth pinning.
  */
 
 export type DraftField = {

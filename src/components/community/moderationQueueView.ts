@@ -13,8 +13,10 @@ import type {
 /**
  * What the moderation queue page is showing.
  *
- * **Kept out of the page so the precedence has tests** — Jest matches `.ts`
- * only, and which of these four wins is exactly where a queue page goes wrong.
+ * **Kept out of the page so the precedence is tested directly** — each
+ * combination of error and pages goes straight into a plain function, with no
+ * page rendered to reach it — and which of these four wins is exactly where a
+ * queue page goes wrong.
  */
 export type QueueViewState =
   | { kind: "loading" }
