@@ -729,6 +729,9 @@ const Header = (props: HeaderProps) => {
             Admin
           </button>
         )}
+        {/* Inside the tab group so it gets the tabs' spacing. See
+            `renderCommunityButton`. Not given `disabled`. */}
+        {renderCommunityButton({ inTabGroup: true })}
       </div>
     );
   };
@@ -842,26 +845,39 @@ const Header = (props: HeaderProps) => {
    * The desktop Community button, rendered on every signed-in desktop header
    * (the map, profile, admin and Community pages).
    *
-   * **Outside `renderSidebarOptions`, so the inactive blocker does not disable
-   * it.** That is the rule `isNavItemDisabled` states for the mobile bar: only
-   * the map tabs go dead, because only they are views of the map the blocker
-   * covers. Community is a page of its own, the same as the profile.
+   * **The inactive blocker never disables it.** That is the rule
+   * `isNavItemDisabled` states for the mobile bar: only the map tabs go dead,
+   * because only they are views of the map the blocker covers. Community is a
+   * page of its own, the same as the profile. So it takes no `disabled` prop,
+   * even on the map page, where it sits among the tabs that do.
    *
-   * Styled like the profile page's Map and Admin buttons rather than the map
-   * tabs, because it is a route and not a tab. It is underlined on Community's
-   * own pages, the same way the active map tab is marked.
+   * **Its spacing follows whichever row it is in.** On the map page
+   * `renderSidebarOptions` renders it with `inTabGroup`, inside the tab group
+   * and with the tabs' own class. That puts it the same distance from Admin, or
+   * from My Group for a `USER`, as each tab is from the next. Outside the group
+   * the tabs' 16px padding and the group's 32px trailing padding added up to a
+   * wider gap before Community than between any two tabs. SCRUM-768.
+   *
+   * Everywhere else it takes the same right padding as the Map, Admin and Home
+   * buttons beside it, so those rows stay evenly spaced too. It is underlined
+   * on Community's own pages, the same way the active map tab is marked.
    */
-  const renderCommunityButton = () => {
+  const renderCommunityButton = ({
+    inTabGroup = false,
+  }: { inTabGroup?: boolean } = {}) => {
     if (props.signIn) return null;
+    const underline = props.community ? "underline underline-offset-8" : "";
     return (
       <button
         type="button"
         onClick={handleCommunityClick}
         aria-current={props.community ? "page" : undefined}
         data-testid="community-desktop"
-        className={`rounded-xl pr-10 text-xl font-medium text-white ${
-          props.community ? "underline underline-offset-8" : ""
-        }`}
+        className={
+          inTabGroup
+            ? `${HEADER_NAV_BUTTON_CLASS} ${underline}`
+            : `rounded-xl pr-10 text-xl font-medium text-white ${underline}`
+        }
       >
         Community
       </button>
@@ -940,7 +956,8 @@ const Header = (props: HeaderProps) => {
                 Map
               </button>
             )}
-            {renderCommunityButton()}
+            {/* The map page renders it inside its tab group instead. */}
+            {!props.data && renderCommunityButton()}
             {/* The guard reaches the dropdown's Sign Out the same way it
                 reaches the Map button above: `undefined` everywhere except
                 `/profile`, which is the only page with edits to lose. */}

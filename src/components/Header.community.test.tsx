@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Role, Status } from "@prisma/client";
-import Header from "./Header";
+import Header, { HEADER_NAV_BUTTON_CLASS } from "./Header";
 import { resetTrpcSpies } from "../testing/trpcHarness";
 import { UserContext } from "../utils/userContext";
 import { User } from "../utils/types";
@@ -172,6 +172,49 @@ describe("with the Community flag off", () => {
 
       expect(desktopCommunity()).toBeInTheDocument();
     });
+
+    /**
+     * On the map header Community belongs to the tab group, last, and wears
+     * the tabs' own class. That is what spaces it from Admin, or from My Group
+     * for a `USER`, by the same distance the tabs are from each other. Outside
+     * the group it sat further off than any two tabs did. SCRUM-768.
+     *
+     * jsdom does no layout, so the distance itself is measured in Chromium in
+     * the PR. This pins the structure that produces it. The class is compared
+     * against the exported constant rather than spelled out, because a
+     * utility named in a tracked file ships as CSS.
+     */
+    it.each([
+      ["USER", ["Explore", "Requests", "My Group", "Community"]],
+      ["ADMIN", ["Explore", "Requests", "My Group", "Admin", "Community"]],
+    ])(
+      "puts Community last in the map header's tab group for a %s",
+      (permission, labels) => {
+        withProviders(
+          <Header
+            data={{
+              sidebarValue: "explore",
+              setSidebar: () => undefined,
+              disabled: false,
+            }}
+            onViewGroupRoute={() => undefined}
+          />,
+          { ...RIDER, permission } as unknown as User,
+        );
+
+        const group = screen.getByTestId("navigation-desktop");
+        const buttons = Array.from(group.querySelectorAll("button"));
+        expect(buttons.map((button) => button.textContent)).toEqual(labels);
+        expect(buttons.at(-1)).toBe(desktopCommunity());
+        expect(desktopCommunity().className.trim()).toBe(
+          HEADER_NAV_BUTTON_CLASS,
+        );
+        // Rendered once: inside the group, and not again after it.
+        expect(
+          screen.getAllByRole("button", { name: "Community" }),
+        ).toHaveLength(1);
+      },
+    );
 
     it("renders it on the profile and admin headers too", () => {
       const { unmount } = withProviders(<Header profile />);
