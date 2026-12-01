@@ -56,10 +56,64 @@ jest.mock("../../components/Header", () => ({
   default: () => <header>DESKTOP HEADER</header>,
 }));
 
+/**
+ * The sidebar marker also offers every option the page knows, `community`
+ * included and regardless of the flag. That is what lets a test reproduce a
+ * *stale* option - one chosen while the flag was on - and check the page's own
+ * gate rather than trusting the sidebar's.
+ *
+ * The buttons carry an accessible name and no text, so the `textContent`
+ * assertions below cannot be satisfied by the sidebar saying "management".
+ */
 jest.mock("../../components/Admin/AdminSidebar", () => ({
   __esModule: true,
-  default: () => <div>sidebar</div>,
+  default: ({ setOption }: { setOption: (option: string) => void }) => (
+    <div>
+      sidebar
+      {["management", "data", "audit", "reports", "community"].map((option) => (
+        <button
+          key={option}
+          aria-label={`choose ${option}`}
+          onClick={() => setOption(option)}
+        />
+      ))}
+    </div>
+  ),
 }));
+jest.mock("../../components/Admin/AdminReports", () => ({
+  __esModule: true,
+  default: () => <div>carpool reports</div>,
+}));
+jest.mock("../../components/Admin/CommunityModeration", () => ({
+  __esModule: true,
+  default: () => <div>community moderation queue</div>,
+}));
+
+/** The Community flag, chosen per test. See `AdminSidebar.test.tsx`. */
+jest.mock("../../utils/env/browser", () => {
+  const actual = jest.requireActual("../../utils/env/browser");
+  let enabled = false;
+  const browserEnv = { ...actual.browserEnv };
+  Object.defineProperty(browserEnv, "NEXT_PUBLIC_COMMUNITY_ENABLED", {
+    get: () => enabled,
+  });
+  return {
+    ...actual,
+    browserEnv,
+    __setCommunityEnabled: (value: boolean) => {
+      enabled = value;
+    },
+  };
+});
+
+const setCommunityEnabled = (value: boolean) =>
+  (
+    jest.requireMock("../../utils/env/browser") as {
+      __setCommunityEnabled: (value: boolean) => void;
+    }
+  ).__setCommunityEnabled(value);
+
+afterEach(() => setCommunityEnabled(false));
 jest.mock("../../components/Admin/UserManagement", () => ({
   __esModule: true,
   default: () => <div>management</div>,
@@ -83,8 +137,11 @@ jest.mock("../../components/Admin/AdminMobileNotice", () => ({
   default: () => <div>mobile notice</div>,
 }));
 
-import Admin from "../../pages/admin";
+import Admin, { getServerSideProps } from "../../pages/admin";
 import { Permission } from "@prisma/client";
+import { getServerSession } from "next-auth";
+import type { GetServerSidePropsContext } from "next";
+import { fireEvent, render, within } from "@testing-library/react";
 import { ADMIN_CONSOLE_MIN_HEIGHT_PX } from "../../utils/breakpoints";
 
 restoreViewportAfterEach();
@@ -271,4 +328,110 @@ describe("/admin's layout on a viewport that is wide enough but too short", () =
     expect(serverHtml).toContain("sidebar");
     expect(serverHtml).not.toContain("mobile notice");
   });
+});
+
+/**
+ * Which component each sidebar option mounts (SCRUM-767).
+ *
+ * The ternary's last branch is `AdminData` for anything it does not name, so
+ * an option that loses its own branch silently shows the Data tab instead of
+ * failing. Every option is therefore checked for its *own* marker, and the
+ * Community queue is checked both ways under the same render.
+ */
+describe("/admin's tabs", () => {
+  const QUEUE = "community moderation queue";
+
+  /*
+   * Queries are scoped to this render's own container with `within`, not
+   * `screen`. `hydrateAdminAt` above appends its containers to `document.body`
+   * itself, so Testing Library's cleanup never removes them, and a `screen`
+   * query here would find markers the earlier suites left behind.
+   */
+  const renderAdminAndChoose = (option: string) => {
+    setViewportWidth(DESKTOP_WIDTH);
+    const { container } = render(<Admin userPermission={Permission.ADMIN} />);
+    const page = within(container);
+    fireEvent.click(page.getByRole("button", { name: `choose ${option}` }));
+    return page;
+  };
+
+  it("mounts the Community queue when Community is chosen with the flag on", () => {
+    setCommunityEnabled(true);
+    const page = renderAdminAndChoose("community");
+
+    expect(page.getByText(QUEUE)).toBeInTheDocument();
+    expect(page.queryByText("data")).not.toBeInTheDocument();
+  });
+
+  it("does not mount the queue for a stale community option with the flag off", () => {
+    /*
+     * The sidebar marker offers `community` whatever the flag says, which is
+     * the stale-state case: the page's own check is the only thing between
+     * this click and the queue. The test above is the same render with the
+     * flag on, so this absence is not vacuous.
+     */
+    setCommunityEnabled(false);
+    const page = renderAdminAndChoose("community");
+
+    expect(page.queryByText(QUEUE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["management", "management"],
+    ["data", "data"],
+    ["audit", "audit log"],
+    ["reports", "carpool reports"],
+  ])(
+    "still renders the %s tab's own component with the flag on",
+    (option, marker) => {
+      setCommunityEnabled(true);
+      const page = renderAdminAndChoose(option);
+
+      expect(page.getByText(marker)).toBeInTheDocument();
+      expect(page.queryByText(QUEUE)).not.toBeInTheDocument();
+    },
+  );
+});
+
+/**
+ * Who reaches the page at all.
+ *
+ * The Community section adds no check of its own for a `USER`: it relies on
+ * this redirect, and on `communityModeratorProcedure` refusing the same tier
+ * server-side. So the redirect is asserted here rather than assumed.
+ */
+describe("/admin's getServerSideProps", () => {
+  const sessionIs = (session: unknown) =>
+    (getServerSession as jest.Mock).mockResolvedValueOnce(session);
+
+  const context = { req: {}, res: {} } as GetServerSidePropsContext;
+
+  it("redirects a USER to the map, so the Community section is unreachable", async () => {
+    sessionIs({ user: { permission: Permission.USER } });
+
+    await expect(getServerSideProps(context)).resolves.toEqual({
+      redirect: { destination: "/", permanent: false },
+    });
+  });
+
+  it("redirects a visitor with no session", async () => {
+    sessionIs(null);
+
+    await expect(getServerSideProps(context)).resolves.toEqual({
+      redirect: { destination: "/", permanent: false },
+    });
+  });
+
+  it.each([Permission.ADMIN, Permission.MANAGER])(
+    "serves the page to %s",
+    async (permission) => {
+      // The other half: a redirect that fired for everyone would pass the
+      // USER case above on its own.
+      sessionIs({ user: { permission } });
+
+      await expect(getServerSideProps(context)).resolves.toEqual({
+        props: { userPermission: permission },
+      });
+    },
+  );
 });

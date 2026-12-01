@@ -25,7 +25,9 @@
  * vocabulary and nothing else, which is also why Community's `ReportStatus` is
  * imported under an alias: `AdminReports` already imports Prisma's.
  *
- * Nothing mounts this yet. SCRUM-767 adds the flag-gated sidebar entry.
+ * Mounted by `admin.tsx` for the sidebar's "Community" option, and only while
+ * `NEXT_PUBLIC_COMMUNITY_ENABLED` is on: both the sidebar entry and the
+ * page's branch check the flag (SCRUM-767).
  */
 import Link from "next/link";
 import { useState } from "react";

@@ -2,6 +2,37 @@ import { render, screen } from "@testing-library/react";
 import AdminSidebar from "./AdminSidebar";
 
 /**
+ * The Community flag as a getter over state held in the factory, so each test
+ * chooses it through `setCommunityEnabled`. The pattern and the reason it uses
+ * `Object.defineProperty` rather than a spread-then-getter literal are written
+ * up in `Header.community.test.tsx`.
+ */
+jest.mock("../../utils/env/browser", () => {
+  const actual = jest.requireActual("../../utils/env/browser");
+  let enabled = false;
+  const browserEnv = { ...actual.browserEnv };
+  Object.defineProperty(browserEnv, "NEXT_PUBLIC_COMMUNITY_ENABLED", {
+    get: () => enabled,
+  });
+  return {
+    ...actual,
+    browserEnv,
+    __setCommunityEnabled: (value: boolean) => {
+      enabled = value;
+    },
+  };
+});
+
+const setCommunityEnabled = (value: boolean) =>
+  (
+    jest.requireMock("../../utils/env/browser") as {
+      __setCommunityEnabled: (value: boolean) => void;
+    }
+  ).__setCommunityEnabled(value);
+
+afterEach(() => setCommunityEnabled(false));
+
+/**
  * The classes the admin sidebar puts on its two buttons.
  *
  * This is the sibling of `ProfileSidebar.test.tsx`, and the risk it guards
@@ -150,4 +181,66 @@ it("marks exactly the selected button as pressed", () => {
     "aria-pressed",
     "true",
   );
+});
+
+/**
+ * The Community moderation entry (SCRUM-767).
+ *
+ * The absence check and the presence check are a pair, rendered the same way
+ * and differing only in the flag: a sidebar that never offered the entry, or
+ * named it something else, would pass the first alone.
+ *
+ * Named "Community", never "Reports": the existing Reports tab is carpool
+ * reports, and the exact accessible name is what keeps the two apart.
+ */
+describe("the Community entry", () => {
+  it("is absent while the Community flag is off", () => {
+    setCommunityEnabled(false);
+    renderSidebar();
+
+    expect(
+      screen.queryByRole("button", { name: "Community" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("is offered once the flag is on, beside the other four", () => {
+    setCommunityEnabled(true);
+    renderSidebar();
+
+    expect(
+      screen.getByRole("button", { name: "Community" }),
+    ).toBeInTheDocument();
+    for (const name of ["Management", "Data", "Audit Log", "Reports"]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+  });
+
+  it("asks for the community option and is marked pressed when selected", () => {
+    setCommunityEnabled(true);
+    const setOption = jest.fn();
+    render(<AdminSidebar option="community" setOption={setOption} />);
+
+    const community = screen.getByRole("button", { name: "Community" });
+    expect(community).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Reports" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    community.click();
+    expect(setOption).toHaveBeenCalledWith("community");
+  });
+
+  it("carries the same button style as its siblings", () => {
+    setCommunityEnabled(true);
+    renderSidebar("management");
+
+    const tokens = tokensOf(screen.getByRole("button", { name: "Community" }));
+    expect(tokens).toContain("text-xl");
+    expect(tokens).toContain("text-northeastern-red");
+    expect(tokens).toContain("font-montserrat");
+    for (const className of SELECTED_CLASSES) {
+      expect(tokens).not.toContain(className);
+    }
+  });
 });
