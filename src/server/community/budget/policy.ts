@@ -21,6 +21,29 @@ import type { CommunityBudgetAction } from "@prisma/client";
  * there is no traffic data, and these are starting points to be tuned against
  * staging. They are kept in one table with their rationale attached so that
  * tuning is a one-file edit.
+ *
+ * **Tuning them is SCRUM-746, and it must be decided before the flag is on in
+ * production.** The evidence is the `community_action_budget` rows on
+ * staging: each row is one user's count for one action in one bucket, so the
+ * distribution of `count` per action is the per-window usage directly. A
+ * read-only aggregate shows it without touching anyone's identity:
+ *
+ *     SELECT action,
+ *            COUNT(*)                AS buckets,
+ *            COUNT(DISTINCT user_id) AS users,
+ *            MAX(count)              AS max_per_window,
+ *            ROUND(AVG(count), 1)    AS mean_per_window
+ *     FROM community_action_budget
+ *     GROUP BY action;
+ *
+ * Read it with two cautions. `count` is net of refunds and never exceeds the
+ * limit, because the claim only increments below it and a refused claim
+ * writes nothing — so a bucket sitting at its limit means that user reached
+ * the cap, not how far past it they wanted to go. And staging
+ * traffic is the team's, not students', so it can show a limit is too tight
+ * for real use but cannot show one is loose enough. The nearest carpool
+ * precedent is `EMAILS_PER_BUDGET_WINDOW` in `src/server/db/emailBudget.ts`:
+ * 20 an hour, across every kind of mail.
  */
 
 export type BudgetRule = {
@@ -38,8 +61,8 @@ export const DAY_MS = 24 * HOUR_MS;
  *
  * **Typed as a total `Record`, so the compiler keeps it exhaustive.** Adding a
  * member to `CommunityBudgetAction` is then a compile error here rather than a
- * silently unbudgeted action — which matters because the enum already carries
- * more members than this cut wires to procedures.
+ * silently unbudgeted action. Every member is wired to a procedure today, so
+ * every entry below is live the moment the flag is on.
  */
 export const BUDGET_RULES: Record<CommunityBudgetAction, BudgetRule> = {
   /**
@@ -70,12 +93,13 @@ export const BUDGET_RULES: Record<CommunityBudgetAction, BudgetRule> = {
   SAVE: { limit: 200, windowMs: HOUR_MS },
 
   /**
-   * Bounds mass-reporting used as harassment.
+   * Bounds mass-reporting used as harassment. Claimed by `reports.create`.
    *
-   * **Nothing claims this yet** — reports do not exist. The entry is here
-   * because the table is exhaustive by type, and so that wiring reports is the
-   * middleware call §7 promised rather than a policy decision deferred to
-   * whoever builds them.
+   * A day rather than an hour because every report costs a moderator's
+   * attention, and twenty is far past what one honest person files in a day.
+   * Reporting the same target twice is already stopped by the unique
+   * reporter-target constraint, so this cap only has to bound breadth: one
+   * account reporting many different posts.
    */
   REPORT_CREATE: { limit: 20, windowMs: DAY_MS },
 
