@@ -1,3 +1,5 @@
+import { browserEnv } from "../../utils/env/browser";
+
 type AdminSidebarProps = {
   option: string;
   setOption: React.Dispatch<React.SetStateAction<string>>;
@@ -55,6 +57,26 @@ const AdminSidebar = ({ option, setOption }: AdminSidebarProps) => {
         >
           Reports
         </button>
+        {/*
+          Community's moderation queue, absent entirely while the flag is off -
+          not disabled, not a coming-soon toast as `Header` gives, because an
+          admin has nothing to moderate before students can post. `admin.tsx`
+          checks the same flag again before mounting the queue, so a stale
+          `community` option cannot reach it either.
+
+          "Community", never a second "Reports": that tab is carpool reports.
+        */}
+        {browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED && (
+          <button
+            className={`${baseButton} ${
+              option === "community" ? selectedButton : ""
+            }`}
+            aria-pressed={option === "community"}
+            onClick={() => setOption("community")}
+          >
+            Community
+          </button>
+        )}
       </div>
     </div>
   );

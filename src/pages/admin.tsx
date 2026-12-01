@@ -11,6 +11,8 @@ import { Permission } from "@prisma/client";
 import AdminData from "../components/Admin/AdminData";
 import AdminAuditLog from "../components/Admin/AdminAuditLog";
 import AdminReports from "../components/Admin/AdminReports";
+import CommunityModeration from "../components/Admin/CommunityModeration";
+import { browserEnv } from "../utils/env/browser";
 import AdminMobileNotice from "../components/Admin/AdminMobileNotice";
 import useIsHydrated from "../utils/useIsHydrated";
 import useIsMobile from "../utils/useIsMobile";
@@ -166,6 +168,14 @@ const Admin: NextPage<AdminProps> = ({ userPermission }) => {
               <AdminAuditLog />
             ) : option === "reports" ? (
               <AdminReports />
+            ) : option === "community" &&
+              /*
+               * The flag again, not only in `AdminSidebar`: an option chosen
+               * while the flag was on must not mount the queue once it is off.
+               * A `community` option without it falls to the branch below.
+               */
+              browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED ? (
+              <CommunityModeration />
             ) : (
               <AdminData />
             )}
