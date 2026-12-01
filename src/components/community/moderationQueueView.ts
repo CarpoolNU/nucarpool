@@ -30,10 +30,11 @@ export type QueueViewState =
  * **An error wins over a page.** A refetch that fails leaves the last good
  * page in the cache, and showing it would put a queue on screen that the
  * moderator has just been told they cannot load — with live Hide buttons on it.
- * **That is not cheap to recover from.** A failed "Load more" replaces the whole
- * loaded queue with the one error line and takes the Load more control with it,
- * so the way back is switching the status tab, which starts the query afresh.
- * Acceptable for a scaffold page; do not copy it into a page people live in.
+ * **So the error state has to carry its own way back.** A failed "Load more"
+ * replaces the whole loaded queue with the one error line and takes the Load
+ * more control with it. `CommunityModeration` therefore puts "Try again" on
+ * the error, which refetches every page already held, so recovering does not
+ * mean switching the status tab and starting the queue again from page one.
  *
  * **Loading is no page and no error.** React Query leaves the data undefined
  * until the first successful fetch — pending, disabled, or failed alike — and

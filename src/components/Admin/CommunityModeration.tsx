@@ -1,0 +1,535 @@
+/**
+ * The admin console's Community moderation queue: `community.moderation.queue`,
+ * `.review` and `.identify`, for staff who can already reach `/admin`.
+ *
+ * Ported from the sibling repo's standalone harness page
+ * (`nucarpool-community@7d69b96`, `src/pages/community/moderation.tsx`), minus
+ * its dev sign-in and Community's student-facing chrome. `admin.tsx`'s
+ * `getServerSideProps` is what guarantees a non-`USER` session here, and
+ * `communityModeratorProcedure` checks the same tier again on every call.
+ *
+ * **There is no reporter on this page, and that is the wire's doing.** A
+ * queued report carries the reported handle and nothing that identifies who
+ * filed it (spec §13.1, §13.4), so there is nothing to display. The suite
+ * plants reporter values beside the wire shape and asserts that none of them
+ * renders, so a future field added to `QueuedReport` cannot reach the screen
+ * just because a card spreads it.
+ *
+ * **Two moderators in the queue at once is the ordinary case**, not an edge
+ * one. A report someone else has already resolved comes back `CONFLICT`, and
+ * this page says so in plain words and refetches, rather than showing the
+ * transport's error as though the moderator had done something wrong.
+ *
+ * **"Community reports", never "Reports".** The console's existing Reports tab
+ * is carpool reports (`AdminReports`). The two queues share a status
+ * vocabulary and nothing else, which is also why Community's `ReportStatus` is
+ * imported under an alias: `AdminReports` already imports Prisma's.
+ *
+ * Nothing mounts this yet. SCRUM-767 adds the flag-gated sidebar entry.
+ */
+import Link from "next/link";
+import { useState } from "react";
+import { trpc } from "../../utils/trpc";
+import useIsHydrated from "../../utils/useIsHydrated";
+import { EmptyState, ErrorNote, ListFooter } from "../community/shell";
+import { listFooterState } from "../community/listFooterState";
+import {
+  queueViewState,
+  urgentBannerState,
+  type QueueFilter,
+} from "../community/moderationQueueView";
+import {
+  identityPanelState,
+  type IdentityPanelState,
+} from "../community/identityPanel";
+import { REPORT_REASONS } from "../community/reportReasons";
+import { profileHref } from "../community/profileView";
+import { REVIEW_NOTE_MAX_LENGTH } from "../../server/community/moderation/domain/reportLimits";
+import type {
+  QueuedReport,
+  ReportStatus as CommunityReportStatus,
+} from "../../server/community/moderation/public";
+
+const STATUSES: ReadonlyArray<{
+  value: CommunityReportStatus;
+  label: string;
+}> = [
+  { value: "OPEN", label: "Open" },
+  { value: "REVIEWED", label: "Hidden" },
+  { value: "DISMISSED", label: "Dismissed" },
+];
+
+const reasonLabel = (reason: QueuedReport["reason"]) =>
+  REPORT_REASONS.find((option) => option.value === reason)?.label ?? reason;
+
+type Decision = "HIDE" | "DISMISS";
+
+/**
+ * The audited unmasking control.
+ *
+ * **It says what it costs before it is pressed, not after.** Resolving an
+ * identity writes two rows to the platform's admin audit log and is the one
+ * action in Community that undoes pseudonymity (spec §13.3), so the warning
+ * belongs on the button rather than in a confirmation nobody reads.
+ *
+ * **It is offered on resolved reports too.** A referral to student conduct
+ * usually follows a hide, so hiding this once the report leaves the Open tab
+ * would put the escalation behind the one decision that most often precedes
+ * it.
+ */
+const IdentityPanel = ({
+  state,
+  handle,
+  onIdentify,
+}: {
+  state: IdentityPanelState;
+  handle: string;
+  onIdentify: () => void;
+}) => {
+  if (state.kind === "account") {
+    return (
+      <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm">
+        <p className="font-montserrat text-xs font-bold tracking-wide text-amber-900 uppercase">
+          Identified — this was logged
+        </p>
+        <p className="mt-1 text-gray-900">
+          {handle} is {state.account.name ?? "a user with no name on record"}
+        </p>
+        <p className="text-gray-700">
+          {state.account.email ?? "No email on record."}
+        </p>
+      </div>
+    );
+  }
+
+  if (state.kind === "noAccount") {
+    return (
+      <p className="mt-3 text-sm text-gray-500">
+        {handle} has no platform account any more. The attempt was logged.
+      </p>
+    );
+  }
+
+  const resolving = state.kind === "resolving";
+  return (
+    <div className="mt-3">
+      {/* The refusal sits above the control rather than replacing it. A
+          failure here is usually transient — the host's identity lookup was
+          unreachable — and taking the button away with it would leave no way
+          to try again short of re-querying, which also throws away the queue
+          the moderator was working through. */}
+      {state.kind === "error" ? <ErrorNote>{state.message}</ErrorNote> : null}
+      <button
+        type="button"
+        onClick={() => {
+          if (!resolving) onIdentify();
+        }}
+        aria-disabled={resolving}
+        className={`focus-visible:outline-northeastern-red text-sm underline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+          resolving
+            ? "cursor-wait text-gray-400"
+            : "text-gray-700 hover:text-gray-900"
+        }`}
+      >
+        {resolving ? "Identifying…" : `Identify ${handle}`}
+      </button>
+      <p className="mt-1 text-xs text-gray-500">
+        Shows the real name and email behind the handle, and writes it to the
+        admin audit log.
+      </p>
+    </div>
+  );
+};
+
+const ReportCard = ({
+  report,
+  busy,
+  error,
+  identity,
+  onReview,
+  onIdentify,
+}: {
+  report: QueuedReport;
+  /** Some review is in flight; only one is attempted at a time. */
+  busy: boolean;
+  /** A refusal for this report that is not the already-resolved case. */
+  error: string | null;
+  identity: IdentityPanelState;
+  onReview: (decision: Decision, note: string) => void;
+  onIdentify: () => void;
+}) => {
+  const [note, setNote] = useState("");
+  const noteId = `review-note-${report.id}`;
+
+  // `aria-disabled`, not `disabled`, for the reason `ListFooter` gives: a
+  // browser drops focus the moment a focused button is disabled.
+  const decide = (decision: Decision) => () => {
+    if (!busy) onReview(decision, note.trim());
+  };
+
+  return (
+    <li className="py-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="font-montserrat text-sm font-bold text-gray-900">
+          {/* The badge is on the card rather than only on the filtered tab,
+              because the report a moderator most needs to recognise is the one
+              they met while looking for something else. */}
+          {report.urgent ? (
+            <span className="bg-northeastern-red mr-2 rounded-full px-2 py-0.5 align-middle text-[10px] tracking-wide text-white uppercase">
+              Urgent
+            </span>
+          ) : null}
+          {reasonLabel(report.reason)}
+        </p>
+        <p className="text-xs text-gray-500">
+          {report.targetType === "POST" ? "Post" : "Reply"} by{" "}
+          <Link href={profileHref(report.reportedHandle)} className="underline">
+            {report.reportedHandle}
+          </Link>{" "}
+          · {report.dateCreated.toLocaleString()}
+        </p>
+      </div>
+
+      {/* Both of these were written by members, and are rendered as text
+          children only, never as HTML — the rule `AdminReports` states for
+          the carpool queue. */}
+      {report.message ? (
+        <p className="mt-2 text-sm whitespace-pre-wrap text-gray-800">
+          {report.message}
+        </p>
+      ) : (
+        <p className="mt-2 text-sm text-gray-400">
+          No message from the reporter.
+        </p>
+      )}
+
+      {/* The content as it was when it was reported, so the decision does not
+          depend on the author not having edited it since. */}
+      <blockquote className="mt-2 border-l-2 border-gray-300 pl-3 text-sm whitespace-pre-wrap text-gray-600">
+        {report.contentSnapshot ?? "No snapshot was kept."}
+      </blockquote>
+
+      {report.status === "OPEN" ? (
+        <div className="mt-3">
+          <label htmlFor={noteId} className="block text-xs text-gray-600">
+            Note (optional, kept with the review)
+          </label>
+          <textarea
+            id={noteId}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            rows={2}
+            maxLength={REVIEW_NOTE_MAX_LENGTH}
+            className="focus:border-northeastern-red mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none"
+          />
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+          <div className="mt-2 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={decide("DISMISS")}
+              aria-disabled={busy}
+              className={`focus-visible:outline-northeastern-red rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                busy ? "cursor-wait opacity-50" : "hover:border-gray-400"
+              }`}
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={decide("HIDE")}
+              aria-disabled={busy}
+              className={`bg-northeastern-red font-montserrat focus-visible:outline-northeastern-red rounded-md px-3 py-1.5 text-sm font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                busy ? "cursor-wait opacity-50" : "hover:bg-[#a60d26]"
+              }`}
+            >
+              Hide
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <IdentityPanel
+        state={identity}
+        handle={report.reportedHandle}
+        onIdentify={onIdentify}
+      />
+    </li>
+  );
+};
+
+const CommunityModeration = () => {
+  // Held for the reason `AdminAuditLog` gives: `/admin` is server-rendered,
+  // and a phone's hydration pass can mount this for one discarded render.
+  const isHydrated = useIsHydrated();
+  const utils = trpc.useUtils();
+  const [status, setStatus] = useState<CommunityReportStatus>("OPEN");
+  const [urgentOnly, setUrgentOnly] = useState(false);
+  // What the last review came to. Page-level rather than on the card, because
+  // a resolved report leaves the Open queue and takes a card-level message
+  // with it.
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Both filters are part of the query key, so changing either starts a fresh
+  // paged query rather than replaying a cursor issued under the other one. A
+  // keyset cursor is a point in an order, and the order is the same under
+  // either filter — but the rows it skips over are not, so a cursor from the
+  // wide queue would land mid-page in the narrow one.
+  //
+  // **The app's retry policy, not the harness page's `retry: false`.** That
+  // page turned retries off because its only way to try again was switching
+  // tabs. This one has "Try again" on the error state, and
+  // `defaultQueryOptions` already treats `FORBIDDEN` — a non-moderator — as
+  // final, so what is left to retry is the transient failure it exists for.
+  const queue = trpc.community.moderation.queue.useInfiniteQuery(
+    { status, urgentOnly },
+    {
+      enabled: isHydrated,
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+    },
+  );
+
+  const review = trpc.community.moderation.review.useMutation({
+    onSuccess: (result) => {
+      setNotice(
+        result.status === "DISMISSED"
+          ? result.targetRestored
+            ? "Report dismissed. The content had been hidden automatically, and is visible again."
+            : "Report dismissed."
+          : result.targetHidden
+            ? "Hidden. Every other open report on it is resolved too."
+            : "Report resolved. The content was already hidden or gone.",
+      );
+      void utils.community.moderation.queue.invalidate();
+    },
+    onError: (error) => {
+      // **Plain, and not an error.** Someone else got there first, which on a
+      // shared queue is expected; the refetch is what drops the report.
+      if (error.data?.code === "CONFLICT") {
+        setNotice("Someone else reviewed this report.");
+        void utils.community.moderation.queue.invalidate();
+      }
+    },
+  });
+
+  /**
+   * One mutation for every card, which is why `identityPanelState` exists:
+   * React Query's `data` is page-wide, and a resolved name shown under the
+   * wrong handle is the worst bug this page could have.
+   *
+   * **No `onSuccess` invalidation.** Identifying changes nothing about the
+   * queue — the report is untouched — so refetching it would only throw the
+   * answer away.
+   */
+  const identify = trpc.community.moderation.identify.useMutation();
+
+  /**
+   * Every control that re-queries goes through here.
+   *
+   * **The three resets are owed by all of them.** A new query replaces the
+   * cards, so a review refusal or a resolved identity left behind would be
+   * stranded over whichever report happened to take its place — and for the
+   * identity that means a real name under the wrong handle. One function is
+   * what keeps a fourth control from forgetting one.
+   */
+  const showFilter = ({ status: next, urgentOnly: urgent }: QueueFilter) => {
+    setStatus(next);
+    setUrgentOnly(urgent);
+    setNotice(null);
+    review.reset();
+    identify.reset();
+  };
+
+  const pages = queue.data?.pages;
+  const view = queueViewState({
+    status,
+    error: queue.error?.message ?? null,
+    pages,
+  });
+  const banner = urgentBannerState({ pages, urgentOnly });
+  const footer = listFooterState({
+    isLoading: view.kind === "loading",
+    isFetchingNextPage: queue.isFetchingNextPage,
+    hasNextPage: view.kind === "reports" && view.hasMore,
+    itemCount: view.kind === "reports" ? view.reports.length : 0,
+    pagesLoaded: pages?.length ?? 0,
+    // `null` although the query can fail, because on this page the failure is
+    // `view`'s to report and it has already won: `queueViewState` discards
+    // the loaded pages on any error, so there is never a list here for a
+    // footer to sit under. That rule and `listFooterState`'s differ on
+    // purpose — see either doc comment for which page gets which and why.
+    error: null,
+  });
+
+  // The refusal worth showing on a card is every one but the conflict, which
+  // is already said at the top of the page.
+  const reviewing = review.variables?.reportId;
+  const cardError =
+    review.error && review.error.data?.code !== "CONFLICT"
+      ? review.error.message
+      : null;
+
+  return (
+    <div className="relative h-full w-full">
+      <div className="font-lato h-full w-full overflow-auto p-10 text-gray-900">
+        <div className="mx-auto max-w-2xl">
+          <h1 className="font-montserrat mb-2 text-center text-3xl font-bold text-black">
+            Community reports
+          </h1>
+          <p className="text-center text-sm text-gray-500">
+            Newest first. Hide takes the post or reply down and resolves every
+            other open report on it; Dismiss resolves only that report, and
+            brings back content that reports hid automatically.
+          </p>
+
+          {/* "Filters", not "status": the row holds the three statuses and the
+              urgency toggle, which is a different axis. */}
+          <nav
+            aria-label="Report filters"
+            className="mt-4 flex flex-wrap items-center justify-center gap-1"
+          >
+            {STATUSES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={status === option.value}
+                onClick={() => showFilter({ status: option.value, urgentOnly })}
+                className={`focus-visible:outline-northeastern-red rounded-full px-3 py-1 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  status === option.value
+                    ? "text-northeastern-red bg-gray-100 font-bold"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+
+            {/* Beside the status tabs but not one of them, with a divider
+                saying so: urgency and status are orthogonal filters, and a
+                fourth tab in that row would read as a fourth status and imply
+                that choosing it left the others behind. */}
+            <span aria-hidden className="mx-2 h-4 w-px bg-gray-300" />
+            <button
+              type="button"
+              aria-pressed={urgentOnly}
+              onClick={() => showFilter({ status, urgentOnly: !urgentOnly })}
+              className={`focus-visible:outline-northeastern-red rounded-full px-3 py-1 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                urgentOnly
+                  ? "text-northeastern-red bg-gray-100 font-bold"
+                  : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              Urgent only
+            </button>
+          </nav>
+
+          {banner.kind === "banner" ? (
+            <p
+              role="status"
+              className="border-northeastern-red text-northeastern-red mt-4 rounded-md border bg-red-50 px-3 py-2 text-sm"
+            >
+              <strong className="font-montserrat font-bold">
+                {banner.count === 1
+                  ? "1 urgent report is open"
+                  : `${banner.count} urgent reports are open`}
+              </strong>{" "}
+              — safety concerns do not sort to the top of this queue.{" "}
+              <button
+                type="button"
+                // The banner's own target, not `urgentOnly` alone: it is shown
+                // on the Hidden and Dismissed tabs too, and the count is of
+                // open reports, so the action has to move both filters or it
+                // lands the moderator on an empty resolved list.
+                onClick={() => showFilter(banner.target)}
+                className="focus-visible:outline-northeastern-red underline focus-visible:outline-2 focus-visible:outline-offset-2"
+              >
+                Show them
+              </button>
+              .
+            </p>
+          ) : null}
+
+          {notice ? (
+            <p
+              role="status"
+              className="mt-4 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700"
+            >
+              {notice}
+            </p>
+          ) : null}
+
+          {view.kind === "loading" ? (
+            <p className="py-12 text-center text-sm text-gray-500">
+              Loading reports…
+            </p>
+          ) : view.kind === "error" ? (
+            // The rows are gone on purpose — see `queueViewState` — so the
+            // way back has to be here. `refetch` re-runs every page already
+            // held, so a failed "Load more" recovers to the queue as it was
+            // rather than to page one.
+            <div className="py-12 text-center">
+              <ErrorNote>{view.message}</ErrorNote>
+              <button
+                type="button"
+                onClick={() => void queue.refetch()}
+                className="focus-visible:outline-northeastern-red mt-3 text-sm text-gray-700 underline hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2"
+              >
+                Try again
+              </button>
+            </div>
+          ) : view.kind === "empty" ? (
+            <EmptyState heading="Nothing here">
+              {/* The filter has to be named in the empty copy, or an empty
+                  urgent queue reads as an empty queue and a moderator goes
+                  away believing there is no work. */}
+              {urgentOnly
+                ? view.status === "OPEN"
+                  ? "No urgent reports are waiting. Other reports may still be open."
+                  : "No urgent reports have been resolved this way."
+                : view.status === "OPEN"
+                  ? "No reports are waiting for review."
+                  : "No reports have been resolved this way."}
+            </EmptyState>
+          ) : (
+            <ul className="mt-2 divide-y divide-gray-200 border-t border-gray-200">
+              {view.reports.map((report) => (
+                <ReportCard
+                  key={report.id}
+                  report={report}
+                  busy={review.isPending}
+                  error={reviewing === report.id ? cardError : null}
+                  identity={identityPanelState({
+                    reportId: report.id,
+                    requestedReportId: identify.variables?.reportId,
+                    isPending: identify.isPending,
+                    result: identify.data,
+                    error: identify.error?.message ?? null,
+                  })}
+                  onIdentify={() => identify.mutate({ reportId: report.id })}
+                  onReview={(action, note) => {
+                    // The last outcome is about the last review. Left up, it
+                    // would sit above this one's refusal, announcing something
+                    // that is no longer the latest thing that happened.
+                    setNotice(null);
+                    review.mutate({
+                      reportId: report.id,
+                      action,
+                      ...(note.length > 0 ? { note } : {}),
+                    });
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+
+          <ListFooter
+            state={footer}
+            onLoadMore={() => void queue.fetchNextPage()}
+            endNote="That's every report."
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default CommunityModeration;
