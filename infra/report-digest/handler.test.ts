@@ -43,7 +43,11 @@ jest.mock("../../src/server/reportDigestSend", () => ({
 }));
 
 import { sendReportDigest } from "../../src/server/reportDigestSend";
-import { runReportDigest, type ReportDigestDeps } from "./handler";
+import {
+  buildSesClient,
+  runReportDigest,
+  type ReportDigestDeps,
+} from "./handler";
 
 const mockSend = sendReportDigest as jest.MockedFunction<
   typeof sendReportDigest
@@ -183,6 +187,21 @@ describe("a malformed payload is refused before anything is claimed", () => {
     },
   );
 
+  /**
+   * SCRUM-816. Each of these used to be claimed: the impossible date rolled
+   * over to 3 March, and the running or a future week would have been sent
+   * early and then recorded `SENT`, blocking its real digest.
+   */
+  it.each([
+    ["an impossible date", "2026-02-31", /is not a calendar date/],
+    ["the week still running", "2026-10-07", /has not ended/],
+    ["a future week", "2027-06-07", /has not ended/],
+  ])("rejects %s before anything is claimed", async (_label, week, message) => {
+    await expect(runReportDigest(deps, { week }, NOW)).rejects.toThrow(message);
+
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a number", 20260907],
     ["an object", { from: "2026-09-07" }],
@@ -204,11 +223,18 @@ describe("which outcomes reach the alarm", () => {
     ["no_recipients", "an empty admin roster"],
     ["empty_week", "a week with no reports"],
   ] as const)("returns without throwing for %s (%s)", async (reason, _case) => {
-    mockSend.mockResolvedValue({
-      status: "skipped",
-      window: previousCompletedWeek(NOW),
-      reason,
-    });
+    const window = previousCompletedWeek(NOW);
+    mockSend.mockResolvedValue(
+      reason === "held_by_another_run"
+        ? {
+            status: "skipped",
+            window,
+            reason,
+            claimedAt: NOW,
+            claimExpiresAt: new Date(NOW.getTime() + 15 * 60 * 1000),
+          }
+        : { status: "skipped", window, reason },
+    );
 
     await expect(runReportDigest(deps, {}, NOW)).resolves.toMatchObject({
       status: "skipped",
@@ -224,8 +250,44 @@ describe("which outcomes reach the alarm", () => {
     });
 
     await expect(runReportDigest(deps, {}, NOW)).rejects.toThrow(
-      /was not sent[\s\S]*retries the same week/,
+      /was not sent[\s\S]*claim was released/,
     );
+  });
+
+  /**
+   * SCRUM-816. A scheduled run always covers the week that just ended, so
+   * next Monday's run sends a *different* week. The error has to hand the
+   * operator the payload that resends this one, rather than promise a retry
+   * that will never come.
+   */
+  it("names the payload that resends the failed week, and does not promise the next run will", async () => {
+    mockSend.mockResolvedValue({
+      status: "failed",
+      window: previousCompletedWeek(NOW),
+      reason: "send_failed",
+    });
+
+    const error = await runReportDigest(deps, {}, NOW).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('{"week":"2026-09-28"}');
+    expect((error as Error).message).not.toMatch(/next run retries/);
+  });
+
+  it("throws for an ambiguous SES outcome and warns that resending may duplicate", async () => {
+    mockSend.mockResolvedValue({
+      status: "failed",
+      window: previousCompletedWeek(NOW),
+      reason: "delivery_unknown",
+    });
+
+    const error = (await runReportDigest(deps, {}, NOW).catch(
+      (e: Error) => e,
+    )) as Error;
+
+    expect(error.message).toMatch(/SES did not confirm/);
+    expect(error.message).toMatch(/claim is kept/);
+    expect(error.message).toContain('{"week":"2026-09-28"}');
   });
 
   it("throws and names the week when the delivery was not recorded", async () => {
@@ -238,5 +300,43 @@ describe("which outcomes reach the alarm", () => {
     await expect(runReportDigest(deps, {}, NOW)).rejects.toThrow(
       /report_digest_delivery for window_start 2026-09-28T04:00:00\.000Z/,
     );
+  });
+
+  it("tells the operator not to resend a week SES already accepted", async () => {
+    mockSend.mockResolvedValue({
+      status: "failed",
+      window: previousCompletedWeek(NOW),
+      reason: "state_not_recorded",
+    });
+
+    await expect(runReportDigest(deps, {}, NOW)).rejects.toThrow(
+      /Do not resend/,
+    );
+  });
+});
+
+/**
+ * SCRUM-816. The SDK's default retry policy re-sends on exactly the errors
+ * that leave delivery unknown — a timeout, a reset connection, a 5xx — and
+ * `SendTemplatedEmail` is not idempotent, so each of those retries can be a
+ * second email the delivery claim never sees.
+ */
+describe("the live SES client", () => {
+  it("makes one attempt per send, so the SDK never re-sends on its own", async () => {
+    await expect(buildSesClient().config.maxAttempts()).resolves.toBe(1);
+  });
+
+  it("prefers REGION_AWS and falls back to the runtime's AWS_REGION", async () => {
+    const saved = { ...process.env };
+    try {
+      process.env.REGION_AWS = "us-west-2";
+      process.env.AWS_REGION = "us-east-1";
+      await expect(buildSesClient().config.region()).resolves.toBe("us-west-2");
+
+      delete process.env.REGION_AWS;
+      await expect(buildSesClient().config.region()).resolves.toBe("us-east-1");
+    } finally {
+      process.env = saved;
+    }
   });
 });

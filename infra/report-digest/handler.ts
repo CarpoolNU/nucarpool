@@ -8,7 +8,11 @@ import {
   type DigestRunOutcome,
   type ReportDigestPrisma,
 } from "../../src/server/reportDigestSend";
-import { formatReportingWindow } from "../../src/server/reportDigestWindow";
+import {
+  formatReportingWindow,
+  formatWeekArgument,
+  type ReportingWindow,
+} from "../../src/server/reportDigestWindow";
 import {
   parseDigestArgs,
   resolveDigestWindow,
@@ -27,12 +31,15 @@ import {
  *
  * ## Why the trigger is allowed to be unreliable
  *
- * EventBridge Scheduler retries, and a schedule can still be late, dropped or
- * fired twice. None of that threatens correctness: the window comes from the
+ * EventBridge Scheduler invokes this asynchronously, Lambda retries an
+ * invocation that throws, and a schedule can still be late, dropped or fired
+ * twice. None of that threatens correctness: the window comes from the
  * calendar rather than from when this ran, and `claimDigestWindow` is a
- * compare-and-swap on one row, so a late run, a double run and two concurrent
- * runs all produce exactly one digest per week. That property is what makes
- * the trigger a replaceable choice rather than a design constraint.
+ * compare-and-swap on one row, so a late run, a double run, a retry and two
+ * concurrent runs all produce exactly one digest per week. A run that may
+ * already have delivered keeps its claim (SCRUM-816), so a retry meets
+ * `held_by_another_run` rather than sending again. That property is what
+ * makes the trigger a replaceable choice rather than a design constraint.
  *
  * ## Why this does not import `src/server/ses.ts`
  *
@@ -127,8 +134,11 @@ export const resolveEventWindow = (event: ReportDigestEvent, now: Date) => {
  * having to guess at.
  *
  * Every `skipped` outcome returns normally, because each one is the mechanism
- * working rather than a fault: `already_sent` is the duplicate guard, and the
- * other three released the claim so a later run still sends the week.
+ * working rather than a fault: `already_sent` is the duplicate guard;
+ * `held_by_another_run` is the claim protecting a week another run holds —
+ * a live one, or one that already failed and alarmed, which the outcome's
+ * `claimedAt` dates; and the other two released the claim so a later run
+ * still sends the week.
  */
 export const runReportDigest = async (
   deps: ReportDigestDeps,
@@ -164,19 +174,56 @@ export const runReportDigest = async (
   }
 
   // `reportDigestSend.ts` has already logged the underlying cause at error
-  // level by this point, so this adds the week and the classification rather
-  // than restating it.
-  throw new Error(
-    outcome.reason === "state_not_recorded"
-      ? `The digest for ${windowLabel} was sent but could not be recorded as ` +
-          `delivered: this run lost its claim mid-flight, so a later run may ` +
-          `send the week again. Check report_digest_delivery for window_start ` +
-          `${window.start.toISOString()} before the next Monday.`
-      : `The digest for ${windowLabel} was not sent. The claim was released, ` +
-          `so the next run retries the same week. If SES reported ` +
-          `TemplateDoesNotExist, publish the template with ` +
-          `python3 scripts/emailtemplate.py --apply.`,
-  );
+  // level by this point, so this adds the week, the classification and what
+  // to do about it rather than restating it.
+  throw new Error(failureMessage(outcome.reason, window, windowLabel));
+};
+
+/**
+ * What a thrown failure tells whoever reads the alarm.
+ *
+ * **No failure is retried by next Monday's run** (SCRUM-816). A scheduled run
+ * always covers the week that just ended, so it sends a different week. The
+ * only automatic retries are Lambda's own, minutes later; after those, a week
+ * still unsent stays unsent until somebody invokes the function with the
+ * payload named here. Each message says whether doing that is safe.
+ */
+const failureMessage = (
+  reason: "send_failed" | "delivery_unknown" | "state_not_recorded",
+  window: ReportingWindow,
+  windowLabel: string,
+): string => {
+  const payload = JSON.stringify({ week: formatWeekArgument(window) });
+  const row =
+    `report_digest_delivery for window_start ` + window.start.toISOString();
+
+  switch (reason) {
+    case "send_failed":
+      return (
+        `The digest for ${windowLabel} was not sent: SES refused it, or the ` +
+        `run failed before asking. The claim was released, so resending is ` +
+        `safe. Next Monday's run covers a different week, so if a retry has ` +
+        `not delivered this one (${row} is not SENT), invoke the function ` +
+        `with ${payload}. If SES reported TemplateDoesNotExist, publish the ` +
+        `template first with python3 scripts/emailtemplate.py --apply.`
+      );
+    case "delivery_unknown":
+      return (
+        `SES did not confirm whether it accepted the digest for ` +
+        `${windowLabel}: the reply was lost or SES had a server error. The ` +
+        `claim is kept, so no automatic retry will send it again. Check ` +
+        `whether the digest arrived before doing anything. If it did not, ` +
+        `invoke the function with ${payload} once the claim in ${row} has ` +
+        `expired (15 minutes after claimed_at); resending one that did ` +
+        `arrive mails every admin twice.`
+      );
+    case "state_not_recorded":
+      return (
+        `The digest for ${windowLabel} was sent but could not be recorded as ` +
+        `delivered. Do not resend it: SES accepted the mail. Check ${row}; ` +
+        `the logs carry SES's MessageId as proof of delivery.`
+      );
+  }
 };
 
 /**
@@ -196,13 +243,32 @@ export const runReportDigest = async (
  */
 let cached: ReportDigestDeps | undefined;
 
+/**
+ * The SES client the Lambda sends with.
+ *
+ * **One attempt per send** (SCRUM-816). The SDK's default policy retries on
+ * exactly the errors that leave delivery unknown — a timeout, a reset
+ * connection, a 5xx — and `SendTemplatedEmail` is not idempotent, so each of
+ * those retries could be a second email that the delivery claim never sees.
+ * With one attempt, those errors reach `sendReportDigest`, which keeps the
+ * claim rather than guessing. A transient refusal such as `Throttling` is
+ * still retried, by Lambda re-invoking the function after the claim is
+ * released.
+ *
+ * Exported so the test can check the configuration without opening a
+ * connection.
+ */
+export const buildSesClient = (): SESClient =>
+  new SESClient({
+    region: process.env.REGION_AWS || process.env.AWS_REGION,
+    maxAttempts: 1,
+  });
+
 const liveDeps = (): ReportDigestDeps => {
   if (!cached) {
     cached = {
       prisma: new PrismaClient(),
-      ses: new SESClient({
-        region: process.env.REGION_AWS || process.env.AWS_REGION,
-      }),
+      ses: buildSesClient(),
     };
   }
 

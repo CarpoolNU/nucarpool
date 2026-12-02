@@ -79,6 +79,25 @@ describe("parseDigestArgs", () => {
     );
   });
 
+  /**
+   * SCRUM-816. The pattern alone accepted these, and `Date` then rolled them
+   * over: `2026-02-31` became 3 March and selected a week nobody typed.
+   */
+  it.each([
+    ["a day past the end of the month", "2026-02-31"],
+    ["29 February in a common year", "2026-02-29"],
+    ["a thirteenth month", "2026-13-01"],
+    ["a day zero", "2026-09-00"],
+  ])("refuses --week with %s", (_label, week) => {
+    expect(() => parseDigestArgs(["--week", week])).toThrow(
+      `--week ${week} is not a calendar date`,
+    );
+  });
+
+  it("accepts 29 February in a leap year", () => {
+    expect(parseDigestArgs(["--week", "2028-02-29"]).week).toBe("2028-02-29");
+  });
+
   /** There is no `--force` here, as `scripts/README.md` records for all of them. */
   it("has no way to force anything", () => {
     expect(() => parseDigestArgs(["--force"])).toThrow();
@@ -130,9 +149,11 @@ describe("resolveDigestWindow", () => {
 
   /** A week that straddles a DST transition still opens at Boston midnight. */
   it("opens at midnight for a 169-hour week", () => {
+    // A clock after the week ends: since SCRUM-816 a week still running is
+    // refused, and this one is three weeks after `now`.
     const window = resolveDigestWindow(
       { apply: true, week: "2026-10-28" },
-      now,
+      new Date("2026-11-09T12:00:00Z"),
     );
 
     expect(mondayOf(window)).toBe("Mon 2026-10-26 00:00");
@@ -141,7 +162,7 @@ describe("resolveDigestWindow", () => {
     );
   });
 
-  it("ignores `now` entirely when --week is given", () => {
+  it("selects the same completed week whenever it is run", () => {
     const fromOneInstant = resolveDigestWindow(
       { apply: true, week: "2026-09-28" },
       now,
@@ -152,5 +173,50 @@ describe("resolveDigestWindow", () => {
     );
 
     expect(fromOneInstant).toEqual(fromAnother);
+  });
+
+  /**
+   * SCRUM-816. A week that has not ended would be sent partial — or empty,
+   * for a future one — and then recorded `SENT`, so its real digest would be
+   * refused as `already_sent` once the week was over.
+   */
+  describe("refuses a week that has not ended", () => {
+    it.each([
+      ["the Monday of the running week", "2026-10-05"],
+      ["the Sunday of the running week", "2026-10-11"],
+      ["next week", "2026-10-12"],
+      ["a year ahead", "2027-10-04"],
+    ])("refuses %s", (_label, week) => {
+      expect(() => resolveDigestWindow({ apply: true, week }, now)).toThrow(
+        `--week ${week} is in a week that has not ended`,
+      );
+    });
+
+    it("accepts the week that ended at the instant it ended", () => {
+      const runningWeekOpens = new Date("2026-10-05T04:00:00Z");
+
+      expect(
+        mondayOf(
+          resolveDigestWindow(
+            { apply: true, week: "2026-10-04" },
+            runningWeekOpens,
+          ),
+        ),
+      ).toBe("Mon 2026-09-28 00:00");
+    });
+
+    it("refuses it a millisecond before it ended", () => {
+      const justBefore = new Date("2026-10-05T03:59:59.999Z");
+
+      expect(() =>
+        resolveDigestWindow({ apply: true, week: "2026-10-04" }, justBefore),
+      ).toThrow("has not ended");
+    });
+
+    it("refuses it for a dry run too, so a preview cannot show a week --apply would refuse", () => {
+      expect(() =>
+        resolveDigestWindow({ apply: false, week: "2026-10-05" }, now),
+      ).toThrow("has not ended");
+    });
   });
 });

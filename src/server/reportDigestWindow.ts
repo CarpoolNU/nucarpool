@@ -198,3 +198,16 @@ export const formatReportingWindow = (window: ReportingWindow): string => {
 
   return `${start.format(startFormat)} – ${lastDay.format("D MMM YYYY")}`;
 };
+
+/**
+ * The `YYYY-MM-DD` that names this window to `--week` and to the Lambda's
+ * `{"week": ...}` payload: its Monday, as a Boston calendar date.
+ *
+ * Printed in every failure that leaves a week unsent (SCRUM-816), because a
+ * scheduled run always covers the week that just ended — next Monday's run
+ * sends a different week, and resending this one takes this exact value.
+ * `--week` reads it at noon UTC, which is the same Monday in Boston, so the
+ * round trip selects the window it came from.
+ */
+export const formatWeekArgument = (window: ReportingWindow): string =>
+  dayjs(window.start).tz(SCHEDULE_TIMEZONE).format("YYYY-MM-DD");

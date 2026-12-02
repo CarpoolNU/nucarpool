@@ -125,6 +125,22 @@ const buildSes = () => {
   return { ses: { send }, send };
 };
 
+/**
+ * An error shaped like the one the SDK raises when SES answered the request:
+ * a modelled service exception carries `$fault` and the HTTP status it came
+ * back with. A bare `Error` has neither, which is what a dropped connection or
+ * a timeout looks like — SES's answer, if it gave one, never arrived.
+ */
+const sesRejection = (name: string, httpStatusCode: number) =>
+  Object.assign(new Error(name), {
+    name,
+    $fault: httpStatusCode >= 500 ? "server" : "client",
+    $metadata: { httpStatusCode },
+  });
+
+/** Lets the bounded retry of the `SENT` write run without waiting. */
+const noWait = async (_ms: number) => undefined;
+
 /** The `TemplateData` of the one command SES was handed. */
 const sentData = (
   send: ReturnType<typeof buildSes>["send"],
@@ -135,10 +151,14 @@ beforeEach(() => {
   deployEnv = "production";
   jest.clearAllMocks();
   mockClaim.mockResolvedValue({ claimed: true, token: TOKEN, attempt: 1 });
+  // Reset, not just cleared: `clearAllMocks` keeps queued `...Once` values,
+  // so a test that fails before consuming its queue would leak into the next.
+  mockMarkSent.mockReset();
   mockMarkSent.mockResolvedValue(true);
   mockRelease.mockResolvedValue(true);
   jest.spyOn(console, "error").mockImplementation(() => undefined);
   jest.spyOn(console, "warn").mockImplementation(() => undefined);
+  jest.spyOn(console, "log").mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -399,6 +419,7 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
     mockClaim.mockResolvedValue({
       claimed: false,
       reason: "held_by_another_run",
+      claimedAt: new Date("2026-10-05T12:00:00Z"),
     });
 
     const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
@@ -408,6 +429,55 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
       reason: "held_by_another_run",
     });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  /**
+   * SCRUM-816. A crashed or timed-out run leaves its claim behind, and a run
+   * that meets it cannot tell a dead holder from a live one. It can say when
+   * the claim was taken and when it lapses, which is what an operator needs to
+   * decide between waiting and investigating.
+   */
+  it("says when a held claim was taken and when it expires", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+    const claimedAt = new Date("2026-10-05T12:00:03Z");
+    mockClaim.mockResolvedValue({
+      claimed: false,
+      reason: "held_by_another_run",
+      claimedAt,
+    });
+    const log = jest.spyOn(console, "warn");
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+
+    expect(outcome).toEqual({
+      status: "skipped",
+      window: previousCompletedWeek(NOW),
+      reason: "held_by_another_run",
+      claimedAt,
+      claimExpiresAt: new Date("2026-10-05T12:15:03Z"),
+    });
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("claim"),
+      expect.objectContaining({
+        claimedAt: "2026-10-05T12:00:03.000Z",
+        claimExpiresAt: "2026-10-05T12:15:03.000Z",
+      }),
+    );
+  });
+
+  it("reports an unknown expiry when the holder's claim time is missing", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+    mockClaim.mockResolvedValue({
+      claimed: false,
+      reason: "held_by_another_run",
+      claimedAt: null,
+    });
+
+    await expect(
+      sendReportDigest(prisma, ses, NOW, { token: TOKEN }),
+    ).resolves.toMatchObject({ claimedAt: null, claimExpiresAt: null });
   });
 
   /**
@@ -435,7 +505,7 @@ describe("sendReportDigest when the send fails", () => {
   it("does not mark the window delivered", async () => {
     const { prisma } = buildPrisma([]);
     const send = jest.fn(async () => {
-      throw new Error("TemplateDoesNotExist");
+      throw sesRejection("TemplateDoesNotExist", 400);
     });
 
     const outcome = await sendReportDigest(prisma, { send }, NOW, {
@@ -449,7 +519,7 @@ describe("sendReportDigest when the send fails", () => {
   it("releases the claim so the same week is retried", async () => {
     const { prisma } = buildPrisma([]);
     const send = jest.fn(async () => {
-      throw new Error("TemplateDoesNotExist");
+      throw sesRejection("TemplateDoesNotExist", 400);
     });
 
     await sendReportDigest(prisma, { send }, NOW, { token: TOKEN });
@@ -492,13 +562,214 @@ describe("sendReportDigest when the send fails", () => {
   it("still reports the send failure when releasing the claim also fails", async () => {
     const { prisma } = buildPrisma([]);
     const send = jest.fn(async () => {
-      throw new Error("TemplateDoesNotExist");
+      throw sesRejection("TemplateDoesNotExist", 400);
     });
     mockRelease.mockRejectedValue(new Error("connection lost"));
 
     await expect(
       sendReportDigest(prisma, { send }, NOW, { token: TOKEN }),
     ).resolves.toMatchObject({ status: "failed", reason: "send_failed" });
+  });
+});
+
+/**
+ * SCRUM-816. Once SES has accepted the message, every admin has it — so from
+ * that point on, giving the claim back is what would mail them twice. These
+ * cases are the ones where the old wide `catch` did exactly that.
+ */
+describe("sendReportDigest after SES has accepted the message", () => {
+  it("keeps the claim when the SENT write throws on every attempt", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses, send } = buildSes();
+    mockMarkSent.mockRejectedValue(new Error("connection lost"));
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      token: TOKEN,
+      sleep: noWait,
+    });
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: "state_not_recorded",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mockMarkSent).toHaveBeenCalledTimes(3);
+    expect(mockRelease).not.toHaveBeenCalled();
+  });
+
+  it("waits between attempts at the SENT write", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+    mockMarkSent.mockRejectedValue(new Error("connection lost"));
+    const sleep = jest.fn(noWait);
+
+    await sendReportDigest(prisma, ses, NOW, { token: TOKEN, sleep });
+
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 1000]);
+  });
+
+  it("reports sent when a retried SENT write succeeds", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses, send } = buildSes();
+    mockMarkSent
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce(true);
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      token: TOKEN,
+      sleep: noWait,
+    });
+
+    expect(outcome).toMatchObject({ status: "sent" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mockRelease).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A write can commit and still throw, when the connection drops before the
+   * reply arrives. The retry then matches nothing — the token was cleared by
+   * the write that did land — and only reading the row tells the two apart.
+   */
+  it("counts the week recorded when a retry finds the row already SENT", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+    mockMarkSent
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce(false);
+    (
+      prisma.reportDigestDelivery.findUnique as unknown as jest.Mock
+    ).mockResolvedValue({ status: "SENT" });
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      token: TOKEN,
+      sleep: noWait,
+    });
+
+    expect(outcome).toMatchObject({ status: "sent" });
+  });
+
+  /**
+   * The converse, and the reason the read is gated on an earlier error: with
+   * no error, a refused write means another run took the claim over. A `SENT`
+   * row then records *that* run's mail, and calling this one recorded would
+   * hide the duplicate the alarm exists to report.
+   */
+  it("does not adopt a SENT row when its own first write was refused cleanly", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+    mockMarkSent.mockResolvedValue(false);
+    const findUnique = prisma.reportDigestDelivery
+      .findUnique as unknown as jest.Mock;
+    findUnique.mockResolvedValue({ status: "SENT" });
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      token: TOKEN,
+      sleep: noWait,
+    });
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: "state_not_recorded",
+    });
+    expect(mockMarkSent).toHaveBeenCalledTimes(1);
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it("logs SES's message id as soon as SES accepts, before the SENT write", async () => {
+    const { prisma } = buildPrisma([]);
+    const send = jest.fn(async () => ({ MessageId: "0100-abc" }));
+    const order: string[] = [];
+    const log = jest.spyOn(console, "log").mockImplementation((message) => {
+      order.push(String(message));
+    });
+    mockMarkSent.mockImplementation(async () => {
+      order.push("markSent");
+      return true;
+    });
+
+    await sendReportDigest(prisma, { send }, NOW, { token: TOKEN });
+
+    expect(log).toHaveBeenCalledWith(
+      "Report digest accepted by SES",
+      expect.objectContaining({
+        messageId: "0100-abc",
+        windowStart: previousCompletedWeek(NOW).start.toISOString(),
+      }),
+    );
+    expect(order).toEqual(["Report digest accepted by SES", "markSent"]);
+  });
+});
+
+/**
+ * SCRUM-816. Only an answer from SES says it did not take the message. A
+ * dropped connection, a timeout or a server error says nothing either way, and
+ * releasing the claim on one of those is a guess that mails every admin twice
+ * whenever it is wrong.
+ */
+describe("sendReportDigest when SES's answer is lost or ambiguous", () => {
+  const timeout = () =>
+    Object.assign(new Error("socket hang up"), { name: "TimeoutError" });
+  const connectionReset = () =>
+    Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+
+  it.each([
+    ["a connection reset", connectionReset],
+    ["a timeout", timeout],
+    ["a 500 InternalFailure", () => sesRejection("InternalFailure", 500)],
+    ["a 503 ServiceUnavailable", () => sesRejection("ServiceUnavailable", 503)],
+  ])("keeps the claim after %s", async (_label, error) => {
+    const { prisma } = buildPrisma([]);
+    const send = jest.fn(async () => {
+      throw error();
+    });
+
+    const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      token: TOKEN,
+    });
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: "delivery_unknown",
+    });
+    expect(mockRelease).not.toHaveBeenCalled();
+    expect(mockMarkSent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["TemplateDoesNotExist", 400],
+    ["MessageRejected", 400],
+    ["Throttling", 400],
+    ["AccessDenied", 403],
+  ])("releases the claim when SES refused with %s (%d)", async (name, code) => {
+    const { prisma } = buildPrisma([]);
+    const send = jest.fn(async () => {
+      throw sesRejection(name, code);
+    });
+
+    const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      token: TOKEN,
+    });
+
+    expect(outcome).toMatchObject({ status: "failed", reason: "send_failed" });
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+  });
+
+  /** Raised before a request is signed, so SES was never asked. */
+  it("releases the claim when no credentials could be loaded", async () => {
+    const { prisma } = buildPrisma([]);
+    const send = jest.fn(async () => {
+      throw Object.assign(
+        new Error("Could not load credentials from any providers"),
+        { name: "CredentialsProviderError" },
+      );
+    });
+
+    const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      token: TOKEN,
+    });
+
+    expect(outcome).toMatchObject({ status: "failed", reason: "send_failed" });
+    expect(mockRelease).toHaveBeenCalledTimes(1);
   });
 });
 
