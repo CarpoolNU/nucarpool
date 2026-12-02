@@ -19,6 +19,10 @@ import type {
  * `findMany` is declared once and called twice; the `select` in `countsFor`
  * narrows what actually comes back to `reporterId` and `status`, which are the
  * only fields that call reads.
+ *
+ * **`updateMany` is here for {@link PrismaReportRepository.upsert} alone**,
+ * whose update carries no guard. A write whose `WHERE` decides something goes
+ * through `$executeRaw`; see {@link PrismaReportRepository.resolve} for why.
  */
 export type ReportStore = {
   communityReport: {
@@ -28,6 +32,11 @@ export type ReportStore = {
     count(args: Record<string, unknown>): Promise<number>;
     updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
   };
+  /** The guarded writes; see {@link PrismaReportRepository.resolve}. Resolves to the affected-row count. */
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
 };
 
 /**
@@ -186,7 +195,7 @@ export class PrismaReportRepository implements ReportRepository {
   /**
    * Resolves one report, once.
    *
-   * **The `status: "OPEN"` in the `WHERE` is the whole concurrency guard.**
+   * **The `status = 'OPEN'` in the `WHERE` is the whole concurrency guard.**
    * There is no read before this write. `src/server/db/blocks.ts` documents a
    * related hazard: inside an interactive transaction a plain `SELECT` answers
    * from the REPEATABLE READ snapshot, so a row another transaction commits
@@ -196,12 +205,25 @@ export class PrismaReportRepository implements ReportRepository {
    * The remedy differs accordingly. `blocks.ts` takes a locking read
    * (`FOR UPDATE`, as `lockPostForUpdate` does for a comment's parent), because
    * its check and its write are separate statements and the lock must be held
-   * across both. Here the condition can ride on the write itself, so no lock
-   * and no second statement are needed: the predicate is evaluated by the same
-   * statement that writes, and exactly one of two racing moderators matches the
-   * row while the other gets `count === 0`.
-   * `updateMany` rather than `update`, because `update` throws on no match
-   * where "somebody else got there first" is an ordinary answer.
+   * across both. Here the condition rides on the write itself, so no lock and
+   * no second statement are needed: MySQL evaluates the predicate against the
+   * row it is changing, under that row's lock, so exactly one of two racing
+   * moderators matches it and the other's affected-row count is zero.
+   *
+   * **One raw `UPDATE`, never `updateMany`.** Under `relationMode = "prisma"`
+   * `updateMany` reads the matching ids first and then updates by id alone
+   * (SCRUM-559, SCRUM-565), so its `status: "OPEN"` was checked against a read
+   * taken before a competing moderator committed, and its count was ids read,
+   * not rows changed. Measured against a real MySQL (SCRUM-774): two
+   * moderators reviewing one report through `Promise.all` *both* won, on every
+   * pairing of HIDE and DISMISS, and the second overwrote the first's verdict,
+   * reviewer and note while both acted on the target.
+   * `reportResolution.db.test.ts` forces that race; `PrismaPostRepository.hide`
+   * (SCRUM-777) and `PrismaBudgetRepository` make the same move.
+   *
+   * **Raw column names**, because raw SQL bypasses `@map`. **`date_modified`
+   * is written explicitly**, because raw SQL bypasses `@updatedAt` too and the
+   * column would otherwise keep the time the report was filed.
    *
    * It also keeps the first verdict's reviewer and note: a second resolve
    * matches nothing, so it cannot overwrite them.
@@ -212,26 +234,30 @@ export class PrismaReportRepository implements ReportRepository {
     reviewedById: string;
     reviewNote: string | null;
   }): Promise<boolean> {
-    const { count } = await this.store.communityReport.updateMany({
-      where: { id: input.reportId, status: "OPEN" },
-      data: {
-        status: input.status,
-        reviewedById: input.reviewedById,
-        reviewNote: input.reviewNote,
-      },
-    });
-    return count === 1;
+    const resolved = await this.store.$executeRaw`
+      UPDATE \`community_report\`
+      SET \`status\` = ${input.status},
+          \`reviewed_by_id\` = ${input.reviewedById},
+          \`review_note\` = ${input.reviewNote},
+          \`date_modified\` = ${new Date()}
+      WHERE \`id\` = ${input.reportId}
+        AND \`status\` = 'OPEN'
+    `;
+    return resolved === 1;
   }
 
   /**
    * Resolves every other OPEN report on one target, in one statement.
    *
-   * **The same guard as {@link resolve}**: `status: "OPEN"` in the `WHERE`
-   * means a sibling a moderator resolved separately keeps its own verdict and
-   * note. `id: { not: exceptReportId }` leaves the report the caller just
-   * resolved with the note it was given. The note is not written, matching
-   * `FakeReportRepository`, so a sibling closed by this sweep carries a
-   * reviewer and no note of its own.
+   * **The same guard as {@link resolve}, raw for the same reason**:
+   * `status = 'OPEN'` in the `WHERE` means a sibling a moderator resolved
+   * separately keeps its own verdict and note. As an `updateMany`, a sweep
+   * queued behind a moderator's uncommitted DISMISS of one sibling read it as
+   * open, then rewrote it by id and counted it as its own (SCRUM-774: two
+   * where one was right). `id <> exceptReportId` leaves the report
+   * the caller just resolved with the note it was given. The note is not
+   * written, matching `FakeReportRepository`, so a sibling closed by this sweep
+   * carries a reviewer and no note of its own.
    */
   async resolveSiblings(input: {
     targetType: TargetType;
@@ -240,15 +266,15 @@ export class PrismaReportRepository implements ReportRepository {
     status: Exclude<ReportStatus, "OPEN">;
     reviewedById: string;
   }): Promise<number> {
-    const { count } = await this.store.communityReport.updateMany({
-      where: {
-        targetType: input.targetType,
-        targetId: input.targetId,
-        status: "OPEN",
-        id: { not: input.exceptReportId },
-      },
-      data: { status: input.status, reviewedById: input.reviewedById },
-    });
-    return count;
+    return this.store.$executeRaw`
+      UPDATE \`community_report\`
+      SET \`status\` = ${input.status},
+          \`reviewed_by_id\` = ${input.reviewedById},
+          \`date_modified\` = ${new Date()}
+      WHERE \`target_type\` = ${input.targetType}
+        AND \`target_id\` = ${input.targetId}
+        AND \`status\` = 'OPEN'
+        AND \`id\` <> ${input.exceptReportId}
+    `;
   }
 }

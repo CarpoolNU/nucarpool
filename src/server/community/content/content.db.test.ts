@@ -11,6 +11,7 @@ import type { Member } from "../actor";
 import { ContentUnavailableError, NotAuthorError } from "../shared/errors";
 import type { PublicComment } from "./public";
 import { seedCategory, seedMember, seedPost } from "../testing/dbFixtures";
+import { heldWriteRace, latch, sleep, valueOf } from "../testing/heldWriteRace";
 import {
   PrismaCommentRepository,
   PrismaPostRepository,
@@ -45,10 +46,11 @@ import {
  * **Three races are forced rather than left to the scheduler.** A comment
  * racing its post's death, replies whose snapshots predate the lock, and a
  * guarded write arriving while a competing write holds the row each depend on
- * one ordering that `Promise.all` produces only sometimes. The barriers below
- * either wrap the client handed to the services, in the way
- * `groupRoleRace.db.test.ts` does, or hold a transaction open on the row, so
- * each run reproduces the exact window.
+ * one ordering that `Promise.all` produces only sometimes. The barriers either
+ * wrap the client handed to the services, in the way
+ * `groupRoleRace.db.test.ts` does, or hold a transaction open on the row
+ * (`heldWriteRace`, in `../testing/`), so each run reproduces the exact
+ * window.
  *
  * **Needs a real MySQL** and runs only through `yarn test:db`.
  */
@@ -161,18 +163,6 @@ const settle = <T>(calls: Promise<T>[]) =>
       .map((r) => r.reason as unknown),
   }));
 
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/** A one-shot latch: `wait` resolves once `open` has been called. */
-const latch = () => {
-  let open: () => void = () => undefined;
-  const wait = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { wait, open };
-};
-
 type InteractiveRun = (tx: unknown) => Promise<unknown>;
 
 /**
@@ -259,115 +249,13 @@ const snapshotFirstClient = (callers: number) => {
   }) as PrismaClient;
 };
 
-/** How long {@link untilAnUpdateIsWaiting} looks for the subject before failing. */
-const LOCK_WAIT_DEADLINE_MS = 5_000;
-
-/**
- * Resolves once another connection is inside an `UPDATE`, or once `settled`
- * says the subject finished without reaching one.
- *
- * While {@link raceBehindHeldWrite}'s competitor holds the row, any `UPDATE` of
- * that row cannot finish, so "a connection is executing an `UPDATE`" means the
- * subject is queued on the lock. **The processlist, not
- * `information_schema.innodb_trx`**: measured on mysql:8.0, an autocommit
- * `UPDATE` blocked on the row showed as `updating` in the processlist and was
- * absent from `innodb_trx` for the whole five seconds it waited.
- *
- * The processlist is global, which is safe only because the integration
- * project runs one suite at a time (`maxWorkers: 1`). The `REGEXP` allows for
- * the leading whitespace a template-literal `$executeRaw` sends.
- */
-const untilAnUpdateIsWaiting = async (
-  settled: () => boolean,
-): Promise<void> => {
-  const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
-  while (!settled()) {
-    const [row] = await prisma.$queryRaw<Array<{ waiting: bigint }>>`
-      SELECT COUNT(*) AS waiting
-      FROM information_schema.PROCESSLIST
-      WHERE ID <> CONNECTION_ID()
-        AND COMMAND <> 'Sleep'
-        AND INFO REGEXP '^[[:space:]]*UPDATE'
-    `;
-    if (Number(row?.waiting ?? 0) > 0) {
-      return;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The subject neither queued on the held row nor finished within ${LOCK_WAIT_DEADLINE_MS}ms.`,
-      );
-    }
-    await sleep(10);
-  }
-};
-
-/**
- * Runs `subject` while `competitor`'s write is applied but not yet committed.
- *
- * The sequence is the window SCRUM-777 is about, forced:
- *
- *   1. `competitor` writes inside a transaction the test holds open, so the row
- *      is exclusively locked and its new value is invisible to anyone else.
- *   2. `subject` starts. Whatever it reads first sees the row as it was before
- *      the competitor; whatever it writes queues behind the lock. The test
- *      waits until MySQL reports it queued (or until it finishes without
- *      needing to).
- *   3. The competitor commits, and the subject's write proceeds.
- *
- * A guard MySQL evaluates in the subject's own `UPDATE` is re-checked against
- * the committed row once the lock is granted, and refuses. A guard checked by
- * an earlier read — which is what `updateMany` under `relationMode = "prisma"`
- * does — has already passed, and the update by id alone goes through.
- */
-const raceBehindHeldWrite = async <C, S>(
-  competitor: (tx: PrismaClient) => Promise<C>,
-  subject: () => Promise<S>,
-): Promise<{ competitor: C; subject: PromiseSettledResult<S> }> => {
-  const held = latch();
-  const released = latch();
-
-  const competing = prisma.$transaction(
-    async (tx) => {
-      const outcome = await competitor(tx as unknown as PrismaClient);
-      held.open();
-      await released.wait;
-      return outcome;
-    },
-    // Longer than the poll's deadline, so a subject that never queues fails
-    // with the poll's message rather than with Prisma's transaction timeout.
-    { timeout: LOCK_WAIT_DEADLINE_MS * 2 },
-  );
-  // A competitor that throws must fail the test rather than hang it.
-  await Promise.race([held.wait, competing]);
-
-  let subjectSettled = false;
-  const subjectRun = Promise.allSettled([subject()]).then(([result]) => {
-    subjectSettled = true;
-    return result!;
-  });
-
-  try {
-    await untilAnUpdateIsWaiting(() => subjectSettled);
-  } finally {
-    released.open();
-  }
-
-  return { competitor: await competing, subject: await subjectRun };
-};
+const raceBehindHeldWrite = heldWriteRace(prisma);
 
 /** The repositories over a transaction client, for the competitor's half of a race. */
 const postRepositoryIn = (tx: PrismaClient) =>
   new PrismaPostRepository(tx as unknown as PostStore);
 const commentRepositoryIn = (tx: PrismaClient) =>
   new PrismaCommentRepository(tx as unknown as CommentStore);
-
-/** The fulfilled value of a settled subject, failing with its reason otherwise. */
-const valueOf = <T>(outcome: PromiseSettledResult<T>): T => {
-  if (outcome.status === "rejected") {
-    throw outcome.reason;
-  }
-  return outcome.value;
-};
 
 describe("concurrent comments on one post", () => {
   it("counts every one of eight concurrent replies", async () => {
