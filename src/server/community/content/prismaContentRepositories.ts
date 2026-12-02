@@ -77,18 +77,17 @@ export type CommentTxStore = {
       where: { id: string };
       data: Record<string, unknown>;
     }): Promise<unknown>;
-    /**
-     * Needed for the *guarded* decrement a soft delete does. `update` cannot
-     * express it: the floor at zero is a predicate on `comment_count`, and
-     * `update` takes only a unique `where`.
-     */
-    updateMany(args: {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<{ count: number }>;
   };
   /**
-   * Raw SQL, for the one statement Prisma cannot express.
+   * The guarded writes in {@link PrismaCommentRepository.softDeleteByAuthor};
+   * see there for why they are raw. Resolves to the affected-row count.
+   */
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
+  /**
+   * Raw SQL, for the `FOR UPDATE`, which Prisma cannot express.
    *
    * **"Unsafe" names the query string, not the values.** The `?` placeholders
    * are bound by the driver exactly as any other parameter, so this is not an
@@ -103,15 +102,29 @@ export type CommentStore = CommentTxStore & {
 };
 
 /**
- * Locks a post row and reports whether it is there.
+ * Locks a post row and reports whether it is there **and alive**.
  *
  * **`FOR UPDATE`, and it is not pedantry.** `src/server/db/blocks.ts` documents
  * the reason this module copies: a plain `SELECT` inside an interactive
  * transaction answers from that transaction's REPEATABLE READ snapshot, so a
  * row another transaction commits afterwards stays invisible for the rest of
  * this one. `FOR UPDATE` forces a current read and holds a lock the competing
- * writer must queue behind — which is what closes the window in which a post is
- * deleted between "does it exist" and "insert the child" (spec §6.2).
+ * writer must queue behind — which is what closes the window in which a post
+ * dies between "is it there" and "insert the child" (spec §6.2).
+ *
+ * **Alive means neither deleted nor hidden, and the check has to be here.**
+ * Nothing in Community hard-deletes a post: an author's delete sets
+ * `deleted_at` and a moderator's hide sets `hidden_at`, and both leave the row.
+ * A lock that asked only whether the row exists would therefore always say yes,
+ * and a reply whose visibility check passed just before the post died would
+ * land on it anyway. Measured against a real MySQL (SCRUM-772): before these
+ * two predicates, a comment held between the service's check and this lock was
+ * inserted under a post that was already soft-deleted, or already hidden.
+ * `content.db.test.ts` pins both. The block filter is not repeated, since
+ * blocks are a per-viewer read concern and the service has applied it.
+ *
+ * Shared with `PrismaVoteRepository.insert`, which gets the same guarantee: a
+ * vote cannot land on a post that died after its visibility check.
  *
  * **Raw column names, not Prisma field names**, because raw SQL bypasses
  * Prisma's `@map`ping entirely. `community_post`, not `communityPost`.
@@ -121,7 +134,7 @@ export const lockPostForUpdate = async (
   postId: string,
 ): Promise<boolean> => {
   const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
-    "SELECT `id` FROM `community_post` WHERE `id` = ? FOR UPDATE",
+    "SELECT `id` FROM `community_post` WHERE `id` = ? AND `deleted_at` IS NULL AND `hidden_at` IS NULL FOR UPDATE",
     postId,
   );
   return rows.length > 0;
@@ -676,6 +689,22 @@ export class PrismaCommentRepository implements CommentRepository {
    *      as a negative count (§9.2.4). A floor that refuses is correct here:
    *      the comment is deleted either way, and the counter was already wrong.
    *
+   * **Both guarded writes are one raw `UPDATE` each, not `updateMany`.** Under
+   * `relationMode = "prisma"`, `updateMany` reads the matching ids first and
+   * then updates by id alone (SCRUM-559, SCRUM-565), so its guard is checked
+   * against a read taken before a concurrent writer committed, and its count is
+   * ids read rather than rows changed. Measured against a real MySQL
+   * (SCRUM-772): eight concurrent deletes of one comment all reported success
+   * and all decremented, and a count that had drifted to 1 with three genuine
+   * deletes racing ended at -2. With the guard in a raw `WHERE`, MySQL
+   * evaluates it against the row it is changing, under that row's lock, and
+   * the affected-row count is the real answer. `content.db.test.ts` pins both;
+   * `PrismaVoteRepository.remove` made the same move for `vote_count`.
+   *
+   * `author_id` is in the first `WHERE` for the reason it is in
+   * {@link editByAuthor}'s: the statement that writes is the one that decides
+   * who may. **Raw column names**, because raw SQL bypasses `@map`.
+   *
    * The counter moves in the same transaction as the row that justifies it
    * (§9.2.1, §9.2.5), which is the invariant `insert` holds on the way up.
    */
@@ -685,17 +714,16 @@ export class PrismaCommentRepository implements CommentRepository {
     deletedAt: Date;
   }): Promise<boolean> {
     return this.store.$transaction(async (tx) => {
-      const { count } = await tx.communityComment.updateMany({
-        where: {
-          id: input.commentId,
-          authorId: input.authorId,
-          hiddenAt: null,
-          deletedAt: null,
-        },
-        data: { deletedAt: input.deletedAt },
-      });
+      const deleted = await tx.$executeRaw`
+        UPDATE \`community_comment\`
+        SET \`deleted_at\` = ${input.deletedAt}
+        WHERE \`id\` = ${input.commentId}
+          AND \`author_id\` = ${input.authorId}
+          AND \`hidden_at\` IS NULL
+          AND \`deleted_at\` IS NULL
+      `;
 
-      if (count !== 1) {
+      if (deleted !== 1) {
         return false;
       }
 
@@ -704,10 +732,12 @@ export class PrismaCommentRepository implements CommentRepository {
       });
 
       if (comment) {
-        await tx.communityPost.updateMany({
-          where: { id: comment.postId, commentCount: { gt: 0 } },
-          data: { commentCount: { decrement: 1 } },
-        });
+        await tx.$executeRaw`
+          UPDATE \`community_post\`
+          SET \`comment_count\` = \`comment_count\` - 1
+          WHERE \`id\` = ${comment.postId}
+            AND \`comment_count\` > 0
+        `;
       }
 
       return true;

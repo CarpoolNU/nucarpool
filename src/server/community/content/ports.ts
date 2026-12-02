@@ -270,7 +270,9 @@ export type ListCommentsQuery = {
  * persistence concern rather than a service one.** Under
  * `relationMode = "prisma"` MySQL enforces no foreign key, so a plain
  * check-then-insert can interleave with a hard delete of the post and leave a
- * comment pointing at nothing (spec §6.2).
+ * comment pointing at nothing (spec §6.2). The same window admits the
+ * soft delete and the hide that Community actually performs, so the lock
+ * checks the post is alive, not merely present (SCRUM-772).
  *
  * The spec puts the `SELECT ... FOR UPDATE` in the service. It is here instead,
  * because every service in this module is Prisma-free by construction and
@@ -288,7 +290,8 @@ export interface CommentRepository {
   /**
    * Inserts and increments `commentCount` in one transaction.
    *
-   * `null` means the post row was not there when the lock was taken.
+   * `null` means the post row was not there, or was deleted or hidden, when
+   * the lock was taken.
    */
   insert(input: {
     postId: string;
