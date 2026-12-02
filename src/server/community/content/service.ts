@@ -572,9 +572,10 @@ export type CommentPage = {
  * here starts by resolving the parent post through `findVisibleById`, which
  * collapses unknown/deleted/hidden/blocked into a single `null` — so a caller
  * cannot tell a moderator-hidden post from one that never existed (spec §7.2).
- * The insert's race against a hard delete is a separate concern, handled by the
- * transaction inside `CommentRepository.insert`; see its doc comment for why it
- * lives there rather than here.
+ * That read takes no lock, so the post can still die before the insert. That
+ * race is a separate concern, handled by the transaction inside
+ * `CommentRepository.insert`, which re-checks the post under a lock; see its
+ * doc comment for why it lives there rather than here.
  */
 export class CommentService {
   constructor(
@@ -605,9 +606,9 @@ export class CommentService {
       dateCreated: this.host.now(),
     });
 
-    // `null` means the post vanished between the visibility check and the
-    // lock — the §6.2 race, losing. It is reported as the same refusal as every
-    // other reason the post is not there.
+    // `null` means the post was deleted or hidden between the visibility check
+    // and the lock — the §6.2 race, losing. It is reported as the same refusal
+    // as every other reason the post is not there.
     if (!stored) {
       throw new ContentUnavailableError();
     }
