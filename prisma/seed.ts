@@ -11,6 +11,7 @@ import {
   AddressResolver,
   createAddressResolver,
 } from "../src/utils/seedAddresses";
+import { COMMUNITY_CATEGORIES } from "./communityCategories";
 
 const prisma = new PrismaClient();
 
@@ -244,6 +245,25 @@ export const deleteAllData = async (
   for (const model of SEED_DELETE_ORDER) {
     await delegates[model].deleteMany({});
   }
+};
+
+/**
+ * Inserts the Community category list into a freshly wiped database.
+ *
+ * The rows come from `prisma/communityCategories.ts`, the same list
+ * `scripts/provision-community-categories.ts` reconciles staging and `main`
+ * against. A local database therefore holds what a deployed one does. Without
+ * them the Community composer has nothing to post into.
+ *
+ * Called after {@link deleteAllData}, which empties `community_category`, so a
+ * plain insert is right. There is nothing to reconcile.
+ */
+export const seedCommunityCategories = async (
+  client: Pick<PrismaClient, "communityCategory"> = prisma,
+) => {
+  await client.communityCategory.createMany({
+    data: COMMUNITY_CATEGORIES.map((entry) => ({ ...entry })),
+  });
 };
 
 /**
@@ -502,6 +522,8 @@ const createUserData = async (resolveAddress: AddressResolver) => {
     }));
 
   await deleteAllData();
+
+  await seedCommunityCategories();
 
   // Create users with only non-migrated fields
   await Promise.all(

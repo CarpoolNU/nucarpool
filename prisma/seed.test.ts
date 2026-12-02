@@ -3,12 +3,14 @@ import { join } from "path";
 import {
   checkSeedIntegrity,
   deleteAllData,
+  seedCommunityCategories,
   SEED_DELETE_ORDER,
   SeedExpectation,
   SeedSnapshot,
   type SeedDeleteClient,
 } from "./seed";
 import { SeedGuardError } from "../src/utils/seedGuard";
+import { COMMUNITY_CATEGORIES } from "./communityCategories";
 
 /**
  * Safety regressions for the destructive half of the seed.
@@ -474,5 +476,24 @@ describe("checkSeedIntegrity", () => {
         problem.includes(label),
       ),
     ).toBe(true);
+  });
+});
+
+describe("seedCommunityCategories", () => {
+  /**
+   * A local database should hold the categories a deployed one does, and it
+   * does only if the seed reads the same list the provisioning script does
+   * (SCRUM-750). This pins that it inserts that list exactly, with nothing
+   * added and nothing dropped.
+   */
+  it("inserts the provisioning script's list, exactly", async () => {
+    const createMany = jest.fn(async () => ({ count: 0 }));
+
+    await seedCommunityCategories({
+      communityCategory: { createMany },
+    } as unknown as Parameters<typeof seedCommunityCategories>[0]);
+
+    expect(createMany).toHaveBeenCalledTimes(1);
+    expect(createMany).toHaveBeenCalledWith({ data: COMMUNITY_CATEGORIES });
   });
 });
