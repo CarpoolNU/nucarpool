@@ -57,12 +57,15 @@ jest.mock("../utils/trpc", () =>
       "mapbox.search": { inertQuery: true },
       "user.emails.sendRequestNotification": { inertMutation: true },
       // Utils-only: declared so `useUtils()` carries the path, with no hook of
-      // its own. `invalidate` reaches the cache, which the default does not.
+      // its own. `invalidate` and `reset` reach the cache, which the defaults
+      // do not.
       "user.recommendations.me": {
         invalidate: (queryClient: QueryClient) =>
           queryClient.invalidateQueries({
             queryKey: ["user.admin.getAllUsers"],
           }),
+        reset: (queryClient: QueryClient) =>
+          queryClient.resetQueries({ queryKey: ["user.admin.getAllUsers"] }),
       },
     },
     { realTimeQueryOptions: { refetchInterval: 1234 } },
@@ -272,7 +275,7 @@ describe("useMutation", () => {
 });
 
 describe("useUtils", () => {
-  it("mirrors the spec's paths as invalidate, refetch, cancel and fetch spies", async () => {
+  it("mirrors the spec's paths as invalidate, refetch, reset, cancel and fetch spies", async () => {
     const { result } = renderHook(() => trpc.useUtils(), {
       wrapper: withClient,
     });
@@ -286,6 +289,7 @@ describe("useUtils", () => {
       trpcSpies("user.admin.getAllUsers").invalidate,
     ).toHaveBeenCalledTimes(1);
     expect(trpcSpies("user.me").refetch).toHaveBeenCalledTimes(1);
+    expect(typeof result.current.user.me.reset).toBe("function");
     expect(typeof result.current.user.me.cancel).toBe("function");
     expect(typeof result.current.user.me.fetch).toBe("function");
   });
@@ -362,6 +366,28 @@ describe("useUtils", () => {
         2,
       ),
     );
+  });
+
+  it("runs a declared reset against the live client, clearing the entry", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { result } = renderHook(() => trpc.useUtils(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    client.setQueryData(["user.admin.getAllUsers", undefined], ["cached"]);
+
+    await act(async () => {
+      await result.current.user.recommendations.me.reset();
+    });
+
+    expect(trpcSpies("user.recommendations.me").reset).toHaveBeenCalledTimes(1);
+    // Inactive, so reset clears it rather than refetching it.
+    expect(
+      client.getQueryData(["user.admin.getAllUsers", undefined]),
+    ).toBeUndefined();
   });
 
   it("control: the default invalidate does not reach the cache", async () => {

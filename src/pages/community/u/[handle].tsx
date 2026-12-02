@@ -44,6 +44,7 @@ import {
 } from "../../../components/community/profileView";
 import PageTitle from "../../../components/PageTitle";
 import { communityPageGuard } from "../../../utils/community/pageGuard";
+import { communityQueryOptions } from "../../../utils/community/queryOptions";
 
 export const getServerSideProps = communityPageGuard;
 
@@ -72,6 +73,7 @@ const Profile = () => {
       enabled,
       retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
+      ...communityQueryOptions,
     },
   );
 

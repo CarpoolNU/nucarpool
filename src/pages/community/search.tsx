@@ -38,6 +38,7 @@ import { readableError } from "../../components/community/readableError";
 import { PostRow } from "../../components/community/postRow";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
+import { communityQueryOptions } from "../../utils/community/queryOptions";
 
 export const getServerSideProps = communityPageGuard;
 
@@ -65,6 +66,7 @@ const Search = () => {
       // asked of the server until there is one.
       enabled: term !== undefined,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
+      ...communityQueryOptions,
     },
   );
   const utils = trpc.useUtils();
