@@ -27,6 +27,7 @@ import {
   HEADER_BAR_MIN_HEIGHT,
   HEADER_LOGO_MAX_FONT_SIZE,
   MD_MEDIA_QUERY,
+  MOBILE_NAV_LABEL_FONT_SIZE,
   MOBILE_NAV_SPACE,
 } from "../utils/breakpoints";
 
@@ -2175,13 +2176,13 @@ const mobileNavActiveUnderline: LayoutFixture = {
       <button type="button" data-active="true" data-probe="item-active">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Explore</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Explore</span>
         </span>
       </button>
       <button type="button" data-active="false" data-probe="item-inactive">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Requests</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Requests</span>
         </span>
       </button>
     </div>
@@ -2193,6 +2194,7 @@ const mobileNavActiveUnderline: LayoutFixture = {
   recorded: [
     "0px inset (Chromium's real default, no CDP override) at 375x667: nav rect top 607 / bottom 667 / height 60. item-active rect top 608 / bottom 667 / height 59 - one pixel inside the bar's own top edge (its 1px border-top), and exactly at the bar's bottom edge. The 4px border-bottom therefore paints from 663 to 667, fully inside a 667-tall viewport. Before the fix this same fixture measured item top 603.5 / bottom 671.5 / height 68, 3.5px above the bar and 4.5px below the viewport's bottom edge - the underline entirely off-screen.",
     "0px inset at 320x568 (the other required viewport): nav top 508 / bottom 568 / height 60. item-active top 509 / bottom 568 / height 59 - identical shape to 375x667, confirming the fix is width-independent, as the defect was.",
+    "SCRUM-764 re-measured both viewports with the label at `MOBILE_NAV_LABEL_FONT_SIZE`, which is 11.13px at 320 and still 12px at 375. Every figure in the two lines above held exactly: nav 607/60 and item 608/59 at 375x667, nav 508/60 and item 509/59 at 320x568, `clientHeight` 55 and `contentHeight` 39 at both. The smaller label changes nothing vertical, because the item's `height: 100%` sets its box, not its children.",
     "34px inset at 375x667, `Emulation.setSafeAreaInsetsOverride({ bottom: 34, bottomMax: 34 })` applied first so `env(safe-area-inset-bottom, 0px)` resolves to the override rather than its fallback: nav rect top 573 / bottom 667 / height 94 (60 + 34, matching `MOBILE_NAV_SPACE`). item-active top 574 / bottom 633 / height 59 - unchanged from the 0px case except for the bar's own position, because the item's `height: 100%` is what pins it to the content box regardless of how much of the bar's own height the inset consumes. Border-bottom paints 629 to 633, 34px clear of the viewport's bottom edge and inside the band `padding-bottom` reserves for the home indicator - the inversion of the pre-fix figure, which had the underline sitting in that band rather than the tap target's whole box respecting it.",
     "item-active `clientHeight` 55 and `contentHeight` 39 at every inset and width measured: the tap target (border-box, 59px) still clears the 44px floor earlier fixes established, and the 9px the icon-plus-label still exceed the 39px content box by is absorbed into the item's own 8px top/bottom padding rather than pushing past the button's edges - confirmed by the rect matching the bar's content box exactly rather than overflowing it.",
   ],
@@ -2228,7 +2230,8 @@ const mobileNavActiveUnderline: LayoutFixture = {
     },
     {
       file: "src/components/Header.tsx",
-      className: 'style={{ fontSize: "12px", fontWeight: "500" }}',
+      className:
+        'fontSize: MOBILE_NAV_LABEL_FONT_SIZE,\n                  fontWeight: "500",',
     },
     {
       file: "src/utils/breakpoints.js",
@@ -2285,31 +2288,31 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
       <button type="button" data-probe="item-0">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Explore</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Explore</span>
         </span>
       </button>
       <button type="button" data-probe="item-1">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Requests</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Requests</span>
         </span>
       </button>
       <button type="button" data-probe="item-2">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">My Group</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">My Group</span>
         </span>
       </button>
       <button type="button" data-probe="item-3">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Community</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Community</span>
         </span>
       </button>
       <button type="button" data-probe="item-4">
         <span style="font-size: 24px; display: flex;" aria-hidden="true">&#9675;</span>
         <span style="position: relative; display: block;">
-          <span style="font-size: 12px; font-weight: 500;">Profile</span>
+          <span style="font-size: ${MOBILE_NAV_LABEL_FONT_SIZE}; font-weight: 500;">Profile</span>
         </span>
       </button>
     </div>
@@ -2327,7 +2330,8 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
     "SCRUM-762, five items at 20% each. 0px inset (no CDP override) at 667x375: nav rect left 0 / right 667, height 60. Every item 133.4 wide and 59 tall: item-0 left 0 / right 133.4, item-3 (Community) left 400.2 / right 533.6, item-4 (Profile) left 533.6 / right 667.",
     "SCRUM-762, 44px left / 34px bottom: nav rect left 0 / right 667, height 94 - still the full viewport. Every item 124.59 wide: item-0 left 44 / right 168.59, item-4 left 542.4 / right 666.99. All five sit inside the safe content box `[44, 667]` and far above the 44px floor.",
     "SCRUM-762, 44px right / 34px bottom: item-0 left 0 / right 124.59, item-4 left 498.4 / right 622.99, inside the safe content box `[0, 623]`.",
-    "SCRUM-762, portrait with no inset, to check the labels fit a fifth of the bar. At 375x667 each item is 75 wide. At 320x568 each is 64 wide, and the widest label, Community, measures 66.05 - 2px wider than its item, so it spills about 1px into the empty padding on each side. The neighbouring labels are 56.13 (My Group) and 37.44 (Profile), so about 3px of space remains between My Group and Community. Measured in this harness's fallback font, not the app's webfont, so the real figure may differ slightly. The other labels: Explore 43.25, Requests 53.73.",
+    "SCRUM-764 AFTER, the label at `MOBILE_NAV_LABEL_FONT_SIZE`, portrait with no inset, Chromium and WebKit agreeing to 0.02px. At 320x568 the label computes to 11.13px and Community measures 61.77 in its 64px item, 2.23px clear. The other four are narrower in proportion. At 300 (a narrow split-screen window) it is 10.43px and 58.27 in 60, 1.73 clear. At 344 it is 11.97px and 65.84 in 68.8. From 345 up the label is exactly 12px and every label width is identical to the BEFORE line below: 66.05 in 69 at 345, in 72 at 360, in 75 at 375 and in 82.8 at 414. In the two other fonts the bar ships in, Community is narrower still at 320: 57.17 in Lato, the font the Community pages' shell sets, and 57.36 in Roboto 500, Android's system font, both loaded from Google Fonts for the measurement. The landscape figures above and every height are unchanged, because the item's own box does not depend on its label.",
+    "SCRUM-762 BEFORE, portrait with no inset, to check the labels fit a fifth of the bar. At 375x667 each item is 75 wide. At 320x568 each is 64 wide, and the widest label, Community, measures 66.05 - 2px wider than its item, so it spills about 1px into the empty padding on each side. The neighbouring labels are 56.13 (My Group) and 37.44 (Profile), so about 3px of space remains between My Group and Community. The other labels: Explore 43.25, Requests 53.73. SCRUM-764 established that this is the font the bar really ships in, not a stand-in. Nothing gives the bar a webfont, so it inherits Tailwind preflight's system stack, and Chromium reported `.SFNS-Regular` rendering it, the same SF family an iPhone uses. The same overflow measured 66.04 in WebKit. Lato, at 61.64, and Roboto 500, at 61.84, already fitted.",
     "SCRUM-530, four items at 25% each (superseded above, kept for the BEFORE entry below). 0px inset: item-0 left 0 / right 166.75, item-3 left 500.25 / right 667. 44px left / 34px bottom: item-0 left 44 / right 199.75, item-3 left 511.25 / right 667. 44px right / 34px bottom: item-0 left 0 / right 155.75, item-3 left 467.25 / right 623.",
     "BEFORE (the defect, reproduced by removing this fixture's `padding-right`/`padding-left` and restoring the single `padding: 0px 0;` MobileNav used to declare): 44px left / 34px bottom at 667x375 - item-0 left 0 / right 166.75, **unmoved by the inset**, because nothing in the unfixed CSS read it. 44px of that tab's 166.75px width sits under the housing band. 44px right / 34px bottom: item-3 left 500.25 / right 667, the same 44px of its width under the housing on the opposite edge. The bar's own rect was already full-width before the fix, so the background-coverage half of the criteria held even before this ticket - only the items were wrong.",
   ],
@@ -2351,6 +2355,11 @@ const mobileNavHorizontalSafeArea: LayoutFixture = {
     {
       file: "src/components/Header.tsx",
       className: "width: 20%;",
+    },
+    {
+      file: "src/components/Header.tsx",
+      className:
+        'fontSize: MOBILE_NAV_LABEL_FONT_SIZE,\n                  fontWeight: "500",',
     },
   ],
 };

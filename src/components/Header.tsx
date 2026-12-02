@@ -24,6 +24,7 @@ import useIsMobile from "../utils/useIsMobile";
 import {
   DESKTOP_MEDIA_QUERY,
   MOBILE_NAV_SPACE,
+  MOBILE_NAV_LABEL_FONT_SIZE,
   HEADER_BAR_HEIGHT,
   HEADER_BAR_MIN_HEIGHT,
   HEADER_LOGO_MAX_FONT_SIZE,
@@ -166,6 +167,10 @@ const MobileNav = styled.div`
 //
 // `width: 20%` is one fifth each: Explore, Requests, My Group, Community and
 // Profile. It was 25% until SCRUM-762 added Community as the fifth item.
+// A fifth is 64px at 320px wide, narrower than "Community" at 12px, so the
+// label's font size is capped to fit below 345px: `MOBILE_NAV_LABEL_FONT_SIZE`
+// carries the figures. That cap assumes five items, so adding a sixth means
+// changing `MOBILE_NAV_ITEM_COUNT` as well as this width.
 // `layoutFixtures.ts` copies this block for two measured fixtures, so a change
 // here means measuring them again.
 const MobileNavItem = styled.button<{ $active: boolean }>`
@@ -831,7 +836,14 @@ const Header = (props: HeaderProps) => {
                   {badge.count}
                 </span>
               )}
-              <span style={{ fontSize: "12px", fontWeight: "500" }}>
+              {/* 12px wherever the widest label fits a fifth of the bar, and
+                  smaller only below 345px wide. SCRUM-764. */}
+              <span
+                style={{
+                  fontSize: MOBILE_NAV_LABEL_FONT_SIZE,
+                  fontWeight: "500",
+                }}
+              >
                 {item.label}
               </span>
             </span>

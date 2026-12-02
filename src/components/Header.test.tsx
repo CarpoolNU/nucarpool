@@ -18,7 +18,11 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../testing/viewport";
-import { DESKTOP_MEDIA_QUERY } from "../utils/breakpoints";
+import {
+  DESKTOP_MEDIA_QUERY,
+  MOBILE_NAV_ITEM_COUNT,
+  MOBILE_NAV_LABEL_FONT_SIZE,
+} from "../utils/breakpoints";
 import { routerSpies } from "../testing/nextRouterStub";
 
 /**
@@ -192,15 +196,56 @@ describe("Header navigation at a mobile viewport", () => {
   it("renders every tab in it", () => {
     renderHeader();
 
-    // All four, by the testids the component assigns. A tab silently dropped
+    // All five, by the testids the component assigns. A tab silently dropped
     // from the mobile bar is unreachable on a phone with no other route to it.
     for (const testId of [
       "explore-sidebar",
       "requests-sidebar",
       "mygroup-sidebar",
+      "community-sidebar",
       "profile-sidebar",
     ]) {
       expect(screen.getByTestId(testId)).toBeInTheDocument();
+    }
+  });
+
+  it("renders as many items as the label's font-size cap divides the bar by", () => {
+    // `MOBILE_NAV_LABEL_FONT_SIZE` divides the viewport by
+    // `MOBILE_NAV_ITEM_COUNT` to find an item's width. A sixth item, added
+    // without changing that count, would leave the cap sized for slots 20%
+    // wider than the real ones. SCRUM-764.
+    renderHeader();
+
+    expect(bottomNav()!.querySelectorAll(":scope > button")).toHaveLength(
+      MOBILE_NAV_ITEM_COUNT,
+    );
+  });
+
+  it("sizes every label with the capped font size, not a bare 12px", () => {
+    // An inline style, and jsdom does not echo it back verbatim. It parses
+    // the value and folds the `calc()` into one `vw` term, so the expected
+    // string is the same constant put through the same parser. A value it
+    // could not parse would come back empty, and so would be dropped by a
+    // browser too, which is what the first assertion rules out. This proves
+    // the declaration reached every label, not what size it renders at.
+    // The pixel proof is the `mobile-nav-horizontal-safe-area` fixture in
+    // `layoutFixtures.ts`.
+    const probe = document.createElement("span");
+    probe.style.fontSize = MOBILE_NAV_LABEL_FONT_SIZE;
+    const normalised = probe.style.fontSize;
+
+    expect(normalised).toMatch(/^min\(12px, [\d.]+vw\)$/);
+
+    renderHeader();
+
+    for (const label of [
+      "Explore",
+      "Requests",
+      "My Group",
+      "Community",
+      "Profile",
+    ]) {
+      expect(screen.getByText(label).style.fontSize).toBe(normalised);
     }
   });
 
