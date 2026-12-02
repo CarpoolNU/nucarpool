@@ -141,6 +141,30 @@ export const lockPostForUpdate = async (
 };
 
 /**
+ * Locks a post row **whatever its state**, purely to fix lock order.
+ *
+ * {@link lockPostForUpdate} without the liveness predicates, for a write that
+ * must queue behind the post's lock but has no reason to refuse a dead post.
+ * Its one caller is `PrismaVoteRepository.remove` (SCRUM-776): `insert` locks
+ * the post and then touches the vote's unique key, so `remove` has to take the
+ * post first too, or the two take the same pair of locks in opposite orders
+ * and deadlock. Withdrawing a vote adds nothing to a dead post, so an unvote
+ * that loses the race against a delete or a hide still goes through.
+ *
+ * Nothing to report: an absent row locks nothing, and then there is no lock
+ * to order against.
+ */
+export const lockPostRowForUpdate = async (
+  tx: CommentTxStore,
+  postId: string,
+): Promise<void> => {
+  await tx.$queryRawUnsafe(
+    "SELECT `id` FROM `community_post` WHERE `id` = ? FOR UPDATE",
+    postId,
+  );
+};
+
+/**
  * The `title OR content` half of a search, as a fragment of a `where`.
  *
  * **It is nested under `AND` rather than returning a bare `OR`, and that is
