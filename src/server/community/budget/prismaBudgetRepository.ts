@@ -48,11 +48,12 @@ export type BudgetStore = {
  * **Raw column names, not Prisma field names**, because raw SQL bypasses
  * `@map` entirely: `community_action_budget`, not `communityActionBudget`.
  *
- * **What no test here can prove.** The correctness argument above rests on
- * InnoDB serialising concurrent claims on one row's lock so that exactly
- * `limit` of them succeed. A fake cannot exercise that, so after this work the
- * limits are written and reviewed, not proven under concurrency. That gap is
- * spec §11.1, and it is recorded rather than closed.
+ * **Proven against MySQL, not a fake.** The correctness argument above rests
+ * on InnoDB serialising concurrent claims on one row's lock so that exactly
+ * `limit` of them succeed, which no fake can exercise. Spec §11.1 recorded
+ * that gap. `prismaBudgetRepository.db.test.ts` closes it (SCRUM-775): it
+ * races claims at the cap, races two actions in one window, and races excess
+ * refunds against the floor.
  */
 export class PrismaBudgetRepository implements BudgetRepository {
   constructor(private readonly store: BudgetStore) {}
