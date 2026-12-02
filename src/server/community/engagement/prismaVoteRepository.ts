@@ -1,5 +1,6 @@
 import {
   lockPostForUpdate,
+  lockPostRowForUpdate,
   type CommentTxStore,
 } from "../content/prismaContentRepositories";
 import type { ViewerVoteReader } from "../content/ports";
@@ -8,9 +9,9 @@ import type { VoteRepository } from "./ports";
 /**
  * The delegates a vote touches inside a transaction.
  *
- * It extends `CommentTxStore` to reuse {@link lockPostForUpdate} — the parent
- * lock is the same statement against the same table, and writing it twice is
- * how two copies drift apart.
+ * It extends `CommentTxStore` to reuse {@link lockPostForUpdate} and
+ * {@link lockPostRowForUpdate} — the parent lock is the same statement against
+ * the same table, and writing it twice is how two copies drift apart.
  */
 export type VoteTxStore = CommentTxStore & {
   communityPostVote: {
@@ -127,6 +128,17 @@ export class PrismaVoteRepository implements VoteRepository, ViewerVoteReader {
    * `engagement.db.test.ts` pins this, and the same shape is why
    * `PrismaBudgetRepository` uses `$executeRaw`.
    *
+   * **It locks the post first, before touching the vote**, because
+   * {@link insert} does. Taken the other way round — the vote's unique-key
+   * entry, then the post for the decrement — one user's concurrent vote and
+   * unvote each held the lock the other wanted, and InnoDB rolled one back
+   * (SCRUM-776). With one order they queue instead.
+   *
+   * **The lock does not ask whether the post is alive**, unlike `insert`'s. A
+   * post that dies between the service's visibility check and this lock still
+   * has the vote withdrawn: removing one adds nothing to a dead post, so there
+   * is no reason to refuse what the user asked for.
+   *
    * **Raw column names**, because raw SQL bypasses `@map`.
    */
   async remove(input: {
@@ -134,6 +146,8 @@ export class PrismaVoteRepository implements VoteRepository, ViewerVoteReader {
     postId: string;
   }): Promise<"removed" | "not-voted"> {
     return this.store.$transaction(async (tx) => {
+      await lockPostRowForUpdate(tx, input.postId);
+
       const deleted = await tx.communityPostVote.deleteMany({
         where: { userId: input.userId, postId: input.postId },
       });

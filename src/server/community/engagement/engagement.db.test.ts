@@ -273,25 +273,40 @@ describe("unvotes", () => {
     expect(await voteRows(post.id)).toBe(0);
     expect(await storedVoteCount(post.id)).toBe(0);
   });
-});
 
-/**
- * An InnoDB deadlock, in either of the two shapes Prisma reports it in.
- *
- * Which shape depends on which transaction InnoDB picks as the victim. If it
- * is the vote's insert, the failing call is a delegate method and Prisma maps
- * it to P2034. If it is the unvote's decrement, the failing call is
- * `$executeRaw`, and Prisma reports any raw-query failure as P2010 with
- * MySQL's own error number, 1213 (`ER_LOCK_DEADLOCK`), in `meta.code`. Both
- * have been observed from the same race.
- */
-const isDeadlock = (error: unknown): boolean => {
-  const { code, meta } = (error ?? {}) as {
-    code?: unknown;
-    meta?: { code?: unknown };
-  };
-  return code === "P2034" || (code === "P2010" && meta?.code === "1213");
-};
+  it.each([
+    ["deleted", { deletedAt: new Date() }],
+    ["hidden", { hiddenAt: new Date() }],
+  ])(
+    "still removes the vote at the repository when the post was %s after the visibility check",
+    async (_state, death) => {
+      // The service refuses an unvote on a post that is already dead. This
+      // is the case that check cannot see: the post dies between the check
+      // and `remove`. `remove` takes the post's row lock first, for lock
+      // order (SCRUM-776), but deliberately not the liveness-checking lock
+      // `insert` uses: withdrawing a vote adds nothing to a dead post, so
+      // the user's intent is honoured rather than refused.
+      const post = await seedTargetPost();
+      const { user } = await seedMember(prisma);
+      const repository = voteRepository();
+      await repository.insert({
+        userId: user.id,
+        postId: post.id,
+        dateCreated: new Date(),
+      });
+      await prisma.communityPost.update({
+        where: { id: post.id },
+        data: death,
+      });
+
+      expect(
+        await repository.remove({ userId: user.id, postId: post.id }),
+      ).toBe("removed");
+      expect(await voteRows(post.id)).toBe(0);
+      expect(await storedVoteCount(post.id)).toBe(0);
+    },
+  );
+});
 
 describe("votes and unvotes racing", () => {
   const ROUNDS = 5;
@@ -300,17 +315,13 @@ describe("votes and unvotes racing", () => {
     // Several rounds, because which side wins each one is up to the
     // scheduler. Whatever it decides, the counter has to agree with the row.
     //
-    // **Known defect, found by SCRUM-771: this race deadlocks.** `insert` locks the post
-    // (`FOR UPDATE`) and then needs the vote's unique-key entry; `remove`
-    // deletes that entry and then needs the post row for its decrement. The
-    // opposite order is a textbook deadlock, InnoDB rolls the insert back
-    // whole, and the caller gets an error. It is reproduced on every run from
-    // round 1, once a vote exists for the unvotes to delete. A rolled-back
-    // transaction changes nothing, so the counter invariants below still
-    // hold, and they are what this ticket asks for. The deadlock is tolerated
-    // here *only* as {@link isDeadlock} recognises it. When `remove` takes the post lock first, as
-    // `insert` does, tighten this to `rejected: []`, as every other race in
-    // this file is.
+    // **This race used to deadlock (SCRUM-771, fixed by SCRUM-776).** `insert`
+    // locked the post (`FOR UPDATE`) and then needed the vote's unique-key
+    // entry; `remove` deleted that entry and then needed the post row for its
+    // decrement. The opposite order deadlocked on every run from round 1, and
+    // InnoDB rolled one side back as P2034 or P2010/1213. `remove` now takes
+    // the post lock first, as `insert` does, so the two queue instead, and no
+    // racer may fail at all.
     const post = await seedTargetPost();
     const actor = await seedActor();
 
@@ -323,8 +334,7 @@ describe("votes and unvotes racing", () => {
         ),
       );
 
-      const notDeadlocks = rejected.filter((reason) => !isDeadlock(reason));
-      expect({ round, notDeadlocks }).toEqual({ round, notDeadlocks: [] });
+      expect({ round, rejected }).toEqual({ round, rejected: [] });
       for (const result of fulfilled) {
         expect(result.voteCount).toBeGreaterThanOrEqual(0);
         expect(result.voteCount).toBeLessThanOrEqual(1);
@@ -341,9 +351,9 @@ describe("votes and unvotes racing", () => {
 
   it("keeps the count equal to the rows while many users vote and unvote at once", async () => {
     // Half the voters start with a vote and unvote; the other half start
-    // without one and vote, each of them twice. The decrements take no post
-    // lock and the increments do, so this is where a relative update meeting
-    // a stale read would show.
+    // without one and vote, each of them twice. Both sides take the post
+    // lock before they touch the counter (SCRUM-776), so this is where a
+    // relative update meeting a stale read would show if either stopped.
     const post = await seedTargetPost();
     const actors = await Promise.all(
       Array.from({ length: RACERS }, () => seedActor()),
