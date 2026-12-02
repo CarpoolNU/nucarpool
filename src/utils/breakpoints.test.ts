@@ -39,6 +39,10 @@ import {
   MOBILE_BREAKPOINT_PX,
   MOBILE_NAV_HEIGHT_PX,
   MOBILE_NAV_SPACE,
+  MOBILE_NAV_ITEM_COUNT,
+  MOBILE_NAV_LABEL_DESIGN_SIZE_PX,
+  MOBILE_NAV_WIDEST_LABEL_EM,
+  MOBILE_NAV_LABEL_FONT_SIZE,
   MOBILE_SHEET_MAP_STRIP,
   MOBILE_SHEET_MAP_STRIP_REM,
   isMobileWidth,
@@ -311,6 +315,69 @@ describe("the shared mobile navigation height", () => {
       const closes = (value!.match(/\)/g) ?? []).length;
       expect(opens).toBe(closes);
     }
+  });
+});
+
+/**
+ * The bottom-bar label's font-size cap, SCRUM-764.
+ *
+ * **What this can and cannot prove.** It checks the arithmetic: the font size
+ * the expression resolves to, times the widest label's measured em width, fits
+ * a fifth of the viewport. Whether 5.75em really is the widest label's width
+ * is a measurement. That lives in the `mobile-nav-horizontal-safe-area`
+ * fixture's `recorded` lines in `layoutFixtures.ts`, taken in Chromium and
+ * WebKit, because jsdom measures no text.
+ */
+describe("the mobile bottom bar's label font size", () => {
+  /** What the expression resolves to at a viewport width, done by hand. */
+  const resolvedAt = (viewportWidth: number) =>
+    Math.min(
+      MOBILE_NAV_LABEL_DESIGN_SIZE_PX,
+      viewportWidth / MOBILE_NAV_ITEM_COUNT / MOBILE_NAV_WIDEST_LABEL_EM,
+    );
+
+  it("is the design size capped by a fifth of the viewport over the widest label", () => {
+    expect(MOBILE_NAV_LABEL_FONT_SIZE).toBe(
+      "min(12px, calc(100vw / 5 / 5.75))",
+    );
+  });
+
+  /**
+   * 5.50em was measured for "Community" in SF, the widest label in the
+   * widest font the bar ships in. Rounding that down would size the label to
+   * overflow by construction.
+   */
+  it("allows at least the measured width of the widest label", () => {
+    expect(MOBILE_NAV_WIDEST_LABEL_EM).toBeGreaterThanOrEqual(66.05 / 12);
+  });
+
+  it("fits the widest label inside its item at every phone width", () => {
+    for (const viewportWidth of [280, 300, 320, 344, 345, 360, 375, 414]) {
+      const labelWidth = resolvedAt(viewportWidth) * MOBILE_NAV_WIDEST_LABEL_EM;
+
+      expect(labelWidth).toBeLessThanOrEqual(
+        viewportWidth / MOBILE_NAV_ITEM_COUNT,
+      );
+    }
+  });
+
+  /**
+   * The ticket's other criterion: 375px and wider are unchanged. The cap binds
+   * only below `5 * 5.75 * 12` = 345px.
+   */
+  it("leaves the 12px design size untouched from 345px up", () => {
+    for (const viewportWidth of [345, 360, 375, 390, 414, 430, 639]) {
+      expect(resolvedAt(viewportWidth)).toBe(12);
+    }
+
+    expect(resolvedAt(344)).toBeLessThan(12);
+  });
+
+  it("emits a balanced expression", () => {
+    const opens = (MOBILE_NAV_LABEL_FONT_SIZE.match(/\(/g) ?? []).length;
+    const closes = (MOBILE_NAV_LABEL_FONT_SIZE.match(/\)/g) ?? []).length;
+
+    expect(opens).toBe(closes);
   });
 });
 

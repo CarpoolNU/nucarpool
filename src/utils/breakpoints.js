@@ -933,6 +933,63 @@ const MOBILE_NAV_HEIGHT_PX = 60;
 const MOBILE_NAV_SPACE = `calc(${MOBILE_NAV_HEIGHT_PX}px + env(safe-area-inset-bottom, 0px))`;
 
 /**
+ * How many items the mobile bottom navigation holds. `MobileNavItem` is
+ * `width: 20%`, one fifth of the bar each, and `Header.test.tsx` counts the
+ * rendered items against this so the two cannot silently disagree.
+ */
+const MOBILE_NAV_ITEM_COUNT = 5;
+
+/** The bottom-bar label's design size, which every viewport 345px and wider renders. */
+const MOBILE_NAV_LABEL_DESIGN_SIZE_PX = 12;
+
+/**
+ * The widest bottom-bar label's width, in em of its own font size.
+ *
+ * **Measured, then rounded up.** "Community" is the widest of the five. It
+ * measured 66.05px at 12px, which is 5.50em, in SF at weight 500. SF is the
+ * font the label actually renders in on Apple devices: nothing in the app gives
+ * the bar a webfont, so it inherits Tailwind preflight's system stack, and
+ * `-apple-system` resolves to SF. Chromium and WebKit agreed to 0.01px. The
+ * other two fonts the bar ships in are narrower. Lato, which the Community
+ * pages' shell sets on an ancestor, measured 61.64px. Roboto, the Android end
+ * of the same system stack, measured 61.84px.
+ *
+ * 5.75 leaves about 4.5% headroom over SF, for the sub-pixel differences
+ * between a desktop engine's SF and a phone's.
+ */
+const MOBILE_NAV_WIDEST_LABEL_EM = 5.75;
+
+/**
+ * The bottom-bar label's font size: the design size wherever the widest label
+ * fits its item, and smaller only where it does not. SCRUM-764.
+ *
+ * **The defect.** At 320px wide each item is 64px, and "Community" at 12px is
+ * 66.05px, so it overhangs its item by about 1px on each side. 320px is an
+ * iPhone SE (1st generation) or a narrow split-screen window.
+ *
+ * **The same shape as `HEADER_LOGO_MAX_FONT_SIZE`.** A viewport-derived cap
+ * inside `min()` against the design size binds only where the design size
+ * does not fit. The cap is the item's width divided by the widest label's em
+ * width, so it equals 12px at 345px wide (`5 * 5.75 * 12`). Every viewport
+ * from 345px up, including every 375px and wider phone, renders exactly the
+ * 12px it did before. Below that, the label tracks its item: 11.13px at 320px,
+ * where "Community" measures 61.26px in its 64px item.
+ *
+ * **`100vw`, not the bar's own width.** The item is a fifth of the bar's
+ * content box, which is the viewport less the horizontal safe-area insets. Those
+ * insets are nonzero only in landscape, and no phone is under 345px wide in
+ * landscape, so wherever the cap binds the insets are zero and the two widths
+ * agree. Container query units would read the real width, but would need
+ * `container-type` on the bar, a larger change than this defect justifies, for
+ * the same reason the logo's cap gives.
+ *
+ * **It shrinks every label below 345px, not just Community's.** That is
+ * deliberate: one size across the bar reads as one bar, where shrinking only the
+ * long label would make it look like a mistake.
+ */
+const MOBILE_NAV_LABEL_FONT_SIZE = `min(${MOBILE_NAV_LABEL_DESIGN_SIZE_PX}px, calc(100vw / ${MOBILE_NAV_ITEM_COUNT} / ${MOBILE_NAV_WIDEST_LABEL_EM}))`;
+
+/**
  * The strip of map left visible above the expanded explore sheet, in rem.
  *
  * It lived in `tailwind.config.js` and moved here because the drag gesture now
@@ -1019,6 +1076,10 @@ module.exports = {
   isMobileWidth,
   MOBILE_NAV_HEIGHT_PX,
   MOBILE_NAV_SPACE,
+  MOBILE_NAV_ITEM_COUNT,
+  MOBILE_NAV_LABEL_DESIGN_SIZE_PX,
+  MOBILE_NAV_WIDEST_LABEL_EM,
+  MOBILE_NAV_LABEL_FONT_SIZE,
   MOBILE_SHEET_MAP_STRIP_REM,
   MOBILE_SHEET_MAP_STRIP,
   MOBILE_SHEET_HANDLE_LIFT_REM,
