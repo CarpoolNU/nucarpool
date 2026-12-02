@@ -37,17 +37,22 @@ export type CategoryStore = {
  * Prisma transaction client carries the delegates but **not** `$transaction`,
  * so one type covering both would claim a nested transaction is available when
  * it is not.
+ *
+ * **No `updateMany`, deliberately.** Every guarded write on a post is a raw
+ * `UPDATE` — see {@link PrismaPostRepository.hide} — and leaving the delegate out is what
+ * keeps a new one from quietly reintroducing the read-then-update-by-id shape.
  */
 export type PostTxStore = {
   communityPost: {
     create(args: { data: Record<string, unknown> }): Promise<StoredPost>;
     findMany(args: Record<string, unknown>): Promise<StoredPost[]>;
     findFirst(args: Record<string, unknown>): Promise<StoredPost | null>;
-    updateMany(args: {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<{ count: number }>;
   };
+  /** The guarded writes; see {@link PrismaPostRepository.hide}. Resolves to the affected-row count. */
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
 };
 
 export type PostStore = PostTxStore & {
@@ -61,16 +66,14 @@ export type PostStore = PostTxStore & {
  * has the delegates and `$queryRawUnsafe` but **not** `$transaction` — so a
  * single type covering both would claim a nested transaction is available when
  * it is not.
+ *
+ * No `updateMany`, for the reason {@link PostTxStore} has none.
  */
 export type CommentTxStore = {
   communityComment: {
     create(args: { data: Record<string, unknown> }): Promise<StoredComment>;
     findMany(args: Record<string, unknown>): Promise<StoredComment[]>;
     findFirst(args: Record<string, unknown>): Promise<StoredComment | null>;
-    updateMany(args: {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<{ count: number }>;
   };
   communityPost: {
     update(args: {
@@ -78,10 +81,7 @@ export type CommentTxStore = {
       data: Record<string, unknown>;
     }): Promise<unknown>;
   };
-  /**
-   * The guarded writes in {@link PrismaCommentRepository.softDeleteByAuthor};
-   * see there for why they are raw. Resolves to the affected-row count.
-   */
+  /** The guarded writes; see {@link PrismaPostRepository.hide}. Resolves to the affected-row count. */
   $executeRaw(
     query: TemplateStringsArray,
     ...values: unknown[]
@@ -397,60 +397,86 @@ export class PrismaPostRepository implements PostRepository {
   /**
    * Hides a post, once.
    *
-   * **The `hiddenAt: null` in the `WHERE` is load-bearing.** It is what makes a
-   * second hide match no row, so the first hide's timestamp survives — and that
-   * is the timestamp an audit refers back to. Dropping it would let every later
-   * hide overwrite the moment of the original decision.
+   * **The `hidden_at IS NULL` in the `WHERE` is load-bearing.** It is what
+   * makes a second hide match no row, so the first hide's timestamp survives —
+   * and that is the timestamp an audit refers back to. Dropping it would let
+   * every later hide overwrite the moment of the original decision.
    *
    * It is also the whole guard. There is no read before this write: a prior
    * `SELECT` would say "not yet hidden" about a row another request hides
    * before this one lands, whereas the predicate is evaluated by the same
-   * statement that writes. `updateMany` rather than `update`, because `update`
-   * accepts only unique fields in its `where` and throws on no match, where
-   * "nothing moved" is an ordinary answer here.
+   * statement that writes.
+   *
+   * **One raw `UPDATE`, never `updateMany`, and the same holds for every
+   * guarded write in this module.** A guarded write is one whose `WHERE`
+   * carries the decision and whose affected-row count is the answer, which is
+   * only true if MySQL evaluates the guard against the row it is changing,
+   * under that row's lock. Under `relationMode = "prisma"`, `updateMany` reads
+   * the matching ids first and then updates by id alone (SCRUM-559,
+   * SCRUM-565), so its guard is checked against a read taken before a
+   * concurrent writer committed and its count is ids read, not rows changed.
+   * Measured against a real MySQL (SCRUM-777): with one hide applied and
+   * uncommitted, a second hide read the post as visible and sent
+   * `UPDATE … WHERE id IN (…) AND 1=1` — the guard gone — which waited for the
+   * first, then overwrote its timestamp and reported success. An author's edit
+   * landed on the hidden post the same way, an author's delete wrote
+   * `deleted_at` over it, and a second restore claimed a change it did not
+   * make. In a raw `UPDATE` the guard is part of the locking read: the
+   * statement queues behind the competitor, re-reads the committed row once
+   * the lock is granted, and matches nothing. `content.db.test.ts` forces each
+   * of those races; `PrismaVoteRepository.remove` and `PrismaBudgetRepository`
+   * make the same move for their counters.
+   *
+   * **Raw column names**, because raw SQL bypasses `@map`.
    *
    * **Sets a column; deletes nothing.** The row stays, which is what makes a
    * bad call reversible.
    */
   async hide(postId: string, hiddenAt: Date): Promise<boolean> {
-    const { count } = await this.store.communityPost.updateMany({
-      where: { id: postId, hiddenAt: null },
-      data: { hiddenAt },
-    });
-    return count === 1;
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NULL
+    `;
+    return hidden === 1;
   }
 
   /**
    * Restores a post, once.
    *
-   * **The `hiddenAt: { not: null }` in the `WHERE` is the mirror of `hide`'s
-   * `hiddenAt: null`, and load-bearing for the same reason.** It makes a second
-   * restore match no row, so the operation is idempotent and `count === 1`
-   * means a row actually moved from hidden to visible. Without it an
-   * `updateMany` on a visible row would still report a match and the caller
-   * would be told it restored something it did not.
+   * **The `hidden_at IS NOT NULL` in the `WHERE` is the mirror of `hide`'s
+   * `hidden_at IS NULL`, and load-bearing for the same reason.** It makes a
+   * second restore match no row, so the operation is idempotent and an
+   * affected-row count of one means a row actually moved from hidden to
+   * visible. Without it an update of a visible row would still report a match
+   * and the caller would be told it restored something it did not.
    *
    * As with `hide`, the predicate is the whole guard and no read precedes the
-   * write. `ModerationService` does read report counts before calling this, but
-   * that read decides *policy* — was the hide automatic — and not concurrency;
-   * what keeps two racing restores from both claiming the row is this `WHERE`.
+   * write — and it is a raw `UPDATE` for the reason {@link hide} gives.
+   * `ModerationService` does read report counts before calling this, but that
+   * read decides *policy* — was the hide automatic — and not concurrency; what
+   * keeps two racing restores from both claiming the row is this `WHERE`.
    */
   async unhide(postId: string): Promise<boolean> {
-    const { count } = await this.store.communityPost.updateMany({
-      where: { id: postId, hiddenAt: { not: null } },
-      data: { hiddenAt: null },
-    });
-    return count === 1;
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    return restored === 1;
   }
 
   /**
    * Rewrites an author's own title and body, and reads back what it wrote.
    *
-   * **The `WHERE` carries the whole permission** — `authorId`, `hiddenAt: null`
-   * and `deletedAt: null` — so the statement that writes is the statement that
-   * decides. `updateMany` rather than `update` precisely because the predicate
-   * is more than the primary key; `update` would need a unique `where` and
-   * would throw on a miss instead of reporting one.
+   * **The `WHERE` carries the whole permission** — `author_id`, `hidden_at IS
+   * NULL` and `deleted_at IS NULL` — so the statement that writes is the
+   * statement that decides. It is a raw `UPDATE` for the reason {@link hide}
+   * gives: as an `updateMany`, an edit queued behind a moderator's hide passed
+   * a guard read before the hide committed, then rewrote the hidden post and
+   * returned it as a successful edit (SCRUM-777).
    *
    * **Update and read-back are one transaction**, following
    * `PrismaCommentRepository.insert`. Without it a moderator's hide committing
@@ -471,21 +497,18 @@ export class PrismaPostRepository implements PostRepository {
     editedAt: Date;
   }): Promise<StoredPost | null> {
     return this.store.$transaction(async (tx) => {
-      const { count } = await tx.communityPost.updateMany({
-        where: {
-          id: input.postId,
-          authorId: input.authorId,
-          hiddenAt: null,
-          deletedAt: null,
-        },
-        data: {
-          title: input.title,
-          content: input.content,
-          editedAt: input.editedAt,
-        },
-      });
+      const edited = await tx.$executeRaw`
+        UPDATE \`community_post\`
+        SET \`title\` = ${input.title},
+            \`content\` = ${input.content},
+            \`edited_at\` = ${input.editedAt}
+        WHERE \`id\` = ${input.postId}
+          AND \`author_id\` = ${input.authorId}
+          AND \`hidden_at\` IS NULL
+          AND \`deleted_at\` IS NULL
+      `;
 
-      if (count !== 1) {
+      if (edited !== 1) {
         return null;
       }
 
@@ -498,25 +521,26 @@ export class PrismaPostRepository implements PostRepository {
    *
    * One guarded statement, no read and no transaction: there is nothing to read
    * back and no second row to keep in step, so the affected-row count is the
-   * whole answer. `deletedAt: null` in the `WHERE` makes a second delete match
-   * nothing, and `hiddenAt: null` keeps an author from writing their own
-   * deletion over a moderator's record of what happened here (spec §8).
+   * whole answer. `deleted_at IS NULL` in the `WHERE` makes a second delete
+   * match nothing, and `hidden_at IS NULL` keeps an author from writing their
+   * own deletion over a moderator's record of what happened here (spec §8). It
+   * is a raw `UPDATE` for the reason {@link hide} gives: as an `updateMany`, a
+   * delete queued behind a hide wrote `deleted_at` over it (SCRUM-777).
    */
   async softDeleteByAuthor(input: {
     postId: string;
     authorId: string;
     deletedAt: Date;
   }): Promise<boolean> {
-    const { count } = await this.store.communityPost.updateMany({
-      where: {
-        id: input.postId,
-        authorId: input.authorId,
-        hiddenAt: null,
-        deletedAt: null,
-      },
-      data: { deletedAt: input.deletedAt },
-    });
-    return count === 1;
+    const deleted = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`deleted_at\` = ${input.deletedAt}
+      WHERE \`id\` = ${input.postId}
+        AND \`author_id\` = ${input.authorId}
+        AND \`hidden_at\` IS NULL
+        AND \`deleted_at\` IS NULL
+    `;
+    return deleted === 1;
   }
 }
 
@@ -631,41 +655,46 @@ export class PrismaCommentRepository implements CommentRepository {
   /**
    * Hides a comment, once. See {@link PrismaPostRepository.hide}.
    *
-   * **The `hiddenAt: null` in the `WHERE` is load-bearing**: it makes a second
-   * hide match no row, so the first hide's timestamp — the one an audit refers
-   * back to — is never overwritten, and it does so in the same statement that
-   * writes rather than in a read that could be stale. The row is kept.
+   * **The `hidden_at IS NULL` in the `WHERE` is load-bearing**: it makes a
+   * second hide match no row, so the first hide's timestamp — the one an audit
+   * refers back to — is never overwritten, and it does so in the same statement
+   * that writes rather than in a read that could be stale. A raw `UPDATE`, for
+   * the reason the post's `hide` gives. The row is kept.
    */
   async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
-    const { count } = await this.store.communityComment.updateMany({
-      where: { id: commentId, hiddenAt: null },
-      data: { hiddenAt },
-    });
-    return count === 1;
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NULL
+    `;
+    return hidden === 1;
   }
 
   /**
    * Restores a comment, once. See {@link PrismaPostRepository.unhide}.
    *
-   * **The `hiddenAt: { not: null }` in the `WHERE` is load-bearing**: it is the
+   * **The `hidden_at IS NOT NULL` in the `WHERE` is load-bearing**: it is the
    * mirror of `hide`'s predicate, so a restore of a visible comment matches no
    * row and reports `false` instead of claiming a change it did not make.
    */
   async unhide(commentId: string): Promise<boolean> {
-    const { count } = await this.store.communityComment.updateMany({
-      where: { id: commentId, hiddenAt: { not: null } },
-      data: { hiddenAt: null },
-    });
-    return count === 1;
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    return restored === 1;
   }
 
   /**
    * Rewrites an author's own comment body, and reads back what it wrote.
    *
    * The same shape as `PrismaPostRepository.editByAuthor` and for the same
-   * reasons: the whole permission is in the `WHERE`, and the update and the
-   * read-back share a transaction so a hide landing between them cannot report
-   * a successful edit as a failure.
+   * reasons: the whole permission is in the `WHERE` of one raw `UPDATE`, and
+   * the update and the read-back share a transaction so a hide landing between
+   * them cannot report a successful edit as a failure.
    */
   async editByAuthor(input: {
     commentId: string;
@@ -674,17 +703,17 @@ export class PrismaCommentRepository implements CommentRepository {
     editedAt: Date;
   }): Promise<StoredComment | null> {
     return this.store.$transaction(async (tx) => {
-      const { count } = await tx.communityComment.updateMany({
-        where: {
-          id: input.commentId,
-          authorId: input.authorId,
-          hiddenAt: null,
-          deletedAt: null,
-        },
-        data: { content: input.content, editedAt: input.editedAt },
-      });
+      const edited = await tx.$executeRaw`
+        UPDATE \`community_comment\`
+        SET \`content\` = ${input.content},
+            \`edited_at\` = ${input.editedAt}
+        WHERE \`id\` = ${input.commentId}
+          AND \`author_id\` = ${input.authorId}
+          AND \`hidden_at\` IS NULL
+          AND \`deleted_at\` IS NULL
+      `;
 
-      if (count !== 1) {
+      if (edited !== 1) {
         return null;
       }
 

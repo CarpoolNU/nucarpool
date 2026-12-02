@@ -42,11 +42,13 @@ import {
  * the repository *decides* — and the service would refuse first and hide the
  * answer — the call is made again one layer down.
  *
- * **Two races are forced rather than left to the scheduler.** A comment racing
- * its post's death, and replies whose snapshots predate the lock, each depend
- * on one ordering that `Promise.all` produces only sometimes. The barriers
- * below wrap the client handed to the services, in the way
- * `groupRoleRace.db.test.ts` does, so each run reproduces the exact window.
+ * **Three races are forced rather than left to the scheduler.** A comment
+ * racing its post's death, replies whose snapshots predate the lock, and a
+ * guarded write arriving while a competing write holds the row each depend on
+ * one ordering that `Promise.all` produces only sometimes. The barriers below
+ * either wrap the client handed to the services, in the way
+ * `groupRoleRace.db.test.ts` does, or hold a transaction open on the row, so
+ * each run reproduces the exact window.
  *
  * **Needs a real MySQL** and runs only through `yarn test:db`.
  */
@@ -98,7 +100,7 @@ const seedActor = async (): Promise<Member> => {
 
 /** A visible post, and its author as an actor who can edit or delete it. */
 const seedThread = async (
-  overrides: Partial<Pick<CommunityPost, "commentCount">> = {},
+  overrides: Partial<Pick<CommunityPost, "commentCount" | "hiddenAt">> = {},
 ): Promise<{ post: CommunityPost; author: Member }> => {
   const author = await seedActor();
   const category = await seedCategory(prisma);
@@ -255,6 +257,116 @@ const snapshotFirstClient = (callers: number) => {
         });
     },
   }) as PrismaClient;
+};
+
+/** How long {@link untilAnUpdateIsWaiting} looks for the subject before failing. */
+const LOCK_WAIT_DEADLINE_MS = 5_000;
+
+/**
+ * Resolves once another connection is inside an `UPDATE`, or once `settled`
+ * says the subject finished without reaching one.
+ *
+ * While {@link raceBehindHeldWrite}'s competitor holds the row, any `UPDATE` of
+ * that row cannot finish, so "a connection is executing an `UPDATE`" means the
+ * subject is queued on the lock. **The processlist, not
+ * `information_schema.innodb_trx`**: measured on mysql:8.0, an autocommit
+ * `UPDATE` blocked on the row showed as `updating` in the processlist and was
+ * absent from `innodb_trx` for the whole five seconds it waited.
+ *
+ * The processlist is global, which is safe only because the integration
+ * project runs one suite at a time (`maxWorkers: 1`). The `REGEXP` allows for
+ * the leading whitespace a template-literal `$executeRaw` sends.
+ */
+const untilAnUpdateIsWaiting = async (
+  settled: () => boolean,
+): Promise<void> => {
+  const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
+  while (!settled()) {
+    const [row] = await prisma.$queryRaw<Array<{ waiting: bigint }>>`
+      SELECT COUNT(*) AS waiting
+      FROM information_schema.PROCESSLIST
+      WHERE ID <> CONNECTION_ID()
+        AND COMMAND <> 'Sleep'
+        AND INFO REGEXP '^[[:space:]]*UPDATE'
+    `;
+    if (Number(row?.waiting ?? 0) > 0) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `The subject neither queued on the held row nor finished within ${LOCK_WAIT_DEADLINE_MS}ms.`,
+      );
+    }
+    await sleep(10);
+  }
+};
+
+/**
+ * Runs `subject` while `competitor`'s write is applied but not yet committed.
+ *
+ * The sequence is the window SCRUM-777 is about, forced:
+ *
+ *   1. `competitor` writes inside a transaction the test holds open, so the row
+ *      is exclusively locked and its new value is invisible to anyone else.
+ *   2. `subject` starts. Whatever it reads first sees the row as it was before
+ *      the competitor; whatever it writes queues behind the lock. The test
+ *      waits until MySQL reports it queued (or until it finishes without
+ *      needing to).
+ *   3. The competitor commits, and the subject's write proceeds.
+ *
+ * A guard MySQL evaluates in the subject's own `UPDATE` is re-checked against
+ * the committed row once the lock is granted, and refuses. A guard checked by
+ * an earlier read — which is what `updateMany` under `relationMode = "prisma"`
+ * does — has already passed, and the update by id alone goes through.
+ */
+const raceBehindHeldWrite = async <C, S>(
+  competitor: (tx: PrismaClient) => Promise<C>,
+  subject: () => Promise<S>,
+): Promise<{ competitor: C; subject: PromiseSettledResult<S> }> => {
+  const held = latch();
+  const released = latch();
+
+  const competing = prisma.$transaction(
+    async (tx) => {
+      const outcome = await competitor(tx as unknown as PrismaClient);
+      held.open();
+      await released.wait;
+      return outcome;
+    },
+    // Longer than the poll's deadline, so a subject that never queues fails
+    // with the poll's message rather than with Prisma's transaction timeout.
+    { timeout: LOCK_WAIT_DEADLINE_MS * 2 },
+  );
+  // A competitor that throws must fail the test rather than hang it.
+  await Promise.race([held.wait, competing]);
+
+  let subjectSettled = false;
+  const subjectRun = Promise.allSettled([subject()]).then(([result]) => {
+    subjectSettled = true;
+    return result!;
+  });
+
+  try {
+    await untilAnUpdateIsWaiting(() => subjectSettled);
+  } finally {
+    released.open();
+  }
+
+  return { competitor: await competing, subject: await subjectRun };
+};
+
+/** The repositories over a transaction client, for the competitor's half of a race. */
+const postRepositoryIn = (tx: PrismaClient) =>
+  new PrismaPostRepository(tx as unknown as PostStore);
+const commentRepositoryIn = (tx: PrismaClient) =>
+  new PrismaCommentRepository(tx as unknown as CommentStore);
+
+/** The fulfilled value of a settled subject, failing with its reason otherwise. */
+const valueOf = <T>(outcome: PromiseSettledResult<T>): T => {
+  if (outcome.status === "rejected") {
+    throw outcome.reason;
+  }
+  return outcome.value;
 };
 
 describe("concurrent comments on one post", () => {
@@ -734,5 +846,182 @@ describe("a comment edit or delete by its author", () => {
     ).toBe(true);
 
     expect((await storedComment(comment.id)).deletedAt).toEqual(deletedAt);
+  });
+});
+
+/**
+ * A guarded write that arrives while a competing write holds the row
+ * (SCRUM-777).
+ *
+ * Every method here carries its guard in a `WHERE` — `hiddenAt IS NULL`,
+ * `deletedAt IS NULL`, `hiddenAt IS NOT NULL` — and documents it as "the
+ * statement that writes is the statement that decides". Each test makes that
+ * claim concrete: the competitor's write is applied and uncommitted, the
+ * subject queues behind it, and once the competitor commits the subject's guard
+ * must see the committed row and refuse. Exactly one of the two wins.
+ *
+ * The order is the one that matters. An edit that commits *before* a hide is
+ * an ordinary edit followed by an ordinary hide; it is the edit arriving after
+ * the hide that must not land.
+ */
+describe("a guarded post write racing a write that holds the row", () => {
+  const firstHide = new Date("2026-11-30T12:00:00.111Z");
+  const secondHide = new Date("2026-11-30T12:00:05.222Z");
+
+  it("refuses an author's edit queued behind a moderator's hide, and leaves the hidden post as it was", async () => {
+    const { post, author } = await seedThread();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => postRepositoryIn(tx).hide(post.id, firstHide),
+      () =>
+        postRepository().editByAuthor({
+          postId: post.id,
+          authorId: author.userId,
+          title: "Rewritten after the hide",
+          content: "This should never be stored.",
+          editedAt: new Date(),
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBeNull();
+    expect(await storedPost(post.id)).toEqual({
+      ...post,
+      hiddenAt: firstHide,
+    });
+  });
+
+  it("refuses an author's soft delete queued behind a moderator's hide, so deletedAt never covers the hide", async () => {
+    const { post, author } = await seedThread();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => postRepositoryIn(tx).hide(post.id, firstHide),
+      () =>
+        postRepository().softDeleteByAuthor({
+          postId: post.id,
+          authorId: author.userId,
+          deletedAt: new Date(),
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    const stored = await storedPost(post.id);
+    expect(stored.deletedAt).toBeNull();
+    expect(stored.hiddenAt).toEqual(firstHide);
+  });
+
+  it("reports one hide when a second is queued behind the first, and keeps the first hide's timestamp", async () => {
+    const { post } = await seedThread();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => postRepositoryIn(tx).hide(post.id, firstHide),
+      () => postRepository().hide(post.id, secondHide),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    expect((await storedPost(post.id)).hiddenAt).toEqual(firstHide);
+  });
+
+  it("reports one restore when a second is queued behind the first", async () => {
+    const { post } = await seedThread({ hiddenAt: firstHide });
+
+    const race = await raceBehindHeldWrite(
+      (tx) => postRepositoryIn(tx).unhide(post.id),
+      () => postRepository().unhide(post.id),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    expect((await storedPost(post.id)).hiddenAt).toBeNull();
+  });
+});
+
+describe("a guarded comment write racing a write that holds the row", () => {
+  const firstHide = new Date("2026-11-30T12:00:00.111Z");
+  const secondHide = new Date("2026-11-30T12:00:05.222Z");
+
+  /** A visible post with one comment on it, through the service so the count moves. */
+  const seedComment = async () => {
+    const { post } = await seedThread();
+    const commenter = await seedActor();
+    const comment = await reply(commenter, post.id, "As first written.");
+    return { post, commenter, comment: await storedComment(comment.id) };
+  };
+
+  it("refuses an author's edit queued behind a moderator's hide, and leaves the hidden comment as it was", async () => {
+    const { commenter, comment } = await seedComment();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      () =>
+        commentRepository().editByAuthor({
+          commentId: comment.id,
+          authorId: commenter.userId,
+          content: "This should never be stored.",
+          editedAt: new Date(),
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBeNull();
+    expect(await storedComment(comment.id)).toEqual({
+      ...comment,
+      hiddenAt: firstHide,
+    });
+  });
+
+  it("refuses an author's soft delete queued behind a moderator's hide, and leaves the count alone", async () => {
+    // Already a raw `UPDATE` since SCRUM-772; pinned here in the same race so
+    // the comment's author writes are covered as the post's are.
+    const { post, commenter, comment } = await seedComment();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      () =>
+        commentRepository().softDeleteByAuthor({
+          commentId: comment.id,
+          authorId: commenter.userId,
+          deletedAt: new Date(),
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    const stored = await storedComment(comment.id);
+    expect(stored.deletedAt).toBeNull();
+    expect(stored.hiddenAt).toEqual(firstHide);
+    expect(await storedCommentCount(post.id)).toBe(1);
+  });
+
+  it("reports one hide when a second is queued behind the first, and keeps the first hide's timestamp", async () => {
+    const { comment } = await seedComment();
+
+    const race = await raceBehindHeldWrite(
+      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      () => commentRepository().hide(comment.id, secondHide),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    expect((await storedComment(comment.id)).hiddenAt).toEqual(firstHide);
+  });
+
+  it("reports one restore when a second is queued behind the first", async () => {
+    const { comment } = await seedComment();
+    await prisma.communityComment.update({
+      where: { id: comment.id },
+      data: { hiddenAt: firstHide },
+    });
+
+    const race = await raceBehindHeldWrite(
+      (tx) => commentRepositoryIn(tx).unhide(comment.id),
+      () => commentRepository().unhide(comment.id),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    expect((await storedComment(comment.id)).hiddenAt).toBeNull();
   });
 });
