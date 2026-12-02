@@ -126,6 +126,8 @@ The inner one is smaller so that it is the one that expires, because it names th
 
 `prisma migrate deploy` runs inside it, against that disposable database only. That is not a change to the PlanetScale workflow.
 
+**Your `.env` does not reach the test workers**, so a local run sees what CI sees. Loading Prisma in `globalSetup` reads `.env` into Jest's parent process, and [`integrationEnvironment.ts`](../src/testing/integrationEnvironment.ts) takes it back out before the workers start — except `TEST_DATABASE_URL`, which may live there. Before that, `.env`'s `NEXT_PUBLIC_ENV=staging` failed seventeen email tests locally only (SCRUM-778). Each worker loads Prisma again, but by then every envsafe-validated variable already holds its CI placeholder, so only the `.env` names outside the env contract still arrive that way.
+
 The `test-db` CI job provisions a disposable MySQL 8.0 service container, applies migration history to it and runs this suite on every pull request, so it needs no Docker on your machine to be exercised. It runs twice there, in UTC and in `America/New_York`, for the same reason the mocked suite does — more so here, because `carpool_search` stores `@db.Time(0)` and `@db.Date` columns and these assertions have been through MySQL and back.
 
 What it covers beyond the harness's own self-test: `user.me`'s nested `include` across `user` → `carpool_search` → `location`, the field renames that shape crosses, and the referential actions `relationMode = "prisma"` emulates — including the one that matters, that a delete which bypasses Prisma does **not** cascade. See [the database docs](../src/server/db/README.md#integration-tests-against-a-real-database).
