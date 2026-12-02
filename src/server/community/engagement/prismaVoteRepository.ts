@@ -24,11 +24,12 @@ export type VoteTxStore = CommentTxStore & {
       where: { id: string };
       data: Record<string, unknown>;
     }): Promise<unknown>;
-    updateMany(args: {
-      where: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<{ count: number }>;
   };
+  /** The floored decrement in {@link PrismaVoteRepository.remove}; see there for why it is raw. */
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
 };
 
 export type VoteStore = VoteTxStore & {
@@ -110,11 +111,23 @@ export class PrismaVoteRepository implements VoteRepository, ViewerVoteReader {
    * so nothing is decremented. Deciding from a prior read instead would let two
    * concurrent unvotes both decrement for one deleted row.
    *
-   * **The decrement is floored in the `where` clause, not in JavaScript.**
-   * `voteCount: { gt: 0 }` makes the guard a condition the database evaluates
-   * at write time; a check in application code would be read-then-write and
-   * could still race a concurrent decrement to below zero. A counter the UI
-   * renders must never be able to go negative (spec §9.2, point 4).
+   * **The decrement is floored in the `WHERE` of one raw `UPDATE`, not in
+   * JavaScript and not in an `updateMany`.** The guard has to be a condition
+   * MySQL evaluates against the row it is about to change; a check in
+   * application code would be read-then-write and could race a concurrent
+   * decrement to below zero. A counter the UI renders must never be able to go
+   * negative (spec §9.2, point 4).
+   *
+   * `updateMany({ where: { voteCount: { gt: 0 } } })` looks like the same
+   * thing and is not. Under `relationMode = "prisma"` it reads the matching
+   * ids first and then updates by id alone (SCRUM-559, SCRUM-565), so the
+   * guard is checked against a read taken before a concurrent decrement
+   * committed. Measured against a real MySQL (SCRUM-771): a post whose drifted
+   * count read 1 with three genuine removals racing ended at -2.
+   * `engagement.db.test.ts` pins this, and the same shape is why
+   * `PrismaBudgetRepository` uses `$executeRaw`.
+   *
+   * **Raw column names**, because raw SQL bypasses `@map`.
    */
   async remove(input: {
     userId: string;
@@ -129,10 +142,12 @@ export class PrismaVoteRepository implements VoteRepository, ViewerVoteReader {
         return "not-voted";
       }
 
-      await tx.communityPost.updateMany({
-        where: { id: input.postId, voteCount: { gt: 0 } },
-        data: { voteCount: { decrement: 1 } },
-      });
+      await tx.$executeRaw`
+        UPDATE \`community_post\`
+        SET \`vote_count\` = \`vote_count\` - 1
+        WHERE \`id\` = ${input.postId}
+          AND \`vote_count\` > 0
+      `;
 
       return "removed";
     });
