@@ -1,0 +1,433 @@
+import type { CommunityPost, PrismaClient } from "@prisma/client";
+import { integrationPrisma } from "../../../testing/integrationDatabase";
+import { communityServicesFor } from "../../communityHost";
+import type { Moderator } from "../actor";
+import { AlreadyResolvedError } from "../shared/errors";
+import {
+  seedCategory,
+  seedPost,
+  seedProfile,
+  seedUser,
+} from "../testing/dbFixtures";
+import { heldWriteRace, sleep, valueOf } from "../testing/heldWriteRace";
+import type { ReportStatus } from "./ports";
+import {
+  PrismaReportRepository,
+  type ReportStore,
+} from "./prismaReportRepository";
+
+/**
+ * Resolving a report, against a real MySQL (SCRUM-774).
+ *
+ * Two moderators can both read a report as `OPEN` and both call
+ * `ModerationService.review`. The service's contract is that exactly one of
+ * them wins: the winner's verdict, reviewer and note are what is stored, only
+ * the winner acts on the target, and the loser gets `AlreadyResolvedError`.
+ * The arbiter is `PrismaReportRepository.resolve`, a write guarded by
+ * `status = 'OPEN'`; `resolveSiblings` carries the same guard so that a HIDE
+ * sweeping a target's other reports leaves one a second moderator resolved
+ * separately alone.
+ *
+ * `moderationService.test.ts` covers the same contract against
+ * `FakeReportRepository`, which checks the guard in the same synchronous step
+ * that writes and so cannot fail it. What a fake cannot model is what
+ * `relationMode = "prisma"` turns an `updateMany` into: a read of the matching
+ * ids, then an update by id alone (SCRUM-559, SCRUM-565, SCRUM-777). Under
+ * that shape the guard is checked against a read taken before a competing
+ * moderator committed, and both moderators "win".
+ *
+ * **Two kinds of race, deliberately.** `Promise.all` races drive the service
+ * end to end, as two requests would, and are repeated over several fresh
+ * reports so one serialised schedule cannot pass them alone; they are
+ * realistic but only sometimes reach the window. The **forced** races hold one
+ * moderator's resolution applied and uncommitted (`heldWriteRace`) while the
+ * other's write queues behind it, which reaches the window every run. The
+ * forced races are the ones that decide whether the guard holds.
+ *
+ * Report rows are seeded directly rather than filed through `ReportService`:
+ * filing is `reportFiling.db.test.ts`'s subject, and filing the threshold's
+ * worth would auto-hide the target, which several tests here need to control.
+ *
+ * **Needs a real MySQL** and runs only through `yarn test:db`.
+ */
+
+const prisma = integrationPrisma();
+
+const raceBehindHeldWrite = heldWriteRace(prisma);
+
+/** Fresh reports per `Promise.all` race, so one serialised schedule cannot pass it alone. */
+const ROUNDS = 4;
+
+type Action = "HIDE" | "DISMISS";
+
+const STATUS_OF: Record<Action, Exclude<ReportStatus, "OPEN">> = {
+  HIDE: "REVIEWED",
+  DISMISS: "DISMISSED",
+};
+
+/** Every pairing of two moderators' decisions on one report. */
+const PAIRS: ReadonlyArray<readonly [Action, Action]> = [
+  ["HIDE", "HIDE"],
+  ["HIDE", "DISMISS"],
+  ["DISMISS", "HIDE"],
+  ["DISMISS", "DISMISS"],
+];
+
+/** One request's services, composed as `createContext` composes them. */
+const servicesForRequest = () => communityServicesFor(prisma, true);
+
+/** The repository as `createCommunityServices` builds it, over any client. */
+const reportRepositoryIn = (client: PrismaClient) =>
+  new PrismaReportRepository(client as unknown as ReportStore);
+
+/** A platform admin with a profile, which is what Community calls a moderator. */
+const seedModerator = async (): Promise<Moderator> => {
+  const user = await seedUser(prisma, { permission: "ADMIN" });
+  const profile = await seedProfile(prisma, { userId: user.id });
+  return {
+    kind: "moderator",
+    userId: user.id,
+    profile: { id: profile.id, handle: profile.handle },
+  };
+};
+
+/** A visible post by a third party. */
+const seedTargetPost = async (): Promise<CommunityPost> => {
+  const author = await seedUser(prisma);
+  const category = await seedCategory(prisma);
+  return seedPost(prisma, { authorId: author.id, categoryId: category.id });
+};
+
+/** `count` open reports on the post, each from a different reporter. */
+const seedOpenReports = async (
+  post: CommunityPost,
+  count: number,
+): Promise<string[]> => {
+  const ids: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const reporter = await seedUser(prisma);
+    const row = await prisma.communityReport.create({
+      data: {
+        reporterId: reporter.id,
+        reportedUserId: post.authorId,
+        targetType: "POST",
+        targetId: post.id,
+        reason: "HARASSMENT",
+        contentSnapshot: post.content,
+      },
+    });
+    ids.push(row.id);
+  }
+  return ids;
+};
+
+/**
+ * Hides the post as the threshold would: `hiddenAt` set, no report reviewed.
+ *
+ * Written directly because the subject here is what a DISMISS does to such a
+ * target, not how it came to be hidden.
+ */
+const autoHide = (post: CommunityPost) =>
+  prisma.communityPost.update({
+    where: { id: post.id },
+    data: { hiddenAt: new Date("2026-11-30T12:00:00.000Z") },
+  });
+
+const storedReport = (id: string) =>
+  prisma.communityReport.findUniqueOrThrow({
+    where: { id },
+    select: { status: true, reviewedById: true, reviewNote: true },
+  });
+
+const isHidden = async (post: CommunityPost) =>
+  (
+    await prisma.communityPost.findUniqueOrThrow({
+      where: { id: post.id },
+      select: { hiddenAt: true },
+    })
+  ).hiddenAt !== null;
+
+/**
+ * The review audit entries that record a decision, as opposed to an
+ * `ALREADY_RESOLVED` refusal.
+ */
+const decisionsRecordedFor = async (reportId: string) => {
+  const rows = await prisma.adminAuditLog.findMany({
+    where: { targetId: reportId, action: "community.moderation.review" },
+    select: { actorId: true, metadata: true },
+  });
+  return rows.filter(
+    (row) =>
+      (JSON.parse(row.metadata ?? "{}") as { outcome?: string }).outcome !==
+      "ALREADY_RESOLVED",
+  );
+};
+
+const review = (
+  moderator: Moderator,
+  reportId: string,
+  action: Action,
+  note: string,
+) =>
+  servicesForRequest().moderation.review(moderator, {
+    reportId,
+    action,
+    note,
+  });
+
+/** A target in the state where the given action would change its visibility. */
+const seedTargetWhereActionShows = async (action: Action) => {
+  const post = await seedTargetPost();
+  const [reportId] = await seedOpenReports(post, 1);
+  if (action === "DISMISS") {
+    // A DISMISS restores a target the threshold hid, so it shows on one.
+    await autoHide(post);
+  }
+  return { post, reportId: reportId! };
+};
+
+describe("two moderators resolving the same report at once", () => {
+  it.each(PAIRS)(
+    "%s against %s: exactly one wins, and the stored verdict, reviewer and note are the winner's",
+    async (first, second) => {
+      for (let round = 0; round < ROUNDS; round += 1) {
+        const [a, b] = [await seedModerator(), await seedModerator()];
+        const post = await seedTargetPost();
+        const [reportId] = await seedOpenReports(post, 1);
+
+        const outcomes = await Promise.allSettled([
+          review(a, reportId!, first, `A: ${first}`),
+          review(b, reportId!, second, `B: ${second}`),
+        ]);
+
+        const winners = outcomes.flatMap((outcome, i) =>
+          outcome.status === "fulfilled" ? [i] : [],
+        );
+        expect(winners).toHaveLength(1);
+        const loser = outcomes.find((outcome) => outcome.status === "rejected");
+        expect(loser).toMatchObject({
+          reason: expect.any(AlreadyResolvedError),
+        });
+
+        const winner = winners[0] === 0 ? a : b;
+        const action = winners[0] === 0 ? first : second;
+        expect(await storedReport(reportId!)).toEqual({
+          status: STATUS_OF[action],
+          reviewedById: winner.userId,
+          reviewNote: `${winners[0] === 0 ? "A" : "B"}: ${action}`,
+        });
+        // A started visible, so it is hidden exactly when the winner hid it.
+        expect(await isHidden(post)).toBe(action === "HIDE");
+        expect(await decisionsRecordedFor(reportId!)).toEqual([
+          expect.objectContaining({ actorId: winner.userId }),
+        ]);
+      }
+    },
+  );
+});
+
+/**
+ * The window itself: one moderator's resolution applied and uncommitted, the
+ * other's arriving behind it.
+ *
+ * The second moderator reads the report as `OPEN` — the first's write is not
+ * visible yet — and its own write queues on the row. Once the first commits,
+ * the guard must see the committed row and refuse. Each target starts in the
+ * state where the loser's action would show: visible for a HIDE, auto-hidden
+ * for a DISMISS, so a loser that wrongly acted on it changes what is stored.
+ */
+describe("a resolution queued behind another moderator's uncommitted one", () => {
+  it.each(PAIRS)(
+    "%s held, %s queued: the queued one gets AlreadyResolvedError, and neither the report nor the target moves for it",
+    async (held, queued) => {
+      const [a, b] = [await seedModerator(), await seedModerator()];
+      const { post, reportId } = await seedTargetWhereActionShows(queued);
+      const hiddenBefore = await isHidden(post);
+
+      const race = await raceBehindHeldWrite(
+        (tx) =>
+          reportRepositoryIn(tx).resolve({
+            reportId,
+            status: STATUS_OF[held],
+            reviewedById: a.userId,
+            reviewNote: `A: ${held}`,
+          }),
+        () => review(b, reportId, queued, `B: ${queued}`),
+      );
+
+      expect(race.competitor).toBe(true);
+      expect(race.subject).toMatchObject({
+        status: "rejected",
+        reason: expect.any(AlreadyResolvedError),
+      });
+      expect(await storedReport(reportId)).toEqual({
+        status: STATUS_OF[held],
+        reviewedById: a.userId,
+        reviewNote: `A: ${held}`,
+      });
+      expect(await isHidden(post)).toBe(hiddenBefore);
+      expect(await decisionsRecordedFor(reportId)).toEqual([]);
+    },
+  );
+
+  it("refuses at the repository too: resolve reports false and writes nothing", async () => {
+    const [a, b] = [await seedModerator(), await seedModerator()];
+    const post = await seedTargetPost();
+    const [reportId] = await seedOpenReports(post, 1);
+
+    const race = await raceBehindHeldWrite(
+      (tx) =>
+        reportRepositoryIn(tx).resolve({
+          reportId: reportId!,
+          status: "REVIEWED",
+          reviewedById: a.userId,
+          reviewNote: "A's verdict",
+        }),
+      () =>
+        reportRepositoryIn(prisma).resolve({
+          reportId: reportId!,
+          status: "DISMISSED",
+          reviewedById: b.userId,
+          reviewNote: "B's verdict",
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    expect(valueOf(race.subject)).toBe(false);
+    expect(await storedReport(reportId!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: a.userId,
+      reviewNote: "A's verdict",
+    });
+  });
+});
+
+describe("a HIDE sweeping siblings while one of them is resolved separately", () => {
+  /**
+   * The sweep is called directly here rather than through the service, because
+   * `heldWriteRace` releases on the subject's first `UPDATE` and the service's
+   * HIDE writes the report it was given before it reaches the sweep.
+   */
+  it("leaves the separately resolved sibling with its own verdict and note when the sweep queues behind it", async () => {
+    const [a, b] = [await seedModerator(), await seedModerator()];
+    const post = await seedTargetPost();
+    const [hidden, dismissed, untouched] = await seedOpenReports(post, 3);
+    // Moderator A has already won the report they were looking at, as the
+    // service does before it sweeps.
+    expect(
+      await reportRepositoryIn(prisma).resolve({
+        reportId: hidden!,
+        status: "REVIEWED",
+        reviewedById: a.userId,
+        reviewNote: "A: hide",
+      }),
+    ).toBe(true);
+
+    const race = await raceBehindHeldWrite(
+      (tx) =>
+        reportRepositoryIn(tx).resolve({
+          reportId: dismissed!,
+          status: "DISMISSED",
+          reviewedById: b.userId,
+          reviewNote: "B: dismiss",
+        }),
+      () =>
+        reportRepositoryIn(prisma).resolveSiblings({
+          targetType: "POST",
+          targetId: post.id,
+          exceptReportId: hidden!,
+          status: "REVIEWED",
+          reviewedById: a.userId,
+        }),
+    );
+
+    expect(race.competitor).toBe(true);
+    // Only the sibling nobody else resolved.
+    expect(valueOf(race.subject)).toBe(1);
+    expect(await storedReport(dismissed!)).toEqual({
+      status: "DISMISSED",
+      reviewedById: b.userId,
+      reviewNote: "B: dismiss",
+    });
+    expect(await storedReport(untouched!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: a.userId,
+      reviewNote: null,
+    });
+    expect(await storedReport(hidden!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: a.userId,
+      reviewNote: "A: hide",
+    });
+  });
+
+  it("gives every sibling exactly one resolution when the two reviews race through the service", async () => {
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const [a, b] = [await seedModerator(), await seedModerator()];
+      const post = await seedTargetPost();
+      const [hidden, dismissed, untouched] = await seedOpenReports(post, 3);
+
+      const [hide, dismiss] = await Promise.allSettled([
+        review(a, hidden!, "HIDE", "A: hide"),
+        review(b, dismissed!, "DISMISS", "B: dismiss"),
+      ]);
+
+      // A's own report was never contested.
+      expect(hide.status).toBe("fulfilled");
+      expect(await storedReport(hidden!)).toEqual({
+        status: "REVIEWED",
+        reviewedById: a.userId,
+        reviewNote: "A: hide",
+      });
+
+      // B's report went to whichever write reached it first, whole.
+      if (dismiss.status === "fulfilled") {
+        expect(await storedReport(dismissed!)).toEqual({
+          status: "DISMISSED",
+          reviewedById: b.userId,
+          reviewNote: "B: dismiss",
+        });
+      } else {
+        expect(dismiss.reason).toBeInstanceOf(AlreadyResolvedError);
+        expect(await storedReport(dismissed!)).toEqual({
+          status: "REVIEWED",
+          reviewedById: a.userId,
+          reviewNote: null,
+        });
+      }
+
+      expect(await storedReport(untouched!)).toEqual({
+        status: "REVIEWED",
+        reviewedById: a.userId,
+        reviewNote: null,
+      });
+      // A moderator hid it, and a dismissal of another report must not undo
+      // that, whichever order the two landed in.
+      expect(await isHidden(post)).toBe(true);
+    }
+  });
+});
+
+describe("a resolution with no competitor", () => {
+  it("stamps dateModified, which @updatedAt maintained before the write was raw", async () => {
+    const moderator = await seedModerator();
+    const post = await seedTargetPost();
+    const [reportId] = await seedOpenReports(post, 1);
+    const before = await prisma.communityReport.findUniqueOrThrow({
+      where: { id: reportId! },
+      select: { dateModified: true },
+    });
+    // DATETIME(3): a write in the same millisecond would look like no write.
+    await sleep(5);
+
+    await review(moderator, reportId!, "DISMISS", "Fine as it is.");
+
+    const after = await prisma.communityReport.findUniqueOrThrow({
+      where: { id: reportId! },
+      select: { dateModified: true },
+    });
+    expect(after.dateModified.getTime()).toBeGreaterThan(
+      before.dateModified.getTime(),
+    );
+  });
+});
