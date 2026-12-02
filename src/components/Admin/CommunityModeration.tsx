@@ -32,6 +32,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { trpc } from "../../utils/trpc";
+import { communityQueryOptions } from "../../utils/community/queryOptions";
 import useIsHydrated from "../../utils/useIsHydrated";
 import { EmptyState, ErrorNote, ListFooter } from "../community/shell";
 import { listFooterState } from "../community/listFooterState";
@@ -287,6 +288,7 @@ const CommunityModeration = () => {
     {
       enabled: isHydrated,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
+      ...communityQueryOptions,
     },
   );
 

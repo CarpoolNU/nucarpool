@@ -40,6 +40,7 @@ import { timeAgo } from "../../components/community/timeAgo";
 import { VoteButton } from "../../components/community/voteButton";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
+import { communityQueryOptions } from "../../utils/community/queryOptions";
 
 export const getServerSideProps = communityPageGuard;
 
@@ -117,7 +118,7 @@ const PostDetail = () => {
   const me = trpc.community.profiles.me.useQuery();
   const post = trpc.community.posts.byId.useQuery(
     { postId: postId ?? "" },
-    { enabled, retry: false },
+    { enabled, retry: false, ...communityQueryOptions },
   );
   // Paged, for the reason SCRUM-680 gives: a thread that fetched one page
   // could swallow the reader's own reply if it landed past the first twenty.
@@ -127,6 +128,7 @@ const PostDetail = () => {
       enabled,
       retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
+      ...communityQueryOptions,
     },
   );
 
@@ -137,12 +139,20 @@ const PostDetail = () => {
    * author just asked for. So it navigates, and `replace` rather than `push`
    * keeps Back from returning to a post that is gone.
    *
-   * **The feed is invalidated before the navigation**, or the author arrives at
-   * a cached feed still listing what they deleted.
+   * **The cached feeds are reset, not invalidated, before the navigation.**
+   * This used to be an `invalidate()`, under a comment claiming it kept the
+   * author from arriving at a cached feed still listing what they deleted. It
+   * did not (SCRUM-779): the feed is unmounted here, `invalidate()` only marks
+   * an unmounted query, and with `refetchOnMount: false` the mark was never
+   * read. `communityQueryOptions` is what makes the feed re-ask now - but on
+   * its own it would still *paint* the cached rows for one round trip first,
+   * the deleted post among them, one click from "This post isn't available".
+   * `reset()` drops that cache, so the author lands on the feed's loading
+   * state and then on the list as the server has it.
    */
   const deletePost = trpc.community.posts.delete.useMutation({
     onSuccess: async () => {
-      await utils.community.posts.list.invalidate();
+      await utils.community.posts.list.reset();
       await router.replace("/community");
     },
   });

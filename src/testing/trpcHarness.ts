@@ -46,7 +46,8 @@
  * record and do nothing. Real `invalidate` reaches the cache and refetches;
  * here it resolves, which keeps an unrelated query from refetching
  * mid-assertion. A suite that needs the real thing declares `invalidate` on
- * the stub and gets the live `QueryClient` handed to it.
+ * the stub and gets the live `QueryClient` handed to it. `refetch` and `reset`
+ * work the same way.
  *
  * `fetch` is the exception: it is wired straight to the live client's
  * `fetchQuery`, because a caller using it is usually doing so *to defeat* the
@@ -91,6 +92,8 @@ export type ProcedureStub = {
   invalidate?: (queryClient: QueryClient) => unknown;
   /** Replaces this path's `useUtils().…refetch`, given the live client. */
   refetch?: (queryClient: QueryClient) => unknown;
+  /** Replaces this path's `useUtils().…reset`, given the live client. */
+  reset?: (queryClient: QueryClient) => unknown;
 };
 
 export type TrpcMockSpec = Record<string, ProcedureStub>;
@@ -110,6 +113,7 @@ export type ProcedureSpies = {
   mutateAsync: jest.Mock;
   invalidate: jest.Mock;
   refetch: jest.Mock;
+  reset: jest.Mock;
   cancel: jest.Mock;
   /**
    * `useUtils().<path>.fetch`, as the `queryClient.fetchQuery` it compiles
@@ -139,6 +143,7 @@ const newSpies = (): ProcedureSpies => ({
   mutateAsync: jest.fn(async () => undefined),
   invalidate: jest.fn(async () => undefined),
   refetch: jest.fn(async () => undefined),
+  reset: jest.fn(async () => undefined),
   cancel: jest.fn(async () => undefined),
   fetch: jest.fn(async () => undefined),
 });
@@ -294,7 +299,7 @@ export const buildTrpcMock = (
 
     for (const [path, stub] of Object.entries(spec)) {
       const spies = spiesFor(path);
-      const { invalidate, refetch } = stub;
+      const { invalidate, refetch, reset } = stub;
       // Wrapped rather than replaced, so a suite supplying its own behaviour
       // still gets the call recorded on the same spy it would otherwise read.
       spies.invalidate.mockImplementation(
@@ -303,7 +308,10 @@ export const buildTrpcMock = (
       spies.refetch.mockImplementation(
         refetch ? () => refetch(queryClient) : async () => undefined,
       );
-      // The real thing, unlike `invalidate` and `refetch` above: this goes to
+      spies.reset.mockImplementation(
+        reset ? () => reset(queryClient) : async () => undefined,
+      );
+      // The real thing, unlike the three utils above: this goes to
       // the live `QueryClient` and runs the same `queryFn` the path's
       // `useQuery` runs, under the same key. A stub resolving a literal would
       // answer "did the caller ask for a URL" and not "did it get a fresh
@@ -319,6 +327,7 @@ export const buildTrpcMock = (
       assignAtPath(utils, path, {
         invalidate: spies.invalidate,
         refetch: spies.refetch,
+        reset: spies.reset,
         cancel: spies.cancel,
         fetch: spies.fetch,
       });

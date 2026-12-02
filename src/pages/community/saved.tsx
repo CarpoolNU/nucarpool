@@ -32,6 +32,7 @@ import { HandleGate } from "../../components/community/handleGate";
 import { PostRow } from "../../components/community/postRow";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
+import { communityQueryOptions } from "../../utils/community/queryOptions";
 
 export const getServerSideProps = communityPageGuard;
 
@@ -54,6 +55,7 @@ const Saved = () => {
       // answer.
       retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
+      ...communityQueryOptions,
     },
   );
 
