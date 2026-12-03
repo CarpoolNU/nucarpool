@@ -12,6 +12,7 @@ import type { BudgetService } from "../../community/budget/service";
 import { resolveActor } from "./actorResolution";
 import { runWithClaim } from "./budgetEnforcement";
 import { toTRPCError } from "./errorMapping";
+import { logRateLimited } from "./rateLimitLog";
 
 /**
  * The community procedure tiers.
@@ -138,9 +139,16 @@ const enforceBudget = async <TResult extends NextResult>(
   budgets: BudgetService,
   userId: string,
   action: CommunityBudgetAction,
+  procedure: { path: string; type: string },
   next: () => Promise<TResult>,
 ): Promise<TResult> => {
   const claim = await budgets.claim(userId, action);
+  if (!claim.claimed) {
+    // The one place a refusal is known together with its action, and reached
+    // once per call — so one refused call is one line (SCRUM-793). `userId`
+    // is deliberately not passed; see `rateLimitLog.ts`.
+    logRateLimited({ path: procedure.path, type: procedure.type, action });
+  }
   try {
     return await runWithClaim(claim, async () => {
       const result = await next();
@@ -180,13 +188,25 @@ const enforceBudget = async <TResult extends NextResult>(
  * purpose and make `ctx.community.votes.vote(ctx.actor, …)` stop compiling.
  */
 export const budgetedStudent = (action: CommunityBudgetAction) =>
-  communityStudentProcedure.use(({ ctx, next }) =>
-    enforceBudget(ctx.community.budgets, ctx.actor.userId, action, next),
+  communityStudentProcedure.use(({ ctx, next, path, type }) =>
+    enforceBudget(
+      ctx.community.budgets,
+      ctx.actor.userId,
+      action,
+      { path, type },
+      next,
+    ),
   );
 
 export const budgetedMember = (action: CommunityBudgetAction) =>
-  communityMemberProcedure.use(({ ctx, next }) =>
-    enforceBudget(ctx.community.budgets, ctx.actor.userId, action, next),
+  communityMemberProcedure.use(({ ctx, next, path, type }) =>
+    enforceBudget(
+      ctx.community.budgets,
+      ctx.actor.userId,
+      action,
+      { path, type },
+      next,
+    ),
   );
 
 /**

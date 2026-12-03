@@ -12,6 +12,7 @@ import { router } from "../createRouter";
 import type { Context } from "../context";
 import { isServerFault, runWithClaim } from "./budgetEnforcement";
 import { budgetedMember } from "./procedures";
+import { formatRateLimited } from "./rateLimitLog";
 
 const USER = "user-1";
 
@@ -231,6 +232,74 @@ describe("budgetedMember over a real procedure", () => {
     await expect(caller.act()).rejects.toThrow();
 
     expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(1);
+  });
+
+  describe("the rate-limit log line", () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    const spend = async (caller: { act: () => Promise<unknown> }) => {
+      for (let i = 0; i < 10; i++) {
+        await caller.act();
+      }
+    };
+
+    it("writes nothing for a granted call", async () => {
+      const { caller } = build(async () => "written");
+
+      await spend(caller);
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("writes exactly one line for a refused call", async () => {
+      const { caller } = build(async () => "written");
+      await spend(caller);
+
+      await expect(caller.act()).rejects.toMatchObject({
+        code: "TOO_MANY_REQUESTS",
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]).toHaveLength(1);
+      expect(String(warn.mock.calls[0][0]).split("\n")).toHaveLength(1);
+    });
+
+    it("names the procedure and the action, and not the user", async () => {
+      const { caller } = build(async () => "written");
+      await spend(caller);
+
+      await expect(caller.act()).rejects.toThrow();
+
+      const line = String(warn.mock.calls[0][0]);
+      expect(line).toBe(
+        formatRateLimited({
+          path: "act",
+          type: "mutation",
+          action: "POST_CREATE",
+        }),
+      );
+      expect(line).not.toContain(USER);
+      expect(line).not.toContain("HuskyCommuter");
+    });
+
+    it("writes nothing when the handler refuses on domain grounds", async () => {
+      // A charged refusal from the handler is not a budget hit. Only the
+      // claim being refused is.
+      const { caller } = build(async () => {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          cause: new ContentUnavailableError(),
+        });
+      });
+
+      await expect(caller.act()).rejects.toThrow();
+
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 
   it("fails closed when the claim statement itself throws", async () => {

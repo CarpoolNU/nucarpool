@@ -113,6 +113,68 @@ WHERE u.permission IN ('ADMIN', 'MANAGER') AND p.id IS NULL;
 
 Anyone promoted to `ADMIN` or `MANAGER` later meets the same claim the first time they open that tab.
 
+## Watching Community after launch
+
+The server writes two kinds of line that matter for Community. Neither one names a user.
+
+- **`[trpc-error]`** is a server fault: one JSON line per INTERNAL_SERVER_ERROR, from [`errorLog.ts`](../src/server/router/errorLog.ts). Community faults are the ones whose `path` starts with `community.`.
+- **`[community-rate-limit]`** is a refused budget claim: one JSON line per refused call, at warn level, from [`rateLimitLog.ts`](../src/server/router/community/rateLimitLog.ts). It carries `path`, `type`, `code` and `action`, and nothing else.
+
+No other Community refusal writes a line. That includes `FORBIDDEN` and `NOT_FOUND`.
+
+**Where to look.** Amplify Hosting sends server output to CloudWatch Logs, in the app's compute log group. Amplify's documentation names that group `/aws/amplify/<app-id>`, but nobody has confirmed it for this app. Nobody has confirmed its retention either, and no alarm exists on it. SCRUM-793 records the state of all three.
+
+**Log lines are not anchored.** The runtime puts a timestamp and an invocation id in front of each line, so each query below matches on the prefix anywhere in the line.
+
+Community server faults by procedure (CloudWatch Logs Insights):
+
+```
+filter @message like "[trpc-error]" and @message like '"path":"community.'
+| parse @message /"path":"(?<path>[^"]+)"/
+| stats count(*) as faults by path, bin(5m)
+```
+
+Rate-limit refusals by action:
+
+```
+filter @message like "[community-rate-limit]"
+| parse @message /"path":"(?<path>[^"]+)".*"action":"(?<action>[A-Z_]+)"/
+| stats count(*) as refusals by action, path, bin(15m)
+```
+
+For an alarm, a metric filter on the pattern `"[trpc-error]" "community."` counts Community faults. The pattern `"[community-rate-limit]"` counts refusals.
+
+**A refusal count measures calls, not people.** The line carries no user id by design, so one client hammering a limit looks the same as many users who each reach it. The budget table can tell the two apart without naming anyone. Run the query read-only, on the reader role:
+
+```sql
+-- How many users drew on each budget in the last day, and the highest count
+-- any one of them reached. Compare max_count with the limits in BUDGET_RULES
+-- (src/server/community/budget/policy.ts).
+SELECT action, COUNT(*) AS users, MAX(count) AS max_count
+FROM community_action_budget
+WHERE window_start >= NOW() - INTERVAL 1 DAY
+GROUP BY action;
+```
+
+Suppose refusals for one action are high. If few users reached the limit, it is probably abuse. If many did, the limit may be set too tight, which is SCRUM-746.
+
+Report volume, also read-only:
+
+```sql
+SELECT reason, status, COUNT(*) AS reports
+FROM community_report
+WHERE date_created >= NOW() - INTERVAL 1 DAY
+GROUP BY reason, status;
+
+-- Open safety reports waiting for a moderator. Nothing notifies anyone of these
+-- yet (SCRUM-751). The admin tab's urgent count is the only other place they show.
+SELECT COUNT(*) AS open_safety_reports
+FROM community_report
+WHERE reason = 'SAFETY_CONCERN' AND status = 'OPEN';
+```
+
+These queries return counts only. Do not widen them to select `message` or `content_snapshot`. Those columns hold text written by users, and a count is enough to answer the question.
+
 ## Two things that stay true
 
 - **Nothing applies migration files to a shared database.** No step runs `prisma migrate deploy`; schema promotion is a PlanetScale Deploy Request. See [the database docs](../src/server/db/README.md#changing-the-schema).
