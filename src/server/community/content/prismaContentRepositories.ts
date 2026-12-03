@@ -231,6 +231,28 @@ export class PrismaPostRepository implements PostRepository {
   }
 
   /**
+   * The author's recent post bodies, for the duplicate-content guard.
+   *
+   * **`dateCreated` is a range on the second column of
+   * `@@index([authorId, dateCreated, id])`**, so MySQL seeks to this author's
+   * last hour and reads nothing older. `content.db.test.ts` checks the plan.
+   * `hiddenAt` is not in the predicate, on purpose (see the port).
+   */
+  async recentContentByAuthor(query: {
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]> {
+    const rows = await this.store.communityPost.findMany({
+      where: {
+        authorId: query.authorId,
+        dateCreated: { gt: query.since },
+        deletedAt: null,
+      },
+    });
+    return rows.map((row) => row.content);
+  }
+
+  /**
    * One post, filtered exactly as the feed filters.
    *
    * **The same three predicates as `list`, plus the id.** That is the point:
@@ -582,6 +604,30 @@ export class PrismaCommentRepository implements CommentRepository {
 
       return comment;
     });
+  }
+
+  /**
+   * The author's recent replies on one post, for the duplicate-content guard.
+   *
+   * **A range on `@@index([postId, dateCreated, id])`**, with `authorId`
+   * filtered from the rows in it. The single-column `@@index([authorId])`
+   * would instead read every comment the author has ever written.
+   * `content.db.test.ts` checks the plan.
+   */
+  async recentContentByAuthorOnPost(query: {
+    postId: string;
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]> {
+    const rows = await this.store.communityComment.findMany({
+      where: {
+        postId: query.postId,
+        dateCreated: { gt: query.since },
+        authorId: query.authorId,
+        deletedAt: null,
+      },
+    });
+    return rows.map((row) => row.content);
   }
 
   /**

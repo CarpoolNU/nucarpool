@@ -3,6 +3,7 @@ import {
   AlreadyResolvedError,
   CategoryUnknownError,
   ContentUnavailableError,
+  DuplicateContentError,
   HandleTakenError,
   NotEligibleError,
   NotModeratorError,
@@ -81,5 +82,21 @@ describe("toTRPCError", () => {
     expect(() => toTRPCError(new AlreadyResolvedError())).toThrow(
       expect.objectContaining({ code: "CONFLICT" }),
     );
+  });
+
+  it("maps a duplicate post or comment to CONFLICT", () => {
+    expect(() => toTRPCError(new DuplicateContentError("post"))).toThrow(
+      expect.objectContaining({ code: "CONFLICT" }),
+    );
+  });
+
+  it("refuses a duplicate in words a composer can show, naming no window", () => {
+    // Shown as-is under the composer. A window disclosed is a window paced
+    // around, for the reason `RateLimitedError` names no limit.
+    for (const kind of ["post", "comment"] as const) {
+      const message = new DuplicateContentError(kind).message;
+      expect(message).toMatch(/already/i);
+      expect(message).not.toMatch(/\d/);
+    }
   });
 });

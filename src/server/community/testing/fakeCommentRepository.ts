@@ -46,6 +46,21 @@ export class FakeCommentRepository implements CommentRepository {
     return stored;
   }
 
+  /** Deleted rows out, hidden rows in — see the port. */
+  async recentContentByAuthorOnPost(query: {
+    postId: string;
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]> {
+    return this.rows
+      .filter(
+        (row) => row.postId === query.postId && row.authorId === query.authorId,
+      )
+      .filter((row) => row.deletedAt === null)
+      .filter((row) => row.dateCreated.getTime() > query.since.getTime())
+      .map((row) => row.content);
+  }
+
   async list(query: ListCommentsQuery): Promise<readonly StoredComment[]> {
     const ordered = this.rows
       .filter((row) => row.postId === query.postId)

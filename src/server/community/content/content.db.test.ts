@@ -8,7 +8,11 @@ import type {
 import { integrationPrisma } from "../../../testing/integrationDatabase";
 import { communityServicesFor } from "../../communityHost";
 import type { Member } from "../actor";
-import { ContentUnavailableError, NotAuthorError } from "../shared/errors";
+import {
+  ContentUnavailableError,
+  DuplicateContentError,
+  NotAuthorError,
+} from "../shared/errors";
 import type { PublicComment } from "./public";
 import { seedCategory, seedMember, seedPost } from "../testing/dbFixtures";
 import { heldWriteRace, latch, sleep, valueOf } from "../testing/heldWriteRace";
@@ -501,9 +505,11 @@ describe("comment deletes", () => {
           commentId: doomed[i]!.id,
         }),
       ]),
+      // Two different texts: the same reply twice from one author would be
+      // the duplicate-content guard's question (SCRUM-785), not this one.
       ...arriving.flatMap((actor) => [
-        reply(actor, post.id),
-        reply(actor, post.id),
+        reply(actor, post.id, "First reply."),
+        reply(actor, post.id, "Second reply."),
       ]),
     ]);
 
@@ -911,5 +917,241 @@ describe("a guarded comment write racing a write that holds the row", () => {
     expect(race.competitor).toBe(true);
     expect(valueOf(race.subject)).toBe(false);
     expect((await storedComment(comment.id)).hiddenAt).toBeNull();
+  });
+});
+
+/**
+ * Spec §8.3's duplicate-content guard (SCRUM-785), against a real MySQL.
+ *
+ * The rule — what counts as the same text, how long the window is, which rows
+ * count — is pinned against fakes in `service.test.ts` and
+ * `commentService.test.ts`. What only a database can show is that each lookup
+ * returns the rows the port describes, and that MySQL answers it from an
+ * index range rather than from every row the author ever wrote.
+ */
+describe("the duplicate-content guard", () => {
+  const MINUTE = 60 * 1000;
+  const ago = (ms: number) => new Date(Date.now() - ms);
+
+  type TablePlan = { key?: string; access_type: string };
+
+  /**
+   * The plan for a statement with the lookup's predicates.
+   *
+   * **A hand-written mirror of the Prisma query, not a capture of it.** The
+   * predicates and their columns are the ones `recentContentByAuthor` and
+   * `recentContentByAuthorOnPost` send; Prisma adds the full column list and
+   * backticks, neither of which changes the access path. `ANALYZE TABLE`
+   * first, so the optimizer chooses from current statistics rather than from
+   * an empty table's.
+   *
+   * **`FORMAT=JSON`, read by name.** Prisma returns a raw result's columns as
+   * `f0`, `f1`, … when it cannot type them, so a tabular `EXPLAIN` would be
+   * read by position. The JSON plan arrives as the single column of a single
+   * row and names its fields.
+   */
+  const plan = async (
+    table: "community_post" | "community_comment",
+    sql: string,
+    ...values: unknown[]
+  ): Promise<TablePlan> => {
+    await prisma.$queryRawUnsafe(`ANALYZE TABLE ${table}`);
+    const rows = await prisma.$queryRawUnsafe<Record<string, unknown>[]>(
+      `EXPLAIN FORMAT=JSON ${sql}`,
+      ...values,
+    );
+    expect(rows).toHaveLength(1);
+    const [json] = Object.values(rows[0]!);
+    const parsed = JSON.parse(String(json)) as {
+      query_block: { table: TablePlan };
+    };
+    return parsed.query_block.table;
+  };
+
+  it("finds the author's recent posts in every category, leaving deleted ones out and keeping hidden ones", async () => {
+    const author = await seedActor();
+    const other = await seedActor();
+    const parking = await seedCategory(prisma);
+    const commuting = await seedCategory(prisma);
+    const seed = (
+      overrides: Partial<
+        Pick<
+          CommunityPost,
+          "content" | "dateCreated" | "deletedAt" | "hiddenAt" | "categoryId"
+        >
+      > & { authorId?: string },
+    ) =>
+      seedPost(prisma, {
+        authorId: author.userId,
+        categoryId: parking.id,
+        ...overrides,
+      });
+
+    await seed({ content: "recent", dateCreated: ago(5 * MINUTE) });
+    await seed({
+      content: "recent, other category",
+      categoryId: commuting.id,
+      dateCreated: ago(10 * MINUTE),
+    });
+    await seed({
+      content: "recent, hidden",
+      dateCreated: ago(15 * MINUTE),
+      hiddenAt: ago(MINUTE),
+    });
+    await seed({
+      content: "recent, deleted",
+      dateCreated: ago(20 * MINUTE),
+      deletedAt: ago(MINUTE),
+    });
+    await seed({ content: "too old", dateCreated: ago(90 * MINUTE) });
+    await seed({
+      content: "someone else's",
+      authorId: other.userId,
+      dateCreated: ago(5 * MINUTE),
+    });
+
+    const found = await postRepository().recentContentByAuthor({
+      authorId: author.userId,
+      since: ago(60 * MINUTE),
+    });
+
+    expect([...found].sort()).toEqual(
+      ["recent", "recent, hidden", "recent, other category"].sort(),
+    );
+  });
+
+  it("finds the author's recent replies on one post only, leaving deleted ones out and keeping hidden ones", async () => {
+    const { post } = await seedThread();
+    const { post: elsewhere } = await seedThread();
+    const author = await seedActor();
+    const other = await seedActor();
+    const seed = (
+      content: string,
+      overrides: Partial<
+        Pick<
+          CommunityComment,
+          "dateCreated" | "deletedAt" | "hiddenAt" | "postId" | "authorId"
+        >
+      > = {},
+    ) =>
+      prisma.communityComment.create({
+        data: {
+          postId: post.id,
+          authorId: author.userId,
+          content,
+          dateCreated: ago(5 * MINUTE),
+          ...overrides,
+        },
+      });
+
+    await seed("recent");
+    await seed("recent, hidden", { hiddenAt: ago(MINUTE) });
+    await seed("recent, deleted", { deletedAt: ago(MINUTE) });
+    await seed("too old", { dateCreated: ago(90 * MINUTE) });
+    await seed("on another post", { postId: elsewhere.id });
+    await seed("someone else's", { authorId: other.userId });
+
+    const found = await commentRepository().recentContentByAuthorOnPost({
+      postId: post.id,
+      authorId: author.userId,
+      since: ago(60 * MINUTE),
+    });
+
+    expect([...found].sort()).toEqual(["recent", "recent, hidden"].sort());
+  });
+
+  it("refuses a second identical post and a second identical reply through the services", async () => {
+    const author = await seedActor();
+    const category = await seedCategory(prisma);
+    const draft = {
+      categorySlug: category.slug,
+      title: "Best lot near ISEC?",
+      content: "Looking for something under $10 a day.",
+    };
+
+    const post = await servicesForRequest().posts.create(author, draft);
+    await expect(
+      servicesForRequest().posts.create(author, {
+        ...draft,
+        title: "Another title",
+      }),
+    ).rejects.toThrow(DuplicateContentError);
+
+    await servicesForRequest().comments.create(author, {
+      postId: post.id,
+      content: "Bumping this.",
+    });
+    await expect(
+      servicesForRequest().comments.create(author, {
+        postId: post.id,
+        content: "bumping   THIS.",
+      }),
+    ).rejects.toThrow(DuplicateContentError);
+
+    expect(
+      await prisma.communityPost.count({ where: { authorId: author.userId } }),
+    ).toBe(1);
+    expect(await liveCommentRows(post.id)).toBe(1);
+  });
+
+  it("reads a post lookup as a range on (author_id, date_created, id)", async () => {
+    // Several authors with history on both sides of the window, so the plan
+    // is chosen over a table that looks like a feed, not an empty one.
+    const category = await seedCategory(prisma);
+    const authors = await Promise.all(
+      Array.from({ length: 4 }, () => seedActor()),
+    );
+    for (const author of authors) {
+      for (let i = 0; i < 6; i++) {
+        await seedPost(prisma, {
+          authorId: author.userId,
+          categoryId: category.id,
+          dateCreated: ago(i * 30 * MINUTE),
+        });
+      }
+    }
+
+    const row = await plan(
+      "community_post",
+      "SELECT content FROM community_post WHERE author_id = ? AND date_created > ? AND deleted_at IS NULL",
+      authors[0]!.userId,
+      ago(60 * MINUTE),
+    );
+
+    expect(row.key).toBe("community_post_author_id_date_created_id_idx");
+    expect(row.access_type).toBe("range");
+  });
+
+  it("reads a reply lookup as a range on (post_id, date_created, id), not every comment the author wrote", async () => {
+    // A prolific author: many replies across many threads and few on the one
+    // being checked. That is the case where the single-column author index
+    // would be the wrong choice, so it is the case the plan has to get right.
+    const author = await seedActor();
+    const threads = await Promise.all(
+      Array.from({ length: 8 }, () => seedThread()),
+    );
+    for (const { post } of threads) {
+      for (let i = 0; i < 4; i++) {
+        await prisma.communityComment.create({
+          data: {
+            postId: post.id,
+            authorId: author.userId,
+            content: `Reply ${i}`,
+            dateCreated: ago(i * 30 * MINUTE),
+          },
+        });
+      }
+    }
+
+    const row = await plan(
+      "community_comment",
+      "SELECT content FROM community_comment WHERE post_id = ? AND date_created > ? AND author_id = ? AND deleted_at IS NULL",
+      threads[0]!.post.id,
+      ago(60 * MINUTE),
+      author.userId,
+    );
+
+    expect(row.key).toBe("community_comment_post_id_date_created_id_idx");
+    expect(row.access_type).toBe("range");
   });
 });

@@ -284,7 +284,9 @@ describe("PostService.list with a search term", () => {
     for (const suffix of ["a", "b", "c", "d"]) {
       await write(AVERY, {
         title: `Garage ${suffix}`,
-        content: "body",
+        // Distinct bodies: the duplicate-content guard (SCRUM-785) refuses
+        // the same body from one author within the hour.
+        content: `body ${suffix}`,
         at: sameMoment,
       });
     }

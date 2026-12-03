@@ -5,6 +5,7 @@ import { requireVisibleProfile } from "../identity/visibleProfile";
 import {
   CategoryUnknownError,
   ContentUnavailableError,
+  DuplicateContentError,
   NotAuthorError,
 } from "../shared/errors";
 import {
@@ -14,6 +15,10 @@ import {
   type SortKey,
 } from "../shared/cursor";
 import { clampPageSize } from "../shared/paging";
+import {
+  duplicateWindowStart,
+  isDuplicateContent,
+} from "./domain/duplicateContent";
 import { normalizeSearchTerm } from "./domain/searchTerm";
 import {
   COMMENT_CONTENT_MAX_LENGTH,
@@ -100,12 +105,31 @@ export class PostService implements PublicPostReader {
       mustBeActive: true,
     });
 
+    // Spec §8.3: the same body from the same author inside the window is
+    // refused, whatever the title or category. One clock reading serves both
+    // the window and the row.
+    //
+    // **Check, then insert, and not atomically.** Two identical requests in
+    // flight together can both pass. The composers disable submit while a
+    // request is pending, which covers the double click, and a client racing
+    // itself on purpose is still held to the `POST_CREATE` budget. Closing
+    // the window properly would take a unique key on a content hash, which is
+    // a schema change this guard does not need at launch volume (SCRUM-785).
+    const now = this.host.now();
+    const recent = await this.posts.recentContentByAuthor({
+      authorId: actor.userId,
+      since: duplicateWindowStart(now),
+    });
+    if (isDuplicateContent(content, recent)) {
+      throw new DuplicateContentError("post");
+    }
+
     const stored = await this.posts.insert({
       authorId: actor.userId,
       categoryId: category.id,
       title,
       content,
-      dateCreated: this.host.now(),
+      dateCreated: now,
     });
 
     // The author's handle is already on the actor, so creating a post costs no
@@ -599,11 +623,26 @@ export class CommentService {
 
     await this.requireVisiblePost(actor.userId, input.postId);
 
+    // Spec §8.3, scoped to this thread: the same reply from the same author on
+    // this post inside the window is refused. This comes after the visibility
+    // check so that it can never answer a question about a post the caller
+    // cannot read. Not atomic with the insert, for the reason `PostService.create`
+    // gives.
+    const now = this.host.now();
+    const recent = await this.comments.recentContentByAuthorOnPost({
+      postId: input.postId,
+      authorId: actor.userId,
+      since: duplicateWindowStart(now),
+    });
+    if (isDuplicateContent(content, recent)) {
+      throw new DuplicateContentError("comment");
+    }
+
     const stored = await this.comments.insert({
       postId: input.postId,
       authorId: actor.userId,
       content,
-      dateCreated: this.host.now(),
+      dateCreated: now,
     });
 
     // `null` means the post was deleted or hidden between the visibility check
