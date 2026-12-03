@@ -1,12 +1,15 @@
 /**
  * Whether an in-progress edit can be submitted, and if not, why.
  *
- * **It mirrors the server's own rule rather than inventing a client one.**
- * `requireBoundedText` trims, refuses empty, then refuses over-long; this
- * trims and measures the same way, so the button goes dead on exactly the
- * drafts the service would refuse. A looser client would clear a composer and
- * hand back a `BAD_REQUEST`; a stricter one would refuse text the server would
- * have taken.
+ * **It mirrors the server's own rules rather than inventing a client one** —
+ * and there are two of them, at two layers. The router's Zod schema is
+ * `z.string().max(N)` on the value *as sent*, and runs first; the service's
+ * `requireBoundedText` then trims and refuses empty. So emptiness is judged on
+ * the trimmed value and length on the untrimmed one. Measuring length after
+ * trimming, as this once did, left the button live on a draft padded past the
+ * limit, and the router answered it with a raw issue list (SCRUM-783). A looser
+ * client hands back a `BAD_REQUEST`; a stricter one would refuse text the
+ * server would have taken.
  *
  * **"Unchanged" is this module's own rule and has no server counterpart.** An
  * edit that writes the identical row is not an error — the service would take
@@ -19,21 +22,40 @@
  * edit form worth pinning.
  */
 
-export type DraftField = {
+export type NewDraftField = {
   /** What is in the input now. */
   value: string;
-  /** What is stored, as the server last returned it — already trimmed. */
-  original: string;
   /** The column's width, from `content/domain/textLimits`. */
   max: number;
 };
 
+export type DraftField = NewDraftField & {
+  /** What is stored, as the server last returned it — already trimmed. */
+  original: string;
+};
+
 export type DraftBlock = "empty" | "too-long" | "unchanged";
 
-export type DraftState = {
+export type DraftState<Block extends DraftBlock = DraftBlock> = {
   canSubmit: boolean;
   /** `null` exactly when {@link DraftState.canSubmit} is true. */
-  blockedBy: DraftBlock | null;
+  blockedBy: Block | null;
+};
+
+/**
+ * The composers' gate: a new post or reply, which has no stored value to be
+ * unchanged from. **Order is pinned by the tests**: empty, then too long.
+ */
+export const newDraftState = (
+  fields: readonly NewDraftField[],
+): DraftState<"empty" | "too-long"> => {
+  if (fields.some((f) => f.value.trim().length === 0)) {
+    return { canSubmit: false, blockedBy: "empty" };
+  }
+  if (fields.some((f) => f.value.length > f.max)) {
+    return { canSubmit: false, blockedBy: "too-long" };
+  }
+  return { canSubmit: true, blockedBy: null };
 };
 
 /**
@@ -43,15 +65,10 @@ export type DraftState = {
  * only one that is not a fault at all.
  */
 export const editDraftState = (fields: readonly DraftField[]): DraftState => {
-  const trimmed = fields.map((f) => ({ ...f, trimmedValue: f.value.trim() }));
+  const fault = newDraftState(fields);
+  if (!fault.canSubmit) return fault;
 
-  if (trimmed.some((f) => f.trimmedValue.length === 0)) {
-    return { canSubmit: false, blockedBy: "empty" };
-  }
-  if (trimmed.some((f) => f.trimmedValue.length > f.max)) {
-    return { canSubmit: false, blockedBy: "too-long" };
-  }
-  if (trimmed.every((f) => f.trimmedValue === f.original.trim())) {
+  if (fields.every((f) => f.value.trim() === f.original.trim())) {
     return { canSubmit: false, blockedBy: "unchanged" };
   }
 

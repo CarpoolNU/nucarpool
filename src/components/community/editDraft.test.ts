@@ -1,4 +1,4 @@
-import { editDraftState, type DraftField } from "./editDraft";
+import { editDraftState, newDraftState, type DraftField } from "./editDraft";
 
 const field = (value: string, original: string, max = 150): DraftField => ({
   value,
@@ -42,10 +42,22 @@ describe("editDraftState", () => {
     expect(state).toEqual({ canSubmit: false, blockedBy: "too-long" });
   });
 
-  it("measures the trimmed value against the maximum, as the server does", () => {
+  /**
+   * The router's Zod schema is `z.string().max(N)` on the input as sent, and it
+   * runs before the service trims anything. So a value that fits once trimmed
+   * but not as typed is refused with the validator's issue list (SCRUM-783),
+   * and the button has to go dead on it.
+   */
+  it("measures the value as typed against the maximum, as the router does", () => {
     const state = editDraftState([
       field(`  ${"x".repeat(150)}  `, "Old title", 150),
     ]);
+
+    expect(state).toEqual({ canSubmit: false, blockedBy: "too-long" });
+  });
+
+  it("accepts a value exactly at the maximum", () => {
+    const state = editDraftState([field("x".repeat(150), "Old title", 150)]);
 
     expect(state.canSubmit).toBe(true);
   });
@@ -91,5 +103,51 @@ describe("editDraftState", () => {
     ]);
 
     expect(state.blockedBy).toBe("too-long");
+  });
+});
+
+/**
+ * The composers' gate. A new post or reply has nothing to compare against, so
+ * "unchanged" is not a reason; the other two are the same rules, in the same
+ * order, as an edit's.
+ */
+describe("newDraftState", () => {
+  it("accepts a draft that has text and fits", () => {
+    expect(newDraftState([{ value: "Hello", max: 2000 }])).toEqual({
+      canSubmit: true,
+      blockedBy: null,
+    });
+  });
+
+  it("refuses a blank draft", () => {
+    expect(newDraftState([{ value: "  \n ", max: 2000 }])).toEqual({
+      canSubmit: false,
+      blockedBy: "empty",
+    });
+  });
+
+  it("refuses a draft one character over, where the counter reads -1", () => {
+    expect(newDraftState([{ value: "x".repeat(2001), max: 2000 }])).toEqual({
+      canSubmit: false,
+      blockedBy: "too-long",
+    });
+  });
+
+  it("refuses when any one of several fields is over", () => {
+    const state = newDraftState([
+      { value: "A fine title", max: 150 },
+      { value: "x".repeat(5001), max: 5000 },
+    ]);
+
+    expect(state.blockedBy).toBe("too-long");
+  });
+
+  it("reports an empty field ahead of an over-long one", () => {
+    const state = newDraftState([
+      { value: "", max: 150 },
+      { value: "x".repeat(5001), max: 5000 },
+    ]);
+
+    expect(state.blockedBy).toBe("empty");
   });
 });

@@ -15,37 +15,46 @@
  * not separate the two. `TEXT_TOO_LONG` and `TEXT_EMPTY` are BAD_REQUEST and
  * are sentences; the validator's dump is BAD_REQUEST and is not.
  */
-const VALIDATOR_FALLBACK =
-  "That link asked for something this page can't request.";
+const FALLBACK = {
+  /** A query's input came from a URL, which is the only way to get it wrong. */
+  request: "That link asked for something this page can't request.",
+  /**
+   * A mutation's input came from a form the person just filled in, so blaming
+   * a link would be wrong. The composers gate submit on the same limits the
+   * router checks (SCRUM-783), so reaching this means a rule the client does
+   * not mirror — and "check what you entered" is still the honest advice.
+   */
+  submission:
+    "That couldn't be sent as written. Check what you entered and try again.",
+} as const;
 
-/** Whether a message is a serialized list of Zod issues rather than prose. */
-const isIssueList = (message: string): boolean => {
-  if (!message.trimStart().startsWith("[")) return false;
+export type ErrorSource = keyof typeof FALLBACK;
 
-  let parsed: unknown;
+/**
+ * Whether a message is serialized JSON rather than prose.
+ *
+ * **Any JSON array or object counts, not only a list of Zod issues.** The bar
+ * SCRUM-783 sets is that no Community page shows an error opening with `[` or
+ * `{`, and a JSON value is never a sentence whatever its shape. Parsing is
+ * still what decides it, so prose that merely opens with a bracket — "[Parking]
+ * posts are closed" — fails the parse and is left alone.
+ */
+const isSerialized = (message: string): boolean => {
+  const opening = message.trimStart()[0];
+  if (opening !== "[" && opening !== "{") return false;
+
   try {
-    parsed = JSON.parse(message);
+    const parsed: unknown = JSON.parse(message);
+    return typeof parsed === "object" && parsed !== null;
   } catch {
-    // Prose that opens with a bracket, which is the case this guard exists for.
     return false;
   }
-
-  return (
-    Array.isArray(parsed) &&
-    parsed.length > 0 &&
-    parsed.every(
-      (issue) =>
-        typeof issue === "object" &&
-        issue !== null &&
-        "code" in issue &&
-        "message" in issue,
-    )
-  );
 };
 
 export const readableError = (
   message: string | null | undefined,
+  source: ErrorSource = "request",
 ): string | null => {
   if (message === null || message === undefined) return null;
-  return isIssueList(message) ? VALIDATOR_FALLBACK : message;
+  return isSerialized(message) ? FALLBACK[source] : message;
 };

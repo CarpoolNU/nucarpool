@@ -12,6 +12,7 @@ import { MOBILE_NAV_SPACE } from "../../utils/breakpoints";
 import useIsMobile from "../../utils/useIsMobile";
 import { readFeedView, searchSubmitHref } from "./feedView";
 import type { ListFooterState } from "./listFooterState";
+import { readableError } from "./readableError";
 
 /** The query parameter the box reads and writes. `feedView.ts` owns the rest. */
 const SEARCH_FIELD = "q";
@@ -336,6 +337,15 @@ export const ListFooter = ({
  * handle is already taken", "Comment is too long — 2000 characters at most" —
  * so this renders it rather than replacing it with a generic apology.
  *
+ * **Except when the message is not prose.** A request the router's Zod schema
+ * refuses never reaches a service, and tRPC puts the serialized issue list in
+ * `message`; rendered as-is that is a JSON array in a form (SCRUM-783). So any
+ * string child goes through `readableError` here, once, rather than at each of
+ * the call sites that hand this a mutation's `error.message` — which also
+ * covers the next one written. Its fallback is the *submission* sentence:
+ * the query call sites already ran their own `readableError` with the
+ * request fallback, and prose passes through this second pass untouched.
+ *
  * **`as` exists because one caller sits inside a paragraph.** `SaveButton` is
  * in the metadata line, which is a `<p>`, and a `<p>` cannot be nested in one
  * — the same constraint `ReportControl` answers with a portal. The announcement
@@ -351,6 +361,8 @@ export const ErrorNote = ({
   children: ReactNode;
 }) => (
   <Tag role="alert" className="text-northeastern-red mt-2 text-sm">
-    {children}
+    {typeof children === "string"
+      ? readableError(children, "submission")
+      : children}
   </Tag>
 );
