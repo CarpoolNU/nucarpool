@@ -1,7 +1,22 @@
 import type { CommunityPost, PrismaClient } from "@prisma/client";
 import { integrationPrisma } from "../../../testing/integrationDatabase";
-import { communityServicesFor } from "../../communityHost";
+import {
+  NucarpoolHostAdapter,
+  auditInTransaction,
+  communityServicesFor,
+} from "../../communityHost";
 import type { Moderator } from "../actor";
+import {
+  prismaReviewTransactions,
+  reviewScopeIn,
+  type ReviewStore,
+  type ReviewTxStore,
+} from "../composition";
+import {
+  PrismaProfileRepository,
+  type ProfileStore,
+} from "../identity/prismaProfileRepository";
+import { asProfileReader } from "../identity/service";
 import { AlreadyResolvedError } from "../shared/errors";
 import {
   seedCategory,
@@ -10,11 +25,12 @@ import {
   seedUser,
 } from "../testing/dbFixtures";
 import { heldWriteRace, sleep, valueOf } from "../testing/heldWriteRace";
-import type { ReportStatus } from "./ports";
+import type { ReportStatus, ReviewScope, ReviewTransactions } from "./ports";
 import {
   PrismaReportRepository,
   type ReportStore,
 } from "./prismaReportRepository";
+import { ModerationService } from "./service";
 
 /**
  * Resolving a report, against a real MySQL (SCRUM-774).
@@ -43,6 +59,12 @@ import {
  * moderator's resolution applied and uncommitted (`heldWriteRace`) while the
  * other's write queues behind it, which reaches the window every run. The
  * forced races are the ones that decide whether the guard holds.
+ *
+ * **A review is one transaction (SCRUM-791)**, so two further kinds of test
+ * follow the races. Faults are injected after a write has landed inside the
+ * review's transaction, and the stored rows must show none of it. And reviews
+ * of *different* reports on one target are raced, because those are what a
+ * transaction without `lockTarget` deadlocks on.
  *
  * Report rows are seeded directly rather than filed through `ReportService`:
  * filing is `reportFiling.db.test.ts`'s subject, and filing the threshold's
@@ -79,6 +101,44 @@ const servicesForRequest = () => communityServicesFor(prisma, true);
 /** The repository as `createCommunityServices` builds it, over any client. */
 const reportRepositoryIn = (client: PrismaClient) =>
   new PrismaReportRepository(client as unknown as ReportStore);
+
+/**
+ * A moderation service over real parts, whose reviews run through
+ * `transactions` — so a test can inject a fault into the real transaction, or
+ * run a review inside one it holds open.
+ */
+const moderationWith = (
+  client: PrismaClient,
+  transactions: ReviewTransactions,
+) =>
+  new ModerationService(
+    reportRepositoryIn(client),
+    asProfileReader(
+      new PrismaProfileRepository(client as unknown as ProfileStore),
+    ),
+    new NucarpoolHostAdapter(client),
+    transactions,
+  );
+
+/** The production review transaction, with each scope passed through `wrap`. */
+const reviewsWith = (
+  wrap: (scope: ReviewScope) => ReviewScope,
+): ReviewTransactions => {
+  const real = prismaReviewTransactions(
+    prisma as unknown as ReviewStore,
+    auditInTransaction,
+  );
+  return { run: (work) => real.run((scope) => work(wrap(scope))) };
+};
+
+/**
+ * Reviews inside a transaction the caller already holds — `heldWriteRace`'s
+ * competitor — rather than one of their own.
+ */
+const reviewsIn = (tx: PrismaClient): ReviewTransactions => ({
+  run: (work) =>
+    work(reviewScopeIn(tx as unknown as ReviewTxStore, auditInTransaction)),
+});
 
 /** A platform admin with a profile, which is what Community calls a moderator. */
 const seedModerator = async (): Promise<Moderator> => {
@@ -162,6 +222,15 @@ const decisionsRecordedFor = async (reportId: string) => {
       "ALREADY_RESOLVED",
   );
 };
+
+/** Every review audit entry for these reports, refusals included. */
+const reviewEntriesFor = (reportIds: readonly string[]) =>
+  prisma.adminAuditLog.count({
+    where: {
+      targetId: { in: [...reportIds] },
+      action: "community.moderation.review",
+    },
+  });
 
 const review = (
   moderator: Moderator,
@@ -429,5 +498,249 @@ describe("a resolution with no competitor", () => {
     expect(after.dateModified.getTime()).toBeGreaterThan(
       before.dateModified.getTime(),
     );
+  });
+});
+
+/**
+ * A fault part-way through a review, after a write has landed inside its
+ * transaction (SCRUM-791).
+ *
+ * Each fault is thrown *after* the real write it follows has run and reported
+ * a moved row, as a connection lost before the commit would — so a stored row
+ * left untouched proves a rollback, not a write that never happened. Before
+ * this ticket the resolution was its own autocommit: the report stayed
+ * `REVIEWED` over visible content, with no audit row, and the retry was
+ * refused as `ALREADY_RESOLVED`.
+ */
+describe("a review that fails part-way", () => {
+  it("HIDE: a fault after the hide leaves both reports open, the post visible and nothing audited, and the retry hides", async () => {
+    const moderator = await seedModerator();
+    const post = await seedTargetPost();
+    const [reportId, sibling] = await seedOpenReports(post, 2);
+    let hideWrote: boolean | null = null;
+    const failing = moderationWith(
+      prisma,
+      reviewsWith((scope) => ({
+        ...scope,
+        hider: {
+          restore: (type, id) => scope.hider.restore(type, id),
+          hide: async (type, id, hiddenAt) => {
+            hideWrote = await scope.hider.hide(type, id, hiddenAt);
+            throw new Error("connection lost");
+          },
+        },
+      })),
+    );
+
+    await expect(
+      failing.review(moderator, { reportId: reportId!, action: "HIDE" }),
+    ).rejects.toThrow("connection lost");
+
+    expect(hideWrote).toBe(true);
+    for (const id of [reportId!, sibling!]) {
+      expect(await storedReport(id)).toEqual({
+        status: "OPEN",
+        reviewedById: null,
+        reviewNote: null,
+      });
+    }
+    expect(await isHidden(post)).toBe(false);
+    expect(await reviewEntriesFor([reportId!, sibling!])).toBe(0);
+
+    // Not `AlreadyResolvedError`: nothing was resolved.
+    await expect(
+      review(moderator, reportId!, "HIDE", "retried"),
+    ).resolves.toMatchObject({ status: "REVIEWED", targetHidden: true });
+    expect(await storedReport(reportId!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: moderator.userId,
+      reviewNote: "retried",
+    });
+    expect((await storedReport(sibling!)).status).toBe("REVIEWED");
+    expect(await isHidden(post)).toBe(true);
+    expect(await decisionsRecordedFor(reportId!)).toHaveLength(1);
+  });
+
+  it("HIDE: a fault after the audit row is written rolls back the audit row, the resolution, the hide and the sweep", async () => {
+    const moderator = await seedModerator();
+    const post = await seedTargetPost();
+    const [reportId, sibling] = await seedOpenReports(post, 2);
+    const failing = moderationWith(
+      prisma,
+      reviewsWith((scope) => ({
+        ...scope,
+        audit: {
+          recordModeratorAction: async (entry) => {
+            await scope.audit.recordModeratorAction(entry);
+            throw new Error("connection lost");
+          },
+        },
+      })),
+    );
+
+    await expect(
+      failing.review(moderator, { reportId: reportId!, action: "HIDE" }),
+    ).rejects.toThrow("connection lost");
+
+    expect((await storedReport(reportId!)).status).toBe("OPEN");
+    expect((await storedReport(sibling!)).status).toBe("OPEN");
+    expect(await isHidden(post)).toBe(false);
+    expect(await reviewEntriesFor([reportId!, sibling!])).toBe(0);
+  });
+
+  it("DISMISS: a fault after the restore leaves the report open and the post hidden, and the retry restores it", async () => {
+    const moderator = await seedModerator();
+    const post = await seedTargetPost();
+    const [reportId] = await seedOpenReports(post, 1);
+    await autoHide(post);
+    let restoreWrote: boolean | null = null;
+    const failing = moderationWith(
+      prisma,
+      reviewsWith((scope) => ({
+        ...scope,
+        hider: {
+          hide: (type, id, hiddenAt) => scope.hider.hide(type, id, hiddenAt),
+          restore: async (type, id) => {
+            restoreWrote = await scope.hider.restore(type, id);
+            throw new Error("connection lost");
+          },
+        },
+      })),
+    );
+
+    await expect(
+      failing.review(moderator, { reportId: reportId!, action: "DISMISS" }),
+    ).rejects.toThrow("connection lost");
+
+    expect(restoreWrote).toBe(true);
+    expect((await storedReport(reportId!)).status).toBe("OPEN");
+    expect(await isHidden(post)).toBe(true);
+    expect(await reviewEntriesFor([reportId!])).toBe(0);
+
+    await expect(
+      review(moderator, reportId!, "DISMISS", "retried"),
+    ).resolves.toMatchObject({ status: "DISMISSED", targetRestored: true });
+    expect(await isHidden(post)).toBe(false);
+  });
+});
+
+/**
+ * Reviews of *different* reports on one target take turns (SCRUM-791).
+ *
+ * A review now writes its own report, the target and the target's other
+ * reports inside one transaction. Without `lockTarget` taking every report on
+ * the target first, two such reviews each lock their own report and then wait
+ * on the other's, and InnoDB kills one as a deadlock. These pin the turn-taking
+ * and what it buys: the DISMISS restore policy can no longer be overtaken by a
+ * HIDE between its read and its restore, which a compensating re-hide used to
+ * repair after the fact.
+ */
+describe("two reviews of different reports on one target", () => {
+  it("HIDE against HIDE: no deadlock — one hides and sweeps, and the other finds its report already resolved", async () => {
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const [a, b] = [await seedModerator(), await seedModerator()];
+      const post = await seedTargetPost();
+      const [first, second] = await seedOpenReports(post, 2);
+
+      const outcomes = await Promise.allSettled([
+        review(a, first!, "HIDE", "A: hide"),
+        review(b, second!, "HIDE", "B: hide"),
+      ]);
+
+      const winners = outcomes.flatMap((outcome, i) =>
+        outcome.status === "fulfilled" ? [i] : [],
+      );
+      expect(winners).toHaveLength(1);
+      // The loser's report was swept by the winner: a refusal, not a deadlock.
+      expect(
+        outcomes.find((outcome) => outcome.status === "rejected"),
+      ).toMatchObject({ reason: expect.any(AlreadyResolvedError) });
+
+      const winner = winners[0] === 0 ? a : b;
+      for (const id of [first!, second!]) {
+        expect(await storedReport(id)).toMatchObject({
+          status: "REVIEWED",
+          reviewedById: winner.userId,
+        });
+      }
+      expect(await isHidden(post)).toBe(true);
+      expect(
+        [
+          ...(await decisionsRecordedFor(first!)),
+          ...(await decisionsRecordedFor(second!)),
+        ].map((row) => row.actorId),
+      ).toEqual([winner.userId]);
+    }
+  });
+
+  it("a HIDE queued behind a DISMISS that is restoring an auto-hidden target waits, then hides it: the moderator's hide stands", async () => {
+    const [a, b] = [await seedModerator(), await seedModerator()];
+    const post = await seedTargetPost();
+    const [dismissed, hidden] = await seedOpenReports(post, 2);
+    await autoHide(post);
+
+    const race = await raceBehindHeldWrite(
+      (tx) =>
+        moderationWith(tx, reviewsIn(tx)).review(a, {
+          reportId: dismissed!,
+          action: "DISMISS",
+          note: "A: dismiss",
+        }),
+      () => review(b, hidden!, "HIDE", "B: hide"),
+    );
+
+    expect(race.competitor).toMatchObject({
+      status: "DISMISSED",
+      targetRestored: true,
+    });
+    expect(valueOf(race.subject)).toMatchObject({
+      status: "REVIEWED",
+      targetHidden: true,
+    });
+    expect(await isHidden(post)).toBe(true);
+    expect(await storedReport(dismissed!)).toEqual({
+      status: "DISMISSED",
+      reviewedById: a.userId,
+      reviewNote: "A: dismiss",
+    });
+    expect(await storedReport(hidden!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: b.userId,
+      reviewNote: "B: hide",
+    });
+  });
+
+  it("a DISMISS queued behind a HIDE of another report on the same auto-hidden target is refused, and the target stays hidden", async () => {
+    const [a, b] = [await seedModerator(), await seedModerator()];
+    const post = await seedTargetPost();
+    const [hidden, dismissed] = await seedOpenReports(post, 2);
+    await autoHide(post);
+
+    const race = await raceBehindHeldWrite(
+      (tx) =>
+        moderationWith(tx, reviewsIn(tx)).review(a, {
+          reportId: hidden!,
+          action: "HIDE",
+          note: "A: hide",
+        }),
+      () => review(b, dismissed!, "DISMISS", "B: dismiss"),
+    );
+
+    // The target was already down, so A's hide moved nothing, and swept B's.
+    expect(race.competitor).toMatchObject({
+      status: "REVIEWED",
+      targetHidden: false,
+    });
+    expect(race.subject).toMatchObject({
+      status: "rejected",
+      reason: expect.any(AlreadyResolvedError),
+    });
+    expect(await isHidden(post)).toBe(true);
+    expect(await storedReport(dismissed!)).toEqual({
+      status: "REVIEWED",
+      reviewedById: a.userId,
+      reviewNote: null,
+    });
+    expect(await decisionsRecordedFor(dismissed!)).toEqual([]);
   });
 });

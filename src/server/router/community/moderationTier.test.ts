@@ -1,5 +1,4 @@
 import type { CommunityServices } from "../../community/composition";
-import { ContentTargets } from "../../community/content/targets";
 import { FakeCommunityHost } from "../../community/host/fakeHost";
 import {
   ProfileService,
@@ -10,6 +9,7 @@ import { FakeCommentRepository } from "../../community/testing/fakeCommentReposi
 import { FakePostRepository } from "../../community/testing/fakeContentRepositories";
 import { FakeProfileRepository } from "../../community/testing/fakeProfileRepository";
 import { FakeReportRepository } from "../../community/testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../../community/testing/fakeReviewTransactions";
 import type { Context } from "../context";
 import { communityRouter } from "./index";
 
@@ -72,7 +72,6 @@ type Session = {
 const contextFor = async (session: Session) => {
   const posts = new FakePostRepository();
   const comments = new FakeCommentRepository(posts);
-  const contentTargets = new ContentTargets(posts, comments);
   const reports = new FakeReportRepository();
   const profileRepo = new FakeProfileRepository();
   const host = new FakeCommunityHost();
@@ -117,9 +116,9 @@ const contextFor = async (session: Session) => {
     profiles: new ProfileService(profileRepo, host),
     moderation: new ModerationService(
       reports,
-      contentTargets,
       asProfileReader(profileRepo),
       host,
+      new FakeReviewTransactions({ reports, posts, comments, host }),
     ),
   };
 

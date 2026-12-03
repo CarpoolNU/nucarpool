@@ -137,6 +137,13 @@ export class FakeReportRepository implements ReportRepository {
     return true;
   }
 
+  /**
+   * A no-op: there is nothing to lock in memory. The turn-taking it gives a
+   * real review is `FakeReviewTransactions`'s job, which runs one review at a
+   * time.
+   */
+  async lockTarget(): Promise<void> {}
+
   async resolveSiblings(input: {
     targetType: TargetType;
     targetId: string;

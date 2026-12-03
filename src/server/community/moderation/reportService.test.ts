@@ -66,6 +66,8 @@ class CountingReportRepository implements ReportRepository {
   resolve: ReportRepository["resolve"] = (input) => this.inner.resolve(input);
   resolveSiblings: ReportRepository["resolveSiblings"] = (input) =>
     this.inner.resolveSiblings(input);
+  // The fake's lock is a no-op that takes no arguments; see its comment.
+  lockTarget: ReportRepository["lockTarget"] = () => this.inner.lockTarget();
 }
 
 /**

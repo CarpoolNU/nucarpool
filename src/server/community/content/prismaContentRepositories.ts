@@ -192,6 +192,88 @@ const searchFilter = (search: string | null): Record<string, unknown> => {
   };
 };
 
+/**
+ * The one capability a guarded hide or restore needs.
+ *
+ * Both the base client and a transaction client carry `$executeRaw`, so the two
+ * classes below run the same SQL either as an autocommit, inside the
+ * repositories, or inside a moderator's review transaction (SCRUM-791). They
+ * exist apart from the repositories because a repository built over a
+ * transaction client would claim a `$transaction` that client does not have —
+ * the reason {@link PostTxStore} is split from {@link PostStore}.
+ */
+export type VisibilityStore = {
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
+};
+
+/**
+ * A post's guarded hide and restore, over any client.
+ *
+ * The SQL behind {@link PrismaPostRepository.hide} and
+ * {@link PrismaPostRepository.unhide}, which delegate here and carry the
+ * reasoning; it is not repeated.
+ */
+export class PrismaPostVisibility implements Pick<
+  PostRepository,
+  "hide" | "unhide"
+> {
+  constructor(private readonly store: VisibilityStore) {}
+
+  async hide(postId: string, hiddenAt: Date): Promise<boolean> {
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NULL
+    `;
+    return hidden === 1;
+  }
+
+  async unhide(postId: string): Promise<boolean> {
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    return restored === 1;
+  }
+}
+
+/**
+ * A comment's guarded hide and restore, over any client. The SQL behind
+ * {@link PrismaCommentRepository.hide} and {@link PrismaCommentRepository.unhide}.
+ */
+export class PrismaCommentVisibility implements Pick<
+  CommentRepository,
+  "hide" | "unhide"
+> {
+  constructor(private readonly store: VisibilityStore) {}
+
+  async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NULL
+    `;
+    return hidden === 1;
+  }
+
+  async unhide(commentId: string): Promise<boolean> {
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    return restored === 1;
+  }
+}
+
 export class PrismaCategoryRepository implements CategoryRepository {
   constructor(private readonly store: CategoryStore) {}
 
@@ -455,13 +537,7 @@ export class PrismaPostRepository implements PostRepository {
    * bad call reversible.
    */
   async hide(postId: string, hiddenAt: Date): Promise<boolean> {
-    const hidden = await this.store.$executeRaw`
-      UPDATE \`community_post\`
-      SET \`hidden_at\` = ${hiddenAt}
-      WHERE \`id\` = ${postId}
-        AND \`hidden_at\` IS NULL
-    `;
-    return hidden === 1;
+    return new PrismaPostVisibility(this.store).hide(postId, hiddenAt);
   }
 
   /**
@@ -481,13 +557,7 @@ export class PrismaPostRepository implements PostRepository {
    * keeps two racing restores from both claiming the row is this `WHERE`.
    */
   async unhide(postId: string): Promise<boolean> {
-    const restored = await this.store.$executeRaw`
-      UPDATE \`community_post\`
-      SET \`hidden_at\` = NULL
-      WHERE \`id\` = ${postId}
-        AND \`hidden_at\` IS NOT NULL
-    `;
-    return restored === 1;
+    return new PrismaPostVisibility(this.store).unhide(postId);
   }
 
   /**
@@ -708,13 +778,7 @@ export class PrismaCommentRepository implements CommentRepository {
    * the reason the post's `hide` gives. The row is kept.
    */
   async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
-    const hidden = await this.store.$executeRaw`
-      UPDATE \`community_comment\`
-      SET \`hidden_at\` = ${hiddenAt}
-      WHERE \`id\` = ${commentId}
-        AND \`hidden_at\` IS NULL
-    `;
-    return hidden === 1;
+    return new PrismaCommentVisibility(this.store).hide(commentId, hiddenAt);
   }
 
   /**
@@ -725,13 +789,7 @@ export class PrismaCommentRepository implements CommentRepository {
    * row and reports `false` instead of claiming a change it did not make.
    */
   async unhide(commentId: string): Promise<boolean> {
-    const restored = await this.store.$executeRaw`
-      UPDATE \`community_comment\`
-      SET \`hidden_at\` = NULL
-      WHERE \`id\` = ${commentId}
-        AND \`hidden_at\` IS NOT NULL
-    `;
-    return restored === 1;
+    return new PrismaCommentVisibility(this.store).unhide(commentId);
   }
 
   /**

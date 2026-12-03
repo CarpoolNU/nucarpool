@@ -14,7 +14,11 @@ import type {
  * **No `$transaction`, unlike {@link VoteStore}.** Every write here is one
  * statement against one row or one target's rows, and the only things that
  * arbitrate are the unique triple and a `WHERE` clause — neither needs a lock
- * held across two statements.
+ * held across two statements. A moderator's review does hold locks across
+ * statements, but the transaction is opened by the composition root, which
+ * builds this repository over the transaction client (SCRUM-791); a
+ * transaction client has no `$transaction`, so declaring one here would claim
+ * a nested transaction that is not there.
  *
  * `findMany` is declared once and called twice; the `select` in `countsFor`
  * narrows what actually comes back to `reporterId` and `status`, which are the
@@ -37,6 +41,12 @@ export type ReportStore = {
     query: TemplateStringsArray,
     ...values: unknown[]
   ): Promise<number>;
+  /**
+   * Raw SQL, for the `FOR UPDATE` in {@link PrismaReportRepository.lockTarget},
+   * which Prisma cannot express. The `?` placeholders are bound by the driver;
+   * "unsafe" names the unchecked query string, as in `CommentTxStore`.
+   */
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
 };
 
 /**
@@ -244,6 +254,31 @@ export class PrismaReportRepository implements ReportRepository {
         AND \`status\` = 'OPEN'
     `;
     return resolved === 1;
+  }
+
+  /**
+   * Locks every report on one target, whatever its status.
+   *
+   * **Every status, not only `OPEN`.** The lock is there to make two reviews
+   * of one target take turns, and the report a review was given may already
+   * be resolved — the loser of a race still takes the lock before its
+   * `resolve` matches nothing. Filtering on status would let a review whose
+   * own report was swept skip the queue.
+   *
+   * Served by `@@index([targetType, targetId])`. Under REPEATABLE READ the
+   * scan takes next-key locks on that range, so a report being *filed* on the
+   * same target waits for the review to commit too. That is the right order —
+   * the filer's auto-hide count then sees the review's verdict — and the wait
+   * is one review long.
+   *
+   * **Raw column names**, because raw SQL bypasses `@map`.
+   */
+  async lockTarget(targetType: TargetType, targetId: string): Promise<void> {
+    await this.store.$queryRawUnsafe(
+      "SELECT `id` FROM `community_report` WHERE `target_type` = ? AND `target_id` = ? FOR UPDATE",
+      targetType,
+      targetId,
+    );
   }
 
   /**

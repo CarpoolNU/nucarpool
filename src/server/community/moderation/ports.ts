@@ -1,4 +1,5 @@
-import type { TargetType } from "../content/public";
+import type { ContentTargetHider, TargetType } from "../content/public";
+import type { CommunityHostPort } from "../host/CommunityHostPort";
 import type { NewCursor } from "../shared/cursor";
 
 export type ReportReason =
@@ -148,6 +149,28 @@ export interface ReportRepository {
     reviewNote: string | null;
   }): Promise<boolean>;
 
+  /**
+   * Locks every report on one target until the enclosing transaction ends.
+   *
+   * **The first statement of every review, and what makes two reviews of one
+   * target take turns** (SCRUM-791). A review writes the report it was given,
+   * the target's other reports and the target itself, so two reviews of
+   * different reports on one target would otherwise each take their own
+   * report's lock first and then wait on the other's: a HIDE sweeping siblings
+   * against another HIDE, or against a DISMISS restoring the target, deadlocks.
+   * Taking the whole set in one statement, before anything else, fixes the
+   * order — the same move `lockPostRowForUpdate` makes for votes (SCRUM-776).
+   *
+   * Taking turns is also what keeps the DISMISS restore policy honest: the
+   * `countsFor` read that decides whether a hide was automatic is taken while
+   * no other review of the target can commit a `REVIEWED`, so it cannot be
+   * overtaken between the read and the restore.
+   *
+   * **Outside a transaction it locks nothing that outlives the statement**, so
+   * only {@link ReviewScope} has a reason to call it.
+   */
+  lockTarget(targetType: TargetType, targetId: string): Promise<void>;
+
   /** Resolves every other OPEN report on one target. Returns how many moved. */
   resolveSiblings(input: {
     targetType: TargetType;
@@ -156,4 +179,35 @@ export interface ReportRepository {
     status: Exclude<ReportStatus, "OPEN">;
     reviewedById: string;
   }): Promise<number>;
+}
+
+/**
+ * Everything one review writes through, bound to one transaction.
+ *
+ * **Three things, and all three commit together or not at all** (SCRUM-791):
+ * the reports, the target's visibility, and the audit entry. Before, each was
+ * its own autocommit, so a fault after `resolve` left the report closed over
+ * content that was still up, with no audit entry, and a retry was refused as
+ * `ALREADY_RESOLVED`.
+ *
+ * `audit` is the host's audit writer for the same transaction, not
+ * `CommunityHostPort` as a whole: the rest of the port is reads and the clock,
+ * which have no reason to be inside it.
+ */
+export type ReviewScope = {
+  reports: ReportRepository;
+  hider: ContentTargetHider;
+  audit: Pick<CommunityHostPort, "recordModeratorAction">;
+};
+
+/**
+ * Runs one review as one transaction.
+ *
+ * `run` commits when `work` resolves and rolls every write back when it
+ * throws, so whatever `work` decides must be *returned* to be kept: a refusal
+ * that should leave an audit entry behind returns it, and the caller throws
+ * after the commit.
+ */
+export interface ReviewTransactions {
+  run<T>(work: (scope: ReviewScope) => Promise<T>): Promise<T>;
 }
