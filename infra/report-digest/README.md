@@ -10,14 +10,15 @@ EventBridge Scheduler  ──cron(0 12 ? * MON *)──▶  Lambda  ──▶  s
                                                      no invocation ──▶ missed-run alarm
 ```
 
-| File                                      | What it is                                            |
-| ----------------------------------------- | ----------------------------------------------------- |
-| `handler.ts`                              | The adapter. Derives nothing, sends nothing itself.   |
-| `template.yaml`                           | SAM: function, schedule, DLQ, three alarms, SNS topic |
-| `handler.test.ts`                         | Which week, which payloads are refused, what throws   |
-| `template.test.ts`                        | The four facts the template repeats from the code     |
-| `scripts/package-report-digest-lambda.sh` | Builds the deployment package                         |
-| `.github/workflows/lambda-bundle.yml`     | Builds and loads that package in CI                   |
+| File                                      | What it is                                                  |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| `handler.ts`                              | The adapter. Derives nothing, sends nothing itself.         |
+| `template.yaml`                           | SAM: function, schedule, DLQ, three alarms, SNS topic       |
+| `handler.test.ts`                         | Which week, which payloads are refused, what throws         |
+| `template.test.ts`                        | What the template repeats from the code, and its AWS limits |
+| `CONSOLE_DEPLOY.md`                       | The same stack, created by hand in the AWS Console          |
+| `scripts/package-report-digest-lambda.sh` | Builds the deployment package                               |
+| `.github/workflows/lambda-bundle.yml`     | Builds and loads that package in CI                         |
 
 ## Nothing here has been deployed
 
@@ -28,8 +29,8 @@ expect to fix something.
 
 What _has_ been tested offline: the built bundle loads, exports `handler`, and
 runs the real window derivation and the real delivery claim through to an
-`already_sent` skip against a stub database. The packaging script produces an
-8.0 MB zip. Both are reproducible with `yarn package:report-digest`.
+`already_sent` skip against a stub database. The packaging script produces a
+zip of about 8 MB. Both are reproducible with `yarn package:report-digest`.
 
 **The build and the load are checked in CI** by
 [`lambda-bundle.yml`](../../.github/workflows/lambda-bundle.yml), on any change
@@ -133,7 +134,32 @@ never reads it, so it correctly appears in neither `.env.example` nor
 `deployEnv.test.ts` fails if `deployEnv.ts` ever reads a variable `browser.ts`
 does not.
 
+## Retries: Scheduler's and Lambda's are different things
+
+SCRUM-817. EventBridge Scheduler invokes the function **asynchronously**, so
+two separate retry mechanisms apply, and they cover different failures:
+
+| Mechanism                          | Retries                                                                                         | Then                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| The schedule's `RetryPolicy`       | Delivering the invocation: throttling, permissions, Lambda unavailable. 3 retries within 1 hour | The DLQ, and the `-dead-lettered` alarm        |
+| `ReportDigestAsyncConfig` (Lambda) | A run that **threw**. 2 retries, about 1 and 3 minutes after the failure                        | Dropped; the `-failed` alarm has already fired |
+
+Lambda's retries are duplicate-safe because of the delivery claim (SCRUM-816).
+A run that may already have mailed the inbox keeps its claim for the 15-minute
+lease, and a retry meets `held_by_another_run`. That is only true while every
+retry starts inside the lease, so `MaximumEventAgeInSeconds` is 600, and
+`template.test.ts` fails if it ever reaches `DIGEST_CLAIM_LEASE_MS`.
+
+**Neither one retries a week after its Monday.** A scheduled run always covers
+the week that just ended, so once those retries are spent, an unsent week is
+resent by invoking the function with the `{"week": ...}` payload its error
+names.
+
 ## Deploying it
+
+**No CLI?** [CONSOLE_DEPLOY.md](CONSOLE_DEPLOY.md) creates the same stack
+resource by resource in the AWS Console, with a test order and the responses to
+expect. The steps below are the CLI route.
 
 You need the AWS CLI authenticated against the account that owns the SES
 identity, the SAM CLI (`brew install aws-sam-cli`), and permission to create
@@ -180,8 +206,14 @@ is a successful invocation.
 ### 4. Build the package
 
 ```bash
+yarn install --frozen-lockfile
 yarn package:report-digest
 ```
+
+The packaging script refuses to build unless `node_modules` matches `yarn.lock`
+(`yarn check --integrity`). Without that check, a checkout installed before the
+last lockfile change would ship different dependency code from what CI built
+(SCRUM-817).
 
 Writes `build/report-digest-lambda/dist` (gitignored), which `template.yaml`
 points at. Re-run it after any change under `src/server/` or `infra/`, because
@@ -222,8 +254,10 @@ sam deploy --guided \
 ```
 
 `ScheduleState=DISABLED` is the point of this step: the stack is created and the
-function is invocable, but nothing fires on its own until step 8. **Read the
-change set before confirming it.**
+function is invocable, but nothing fires on its own until step 8. It is also
+the template's default (SCRUM-817), so leaving it out does the same; it is
+spelled out here so the command says what it does. **Read the change set
+before confirming it.**
 
 > The URL lands in the Lambda's environment configuration, readable by anyone
 > with `lambda:GetFunctionConfiguration` — the same exposure class as the
@@ -326,7 +360,7 @@ deliberately no run-state table in this repository.
 | `send_failed`                    | SES refused it or the run failed first; the claim was released. **Next Monday's run covers a different week**, so resend this one with the payload in the error unless a retry already delivered it. |
 | `delivery_unknown`               | SES's reply was lost or was a 5xx, so it may have delivered. The claim is kept for 15 minutes. Check whether the digest arrived before resending.                                                    |
 | `-missed` alarm                  | The schedule is disabled, deleted, or not reaching the function. Send the skipped week with the `week` payload below.                                                                                |
-| `-dead-lettered` alarm           | The DLQ message body says why Scheduler could not invoke it.                                                                                                                                         |
+| `-dead-lettered` alarm           | The DLQ message body says why Scheduler could not invoke it. The alarm stays in ALARM until the message is deleted.                                                                                  |
 | `TemplateDoesNotExist`           | Step 2 was skipped.                                                                                                                                                                                  |
 | `Missing environment variables`  | `NEXT_PUBLIC_ENV` is unset or not an allowed value. Anything else named means the handler's import graph has grown.                                                                                  |
 | Skips `no_recipients` every week | `REPORT_DIGEST_RECIPIENT` is not deliverable in this deployment. On staging, only `gmail.com` is deliverable; startup validation should have refused it first.                                       |

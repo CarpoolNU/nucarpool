@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { REPORT_DIGEST_SCHEDULE } from "../../src/server/reportDigestWindow";
+import { DIGEST_CLAIM_LEASE_MS } from "../../src/server/db/reportDigestDelivery";
 
 /**
  * The deploy template, checked for the handful of facts that are stated twice.
@@ -11,13 +12,18 @@ import { REPORT_DIGEST_SCHEDULE } from "../../src/server/reportDigestWindow";
  * decides, because those are the pairs that drift silently and whose drift is
  * only discovered in production.
  *
- * There are five:
+ * These are the pairs:
  *
  *   - the schedule, which `REPORT_DIGEST_SCHEDULE.eventBridge` owns;
  *   - the handler path, which the packaging script's output layout owns;
  *   - the From address, which `generateAdminReportDigestEmailParams` owns;
  *   - the architecture, which `prisma/schema.prisma`'s `binaryTargets` owns;
- *   - the environment, which the handler's import graph owns.
+ *   - the environment, which the handler's import graph owns;
+ *   - the async retry bound, which `DIGEST_CLAIM_LEASE_MS` owns (SCRUM-817).
+ *
+ * Plus a few things AWS enforces and nothing else here would catch before a
+ * deploy failed on them: every alarm's evaluation range fits CloudWatch's
+ * limit, and the schedule is created disabled (SCRUM-817).
  *
  * Read as text rather than parsed as YAML, deliberately. Parsing would need a
  * YAML library with CloudFormation tag support that this repository does not
@@ -251,5 +257,143 @@ describe("the function's environment is what the handler reads, and no more", ()
     ]) {
       expect(functionVariables()).not.toContain(name);
     }
+  });
+});
+
+/**
+ * One top-level resource's block, from its name to the next resource. The
+ * template's resources sit at two-space indent under `Resources:`.
+ */
+const resourceBlock = (name: string): string => {
+  const start = TEMPLATE.indexOf(`\n  ${name}:\n`);
+  expect(start).toBeGreaterThan(-1);
+  const rest = TEMPLATE.slice(start + 1);
+  const next = rest.slice(1).search(/\n {2}[A-Za-z][A-Za-z0-9]*:\n/);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+};
+
+/** The integer after `key:` inside a block. */
+const numberIn = (block: string, key: string): number => {
+  const match = new RegExp(`\\n\\s+${key}: (\\d+)`).exec(block);
+  expect(match).not.toBeNull();
+  return Number((match as RegExpExecArray)[1]);
+};
+
+/**
+ * SCRUM-817. CloudWatch refuses an alarm whose evaluation range — `Period`
+ * times `EvaluationPeriods` — exceeds seven days (604,800 s), and one day for
+ * a period under an hour. The missed-run alarm asked for eight days, so the
+ * first deploy would have failed on it.
+ */
+describe("every alarm is one CloudWatch will accept", () => {
+  const alarms = [...TEMPLATE.matchAll(/\n {2}([A-Za-z]+Alarm):\n/g)].map(
+    (match) => match[1],
+  );
+
+  it("finds the three alarms", () => {
+    expect(alarms).toEqual([
+      "FailedRunAlarm",
+      "MissedRunAlarm",
+      "DeadLetterAlarm",
+    ]);
+  });
+
+  it.each(["FailedRunAlarm", "MissedRunAlarm", "DeadLetterAlarm"])(
+    "%s evaluates no more than CloudWatch allows",
+    (name) => {
+      const block = resourceBlock(name);
+      const period = numberIn(block, "Period");
+      const range = period * numberIn(block, "EvaluationPeriods");
+
+      expect(range).toBeLessThanOrEqual(period < 3600 ? 86_400 : 604_800);
+    },
+  );
+
+  it.each(["MissedRunAlarm"])(
+    "%s needs no more datapoints than it evaluates",
+    (name) => {
+      const block = resourceBlock(name);
+      expect(numberIn(block, "DatapointsToAlarm")).toBeLessThanOrEqual(
+        numberIn(block, "EvaluationPeriods"),
+      );
+    },
+  );
+
+  /**
+   * Seven daily periods is the widest CloudWatch allows and exactly the
+   * schedule's cadence. A multi-day alarm on the default sliding window is
+   * evaluated hourly over the trailing seven days, so the Monday 12:00 run
+   * stays inside the window until the next one lands, and a missed run alarms
+   * about an hour after it was due.
+   */
+  it("watches the missed run over exactly seven daily periods", () => {
+    const block = resourceBlock("MissedRunAlarm");
+
+    expect(numberIn(block, "Period")).toBe(86_400);
+    expect(numberIn(block, "EvaluationPeriods")).toBe(7);
+    expect(numberIn(block, "DatapointsToAlarm")).toBe(7);
+  });
+});
+
+/**
+ * SCRUM-817. EventBridge Scheduler invokes the function asynchronously, so an
+ * invocation that throws is retried by Lambda's own async configuration, not
+ * by the schedule's `RetryPolicy`. Left implicit, that is two retries with a
+ * six-hour event age.
+ */
+describe("Lambda's asynchronous retries are explicit and bounded", () => {
+  const config = () => resourceBlock("ReportDigestAsyncConfig");
+
+  it("configures the function's unqualified version", () => {
+    expect(config()).toContain("Type: AWS::Lambda::EventInvokeConfig");
+    expect(config()).toContain(
+      "FunctionName:\n        Ref: ReportDigestFunction",
+    );
+    expect(config()).toContain('Qualifier: "$LATEST"');
+  });
+
+  it("states the retry count rather than inheriting it", () => {
+    expect(numberIn(config(), "MaximumRetryAttempts")).toBe(2);
+  });
+
+  /**
+   * The bound that makes those retries duplicate-safe (SCRUM-816). After an
+   * ambiguous send the run keeps its claim for the lease, and a retry meets
+   * `held_by_another_run`. A retry that started after the lease lapsed could
+   * take the week over and mail it again, so no retry may start that late.
+   */
+  it("gives up on an event before the delivery claim's lease can lapse", () => {
+    expect(numberIn(config(), "MaximumEventAgeInSeconds") * 1000).toBeLessThan(
+      DIGEST_CLAIM_LEASE_MS,
+    );
+  });
+
+  it("still leaves room for both retries after a run that used its whole timeout", () => {
+    // Lambda retries about one and then two minutes after a failure; each run
+    // may take the function's full timeout.
+    const timeout = /\n {4}Timeout: (\d+)/.exec(TEMPLATE);
+    expect(timeout).not.toBeNull();
+    const worstCase = 3 * Number((timeout as RegExpExecArray)[1]) + 180;
+
+    expect(
+      numberIn(config(), "MaximumEventAgeInSeconds"),
+    ).toBeGreaterThanOrEqual(worstCase);
+  });
+});
+
+/**
+ * SCRUM-817. A first deploy creates the schedule without arming it, so the
+ * function can be invoked by hand and checked before anything fires on its
+ * own. Arming it is a deliberate second step.
+ */
+describe("the schedule", () => {
+  it("is created disabled unless a deploy says otherwise", () => {
+    const parameter = TEMPLATE.slice(
+      TEMPLATE.indexOf("  ScheduleState:\n"),
+      TEMPLATE.indexOf("\n\n", TEMPLATE.indexOf("  ScheduleState:\n")),
+    );
+
+    expect(parameter).toContain("Default: DISABLED");
+    expect(parameter).toContain("AllowedValues: [ENABLED, DISABLED]");
   });
 });

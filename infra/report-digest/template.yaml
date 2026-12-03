@@ -8,10 +8,12 @@ Transform: AWS::Serverless-2016-10-31
 # stack — `infra/report-digest/handler.ts` is an adapter over the same
 # `sendReportDigest` the ops script calls.
 #
-# Deploy steps are in README.md beside this file. Nothing here has been applied
-# to an AWS account: it has not been through `sam validate`, `sam deploy` or a
-# change set, because the session that wrote it had no AWS credentials. Treat
-# the first deploy as the first test of this file, and read the change set.
+# Deploy steps are in README.md beside this file, and CONSOLE_DEPLOY.md gives
+# the same stack resource by resource for an AWS Console deploy. Nothing here
+# has been applied to an AWS account: it has not been through `sam validate`,
+# `sam deploy` or a change set, because the session that wrote it had no AWS
+# credentials. Treat the first deploy as the first test of this file, and read
+# the change set.
 #
 # ## Why every intrinsic is written in long form
 #
@@ -83,12 +85,13 @@ Parameters:
 
   ScheduleState:
     Type: String
-    Default: ENABLED
+    Default: DISABLED
     AllowedValues: [ENABLED, DISABLED]
     Description: >-
-      Deploy with DISABLED to create the stack without arming the schedule, then
-      invoke the function by hand once before enabling it. README.md recommends
-      exactly that for the first deploy.
+      DISABLED by default (SCRUM-817), so a deploy creates the stack without
+      arming the schedule. Invoke the function by hand and check it first, then
+      deploy again with ENABLED. Arming it is a deliberate second step rather
+      than something a first deploy does by omission.
 
   LogRetentionDays:
     Type: Number
@@ -186,17 +189,52 @@ Resources:
             ScheduleExpressionTimezone: UTC
             State:
               Ref: ScheduleState
-            # Scheduler's own retries, which are free and cover a transient
-            # database or SES failure without waiting a week. The job is
-            # idempotent per week, so a retry after a *successful* send that
-            # Scheduler failed to observe still sends nothing twice - the
-            # delivery claim refuses it.
+            # Scheduler's own retries. They cover **delivering the invocation**
+            # - throttling, a missing permission, the function briefly
+            # unavailable - and nothing after that. Scheduler invokes Lambda
+            # asynchronously, so once Lambda has accepted the event, a run
+            # that throws is retried by ReportDigestAsyncConfig below, not
+            # here, and never reaches the dead-letter queue (SCRUM-817).
+            #
+            # A retry here never duplicates a digest: Scheduler retries only
+            # an invocation Lambda did not accept, so no run exists yet, and
+            # the delivery claim refuses a second run of a week in any case.
             RetryPolicy:
               MaximumRetryAttempts: 3
               MaximumEventAgeInSeconds: 3600
             DeadLetterConfig:
               Arn:
                 Fn::GetAtt: [ReportDigestDlq, Arn]
+
+  # Lambda's own retries of a run that threw (SCRUM-817). Scheduler invokes the
+  # function asynchronously, so this - not the schedule's RetryPolicy - is what
+  # retries a failed send, and left undeclared it is two retries with a
+  # six-hour event age.
+  #
+  # Two retries, about one and three minutes after the failure, give a
+  # transient database or SES refusal two more chances within the same week.
+  # That matters because a scheduled run only ever covers the week that just
+  # ended: once these are spent, an unsent week waits for a human to invoke
+  # the function with {"week": "YYYY-MM-DD"}.
+  #
+  # MaximumEventAgeInSeconds is the safety bound, and it must stay below the
+  # delivery claim's 15-minute lease (DIGEST_CLAIM_LEASE_MS; template.test.ts
+  # holds the two together). After a send whose outcome is unknown, the run
+  # keeps its claim, and a retry meets held_by_another_run instead of mailing
+  # again (SCRUM-816). A retry that started after the lease lapsed could take
+  # the week over and send it twice. 600 s still covers three full 120 s runs
+  # plus both retry delays.
+  #
+  # A run that fails all three times is dropped, not dead-lettered: the
+  # -failed alarm has already fired on its Errors.
+  ReportDigestAsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName:
+        Ref: ReportDigestFunction
+      Qualifier: "$LATEST"
+      MaximumRetryAttempts: 2
+      MaximumEventAgeInSeconds: 600
 
   # Declared rather than left to Lambda's implicit creation, which makes a group
   # with no expiry. The name is the one Lambda would use.
@@ -238,10 +276,12 @@ Resources:
       AlarmName:
         Fn::Sub: "${AWS::StackName}-failed"
       AlarmDescription: >-
-        The weekly admin report digest raised an error. The week was not sent.
-        Check the function's logs; the claim is released, so the next run
-        retries the same week. A TemplateDoesNotExist error means
-        AdminReportDigestTemplate has not been published to SES.
+        The weekly admin report digest raised an error. Lambda retries a failed
+        run twice within a few minutes, but next Monday's run covers a
+        different week, so an unsent week stays unsent until resent by hand.
+        The error in the logs names the outcome, the exact {"week": ...}
+        payload, and whether resending is safe. A TemplateDoesNotExist error
+        means AdminReportDigestTemplate has not been published to SES.
       Namespace: AWS/Lambda
       MetricName: Errors
       Dimensions:
@@ -259,7 +299,16 @@ Resources:
 
   # A run that never happened, which is the failure the ticket singled out: a
   # schedule that quietly stopped firing looks exactly like a week with no
-  # reports. Eight days of no invocation at all cannot be a healthy weekly job.
+  # reports. Seven days with no invocation at all cannot be a healthy weekly
+  # job.
+  #
+  # Seven daily periods is both the cadence and the widest range CloudWatch
+  # accepts: Period x EvaluationPeriods may not exceed 604,800 s, and the
+  # eight days this used to ask for would have failed the deploy (SCRUM-817).
+  # A multi-day alarm on the default sliding window is evaluated hourly over
+  # the trailing seven days, so the Monday 12:00 run stays inside the window
+  # until the next one lands, and a missed run alarms within about an hour of
+  # being due. Manual invocations count as runs too.
   #
   # `TreatMissingData: breaching` is the whole mechanism. Lambda publishes no
   # Invocations datapoint when nothing invoked the function, so a "below
@@ -270,7 +319,7 @@ Resources:
       AlarmName:
         Fn::Sub: "${AWS::StackName}-missed"
       AlarmDescription: >-
-        The weekly admin report digest has not run for eight days. The schedule
+        The weekly admin report digest has not run for seven days. The schedule
         is disabled, deleted, or failing before it reaches the function. A week
         that was missed can still be sent afterwards by invoking the function
         with {"week": "YYYY-MM-DD"}.
@@ -282,8 +331,8 @@ Resources:
             Fn::Sub: "${AWS::StackName}-send"
       Statistic: Sum
       Period: 86400
-      EvaluationPeriods: 8
-      DatapointsToAlarm: 8
+      EvaluationPeriods: 7
+      DatapointsToAlarm: 7
       Threshold: 1
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
@@ -298,7 +347,8 @@ Resources:
       AlarmDescription: >-
         EventBridge Scheduler could not invoke the digest function and gave up.
         The message in the dead-letter queue says why. Nothing was sent, and the
-        week is still claimable.
+        week is still claimable. This alarm stays in ALARM until the message is
+        deleted from the queue, so delete it once the cause is fixed.
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:

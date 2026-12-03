@@ -9,6 +9,12 @@
 # `aws lambda update-function-code` without SAM). `/build` is gitignored, so
 # nothing here is ever committed.
 #
+# **Build from a frozen install.** The bundle is whatever is in `node_modules`,
+# so a checkout installed before the last `yarn.lock` change would ship
+# different dependency code from what CI built. The first step refuses to
+# build unless `node_modules` matches the lockfile; run
+# `yarn install --frozen-lockfile` and try again (SCRUM-817).
+#
 # **This touches no AWS account.** It bundles, copies and zips; it makes no API
 # call, reads no credential and deploys nothing. `infra/report-digest/README.md`
 # holds the deploy steps, which are run by a human.
@@ -51,6 +57,15 @@ cd "$repo_root"
 
 [ -f "infra/report-digest/handler.ts" ] ||
   die "infra/report-digest/handler.ts is missing; is this the right checkout?"
+
+# `yarn check --integrity` compares the lockfile with what the last install
+# recorded, which is exactly the drift that matters here. It caught a
+# checkout bundling @aws-sdk/client-ses 3.1169.0 against a lockfile pinning
+# 3.1175.0.
+step "dependencies"
+yarn --silent check --integrity >/dev/null 2>&1 ||
+  die "node_modules does not match yarn.lock. Run 'yarn install --frozen-lockfile' first, so the package is built from the locked dependencies CI builds."
+note "node_modules matches yarn.lock."
 
 ENGINE="libquery_engine-rhel-openssl-3.0.x.so.node"
 OUT="build/report-digest-lambda"
