@@ -120,6 +120,20 @@ export class FakeReportRepository implements ReportRepository {
     ).length;
   }
 
+  async countOpenByTarget(
+    targets: ReadonlyArray<{ targetType: TargetType; targetId: string }>,
+  ): Promise<readonly number[]> {
+    return targets.map(
+      (target) =>
+        this.rows.filter(
+          (row) =>
+            row.status === "OPEN" &&
+            row.targetType === target.targetType &&
+            row.targetId === target.targetId,
+        ).length,
+    );
+  }
+
   async resolve(input: {
     reportId: string;
     status: Exclude<ReportStatus, "OPEN">;

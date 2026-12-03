@@ -1,4 +1,5 @@
 import type { CommunityServices } from "../../community/composition";
+import { ContentTargets } from "../../community/content/targets";
 import { FakeCommunityHost } from "../../community/host/fakeHost";
 import {
   ProfileService,
@@ -117,6 +118,7 @@ const contextFor = async (session: Session) => {
     moderation: new ModerationService(
       reports,
       asProfileReader(profileRepo),
+      new ContentTargets(posts, comments),
       host,
       new FakeReviewTransactions({ reports, posts, comments, host }),
     ),

@@ -78,6 +78,7 @@ const build = async () => {
     new ModerationService(
       reports,
       asProfileReader(profileRepo),
+      contentTargets,
       host,
       new FakeReviewTransactions({ reports, posts, comments, host }, wrap),
     );
@@ -448,6 +449,7 @@ describe("ModerationService.queue", () => {
         },
         findByHandleNormalized: async () => null,
       },
+      new ContentTargets(posts, new FakeCommentRepository(posts)),
       host,
       new FakeReviewTransactions({
         reports,
@@ -484,6 +486,77 @@ describe("ModerationService.queue", () => {
     await expect(service.queue(STUDENT)).rejects.toThrow();
 
     expect(host.auditEntries).toHaveLength(0);
+  });
+
+  it("places each report in its thread: a post in its own, a reply in its parent's, hidden or not", async () => {
+    const { service, comments, reports, postId } = await build();
+    const comment = (await comments.insert({
+      postId,
+      authorId: AUTHOR.userId,
+      content: "Rude remark.",
+      dateCreated: AT("2026-02-03T00:00:00.000Z"),
+    }))!;
+    // Hidden, as the threshold or a moderator would leave it: the reply a
+    // moderator most needs to find is the one the thread no longer shows.
+    await comments.hide(comment.id, AT("2026-02-04T00:00:00.000Z"));
+    await reports.upsert({
+      reporterId: R2.userId,
+      reportedUserId: AUTHOR.userId,
+      targetType: "COMMENT",
+      targetId: comment.id,
+      reason: "HARASSMENT",
+      message: null,
+      contentSnapshot: comment.content,
+      dateCreated: AT("2026-10-10T00:00:00.000Z"),
+    });
+    // A reply whose row is not there at all.
+    await reports.upsert({
+      reporterId: R3.userId,
+      reportedUserId: AUTHOR.userId,
+      targetType: "COMMENT",
+      targetId: "comment-with-no-row",
+      reason: "SPAM",
+      message: null,
+      contentSnapshot: null,
+      dateCreated: AT("2026-10-11T00:00:00.000Z"),
+    });
+
+    const page = await service.queue(MODERATOR);
+
+    expect(
+      page.reports.map((r) => [r.targetType, r.targetId, r.postId]),
+    ).toEqual([
+      ["COMMENT", "comment-with-no-row", null],
+      ["COMMENT", comment.id, postId],
+      ["POST", postId, postId],
+    ]);
+  });
+
+  it("counts the open reports on each target across the queue, not just the page", async () => {
+    const { service, reports, file, reportId } = await build();
+    await file(R2.userId, AT("2026-10-20T00:00:00.000Z"));
+    await file(R3.userId, AT("2026-10-21T00:00:00.000Z"));
+    await file(R2.userId, AT("2026-10-22T00:00:00.000Z"), "post-elsewhere");
+
+    const first = await service.queue(MODERATOR, { limit: 1 });
+    expect(first.reports.map((r) => r.openReportCount)).toEqual([1]);
+
+    const second = await service.queue(MODERATOR, {
+      limit: 1,
+      cursor: first.nextCursor!,
+    });
+    // Three reports on the post, though this page shows one of them.
+    expect(second.reports.map((r) => r.openReportCount)).toEqual([3]);
+
+    // A resolved report stops counting, on its own card too.
+    await reports.resolve({
+      reportId,
+      status: "DISMISSED",
+      reviewedById: MODERATOR.userId,
+      reviewNote: null,
+    });
+    const dismissed = await service.queue(MODERATOR, { status: "DISMISSED" });
+    expect(dismissed.reports.map((r) => r.openReportCount)).toEqual([2]);
   });
 
   it("shows an unknown handle rather than failing when the reported user has no profile", async () => {
@@ -1442,6 +1515,7 @@ describe("ModerationService.identify", () => {
     const service = new ModerationService(
       reports,
       asProfileReader(profileRepo),
+      new ContentTargets(posts, comments),
       host,
       new FakeReviewTransactions({ reports, posts, comments, host }),
     );

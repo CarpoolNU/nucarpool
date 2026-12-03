@@ -13,6 +13,13 @@ import {
   type ReviewTxStore,
 } from "../composition";
 import {
+  PrismaCommentRepository,
+  PrismaPostRepository,
+  type CommentStore,
+  type PostStore,
+} from "../content/prismaContentRepositories";
+import { ContentTargets } from "../content/targets";
+import {
   PrismaProfileRepository,
   type ProfileStore,
 } from "../identity/prismaProfileRepository";
@@ -115,6 +122,10 @@ const moderationWith = (
     reportRepositoryIn(client),
     asProfileReader(
       new PrismaProfileRepository(client as unknown as ProfileStore),
+    ),
+    new ContentTargets(
+      new PrismaPostRepository(client as unknown as PostStore),
+      new PrismaCommentRepository(client as unknown as CommentStore),
     ),
     new NucarpoolHostAdapter(client),
     transactions,
@@ -742,5 +753,73 @@ describe("two reviews of different reports on one target", () => {
       reviewNote: null,
     });
     expect(await decisionsRecordedFor(dismissed!)).toEqual([]);
+  });
+});
+
+/**
+ * The queue's link and count (SCRUM-796), read through the composition root
+ * against MySQL. The fakes answer both from arrays; this is what proves the
+ * `OR` of `(targetType, targetId)` pairs and the comment-to-post `IN` say the
+ * same thing as the real tables.
+ */
+describe("the queue's thread link and open-report count", () => {
+  it("places a hidden reply in its parent's thread, and counts open reports per target across the queue", async () => {
+    const moderator = await seedModerator();
+    const post = await seedTargetPost();
+    const otherPost = await seedTargetPost();
+    const replier = await seedUser(prisma);
+    const reply = await prisma.communityComment.create({
+      data: {
+        postId: otherPost.id,
+        authorId: replier.id,
+        content: "A reply someone reported.",
+        // Hidden, as the threshold leaves it: still placed in its thread.
+        hiddenAt: new Date("2026-11-30T12:00:00.000Z"),
+      },
+    });
+
+    const postReports = await seedOpenReports(post, 3);
+    const reporter = await seedUser(prisma);
+    await prisma.communityReport.create({
+      data: {
+        reporterId: reporter.id,
+        reportedUserId: replier.id,
+        targetType: "COMMENT",
+        targetId: reply.id,
+        reason: "HARASSMENT",
+        contentSnapshot: reply.content,
+      },
+    });
+    // A resolved report on the post stops counting.
+    await prisma.communityReport.update({
+      where: { id: postReports[0]! },
+      data: { status: "DISMISSED" },
+    });
+
+    const page = await servicesForRequest().moderation.queue(moderator);
+    const placed = page.reports.map((r) => ({
+      targetType: r.targetType,
+      targetId: r.targetId,
+      postId: r.postId,
+      openReportCount: r.openReportCount,
+    }));
+
+    expect(placed).toHaveLength(3);
+    expect(placed).toEqual(
+      expect.arrayContaining([
+        {
+          targetType: "COMMENT",
+          targetId: reply.id,
+          postId: otherPost.id,
+          openReportCount: 1,
+        },
+        {
+          targetType: "POST",
+          targetId: post.id,
+          postId: post.id,
+          openReportCount: 2,
+        },
+      ]),
+    );
   });
 });

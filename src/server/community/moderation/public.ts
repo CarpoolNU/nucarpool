@@ -27,7 +27,13 @@ export type ReportReceipt = { acknowledged: true };
  * one means editing a file whose name says it is the boundary (spec §13.1).
  *
  * What it does carry is public already. `reportedHandle` is a handle, which
- * anyone can see on the post, and `targetId` is in the URL.
+ * anyone can see on the post, and `targetId` and `postId` are in the URL.
+ *
+ * **`openReportCount` is a number of reports, and names nobody.** It tells a
+ * moderator how much weight is on a target before they decide (SCRUM-796),
+ * and every report it counts is already a card in this queue. It is not the
+ * reporter count the paragraph above forbids: that is about *who*, and a
+ * count of rows carries no handle, no id and no way to ask for one.
  */
 export type QueuedReport = {
   id: string;
@@ -51,6 +57,21 @@ export type QueuedReport = {
    * that gets it wrong.
    */
   urgent: boolean;
+  /**
+   * The post whose thread shows the target: the target itself for a post,
+   * its parent for a reply. `null` only for a reply with no row, which a
+   * soft delete never produces.
+   *
+   * **Set whatever state the target is in.** A hidden target is the one a
+   * moderator most needs to place, and whether the thread will render for
+   * them is the thread page's decision, not this field's.
+   */
+  postId: string | null;
+  /**
+   * OPEN reports on the same target, this one included while it is open.
+   * Counted across the whole queue, not this page.
+   */
+  openReportCount: number;
 };
 
 export type ReportQueuePage = {
@@ -100,6 +121,7 @@ const UNKNOWN_REPORTED_HANDLE = "unknown";
 export const toQueuedReport = (
   report: StoredReport,
   reportedHandle: string | undefined,
+  placement: { postId: string | null; openReportCount: number },
 ): QueuedReport => ({
   id: report.id,
   targetType: report.targetType,
@@ -111,6 +133,8 @@ export const toQueuedReport = (
   reportedHandle: reportedHandle ?? UNKNOWN_REPORTED_HANDLE,
   dateCreated: report.dateCreated,
   urgent: isUrgentReportReason(report.reason),
+  postId: placement.postId,
+  openReportCount: placement.openReportCount,
 });
 
 /**

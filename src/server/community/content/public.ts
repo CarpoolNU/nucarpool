@@ -215,6 +215,24 @@ export interface ContentTargetReader {
 }
 
 /**
+ * Where each report target lives: the id of the post whose thread shows it.
+ *
+ * **For the moderation queue's link to the reported content** (SCRUM-796). A
+ * post is its own thread; a comment's thread is its parent's. `moderation`
+ * holds only `targetType` and `targetId`, and this is what keeps the `switch`
+ * that turns them into a thread in `ContentTargets`, beside the other two.
+ *
+ * **The answer is positional**: one entry per target, in order, `null` where
+ * a comment has no row. It ignores visibility, for the reason
+ * `CommentRepository.findPostIds` gives.
+ */
+export interface ContentThreadLocator {
+  threadPostIds(
+    targets: ReadonlyArray<{ type: TargetType; id: string }>,
+  ): Promise<ReadonlyArray<string | null>>;
+}
+
+/**
  * Hides a post or a comment, and brings it back.
  *
  * **Hide, never delete.** The row stays with `hiddenAt` set, which is what

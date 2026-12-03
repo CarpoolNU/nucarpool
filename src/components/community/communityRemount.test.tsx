@@ -158,6 +158,8 @@ const report = (contentSnapshot: string) => ({
   reportedHandle: "QuietOtter",
   dateCreated: new Date("2026-11-20T15:00:00Z"),
   urgent: false,
+  postId: "post-1",
+  openReportCount: 1,
 });
 
 beforeEach(() => {

@@ -147,6 +147,7 @@ const build = async () => {
     moderation: new ModerationService(
       reports,
       asProfileReader(profileRepo),
+      contentTargets,
       host,
       new FakeReviewTransactions({ reports, posts, comments, host }),
     ),

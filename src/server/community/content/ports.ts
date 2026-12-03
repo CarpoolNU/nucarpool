@@ -373,6 +373,22 @@ export interface CommentRepository {
   ): Promise<StoredComment | null>;
 
   /**
+   * The post each comment belongs to, keyed by comment id. An id with no row
+   * is absent from the map.
+   *
+   * **No visibility filter, on purpose.** The one caller is the moderation
+   * queue, which links a reported reply to its thread (SCRUM-796), and the
+   * replies it most needs to place are the hidden ones — auto-hidden by the
+   * threshold, or hidden by a moderator. A post id is in every thread URL and
+   * says nothing about the comment, so answering for a hidden or deleted row
+   * opens no probe. Whether the thread itself can be read is the thread page's
+   * question, not this one's.
+   */
+  findPostIds(
+    commentIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>>;
+
+  /**
    * Sets `hiddenAt`, once. Returns whether a row moved. The same contract as
    * {@link PostRepository.hide}: idempotent, first hide wins, row kept.
    */

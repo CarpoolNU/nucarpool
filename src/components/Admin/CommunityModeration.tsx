@@ -36,7 +36,7 @@
  * page's branch check the flag (SCRUM-767).
  */
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "../../utils/trpc";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
 import useIsHydrated from "../../utils/useIsHydrated";
@@ -155,6 +155,7 @@ const IdentityPanel = ({
 const ReportCard = ({
   report,
   busy,
+  reviewingThis,
   error,
   identity,
   onReview,
@@ -163,6 +164,8 @@ const ReportCard = ({
   report: QueuedReport;
   /** Some review is in flight; only one is attempted at a time. */
   busy: boolean;
+  /** The review in flight, if any, is this card's. */
+  reviewingThis: boolean;
   /** A refusal for this report that is not the already-resolved case. */
   error: string | null;
   identity: IdentityPanelState;
@@ -171,12 +174,40 @@ const ReportCard = ({
 }) => {
   const [note, setNote] = useState("");
   const noteId = `review-note-${report.id}`;
+  const noun = report.targetType === "POST" ? "post" : "reply";
 
   // `aria-disabled`, not `disabled`, for the reason `ListFooter` gives: a
   // browser drops focus the moment a focused button is disabled.
   const decide = (decision: Decision) => () => {
     if (!busy) onReview(decision, note.trim());
   };
+
+  /**
+   * Hide sits behind an inline confirm (SCRUM-796), as Delete does in
+   * `AuthorActions`. It takes the content down and resolves every other open
+   * report on it at once. Once the report leaves the Open tab, nothing on this
+   * page can undo that, so a single stray click should not be enough. Dismiss
+   * needs no confirm: it resolves only its own report, and taking content down
+   * is the opposite of what it does.
+   *
+   * **Focus moves for the reasons `AuthorActions` gives.** The confirm lands on
+   * "Keep it", never on "Yes, hide", so a second press of the same key backs
+   * out instead of hiding. "Keep it" returns focus to Hide.
+   */
+  const [confirmingHide, setConfirmingHide] = useState(false);
+  const hideRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const backingOut = useRef(false);
+  useEffect(() => {
+    if (confirmingHide) {
+      keepRef.current?.focus();
+    } else if (backingOut.current) {
+      backingOut.current = false;
+      hideRef.current?.focus();
+    }
+  }, [confirmingHide]);
+
+  const otherOpen = Math.max(report.openReportCount - 1, 0);
 
   // The card wraps long unbroken strings for everything in it — the reporter's
   // message, the snapshot, the handle — for the reason the Community reading
@@ -204,6 +235,31 @@ const ReportCard = ({
           · {report.dateCreated.toLocaleString()}
         </p>
       </div>
+
+      {/* Where the content lives, and how much weight is on it (SCRUM-796).
+          A new tab, so that working through the queue does not lose it: coming
+          back would remount this page and re-read the queue from page one,
+          dropping any note a moderator had typed. */}
+      <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-600">
+        {report.postId ? (
+          <Link
+            href={`/community/${report.postId}`}
+            target="_blank"
+            rel="noreferrer"
+            className="focus-visible:outline-northeastern-red underline hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2"
+          >
+            {report.targetType === "POST" ? "View post" : "View thread"}
+            <span className="sr-only"> (opens in a new tab)</span>
+          </Link>
+        ) : null}
+        {report.openReportCount > 0 ? (
+          <span>
+            {report.openReportCount === 1
+              ? `1 open report on this ${noun}`
+              : `${report.openReportCount} open reports on this ${noun}`}
+          </span>
+        ) : null}
+      </p>
 
       {/* Both of these were written by members, and are rendered as text
           children only, never as HTML — the rule `AdminReports` states for
@@ -238,28 +294,77 @@ const ReportCard = ({
             className="focus:border-northeastern-red mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none"
           />
           {error ? <ErrorNote>{error}</ErrorNote> : null}
-          <div className="mt-2 flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={decide("DISMISS")}
-              aria-disabled={busy}
-              className={`focus-visible:outline-northeastern-red rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                busy ? "cursor-wait opacity-50" : "hover:border-gray-400"
-              }`}
+          {/* Keyed, so React never reconciles Hide's DOM node into "Yes,
+              hide" and leaves focus on the destructive answer, even for the
+              one frame before the effect above moves it. */}
+          {confirmingHide ? (
+            <div
+              key="confirm-hide"
+              className="mt-2 flex flex-wrap items-center justify-end gap-3"
             >
-              Dismiss
-            </button>
-            <button
-              type="button"
-              onClick={decide("HIDE")}
-              aria-disabled={busy}
-              className={`bg-northeastern-red font-montserrat focus-visible:outline-northeastern-red rounded-md px-3 py-1.5 text-sm font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                busy ? "cursor-wait opacity-50" : "hover:bg-[#a60d26]"
-              }`}
+              <span className="text-sm text-gray-700">
+                {otherOpen === 0
+                  ? `Hide this ${noun}?`
+                  : otherOpen === 1
+                    ? `Hide this ${noun} and resolve 1 other open report on it?`
+                    : `Hide this ${noun} and resolve ${otherOpen} other open reports on it?`}
+              </span>
+              <button
+                type="button"
+                onClick={decide("HIDE")}
+                aria-disabled={busy}
+                className={`bg-northeastern-red font-montserrat focus-visible:outline-northeastern-red rounded-md px-3 py-1.5 text-sm font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  busy ? "cursor-wait opacity-50" : "hover:bg-[#a60d26]"
+                }`}
+              >
+                {reviewingThis ? "Hiding…" : "Yes, hide"}
+              </button>
+              <button
+                ref={keepRef}
+                type="button"
+                aria-disabled={busy}
+                onClick={() => {
+                  if (busy) return;
+                  backingOut.current = true;
+                  setConfirmingHide(false);
+                }}
+                className={`focus-visible:outline-northeastern-red rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  busy ? "cursor-wait opacity-50" : "hover:border-gray-400"
+                }`}
+              >
+                Keep it
+              </button>
+            </div>
+          ) : (
+            <div
+              key="decide"
+              className="mt-2 flex items-center justify-end gap-3"
             >
-              Hide
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={decide("DISMISS")}
+                aria-disabled={busy}
+                className={`focus-visible:outline-northeastern-red rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  busy ? "cursor-wait opacity-50" : "hover:border-gray-400"
+                }`}
+              >
+                Dismiss
+              </button>
+              <button
+                ref={hideRef}
+                type="button"
+                onClick={() => {
+                  if (!busy) setConfirmingHide(true);
+                }}
+                aria-disabled={busy}
+                className={`bg-northeastern-red font-montserrat focus-visible:outline-northeastern-red rounded-md px-3 py-1.5 text-sm font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  busy ? "cursor-wait opacity-50" : "hover:bg-[#a60d26]"
+                }`}
+              >
+                Hide
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -353,6 +458,30 @@ const CommunityModeration = () => {
     setNotice(null);
     review.reset();
     identify.reset();
+  };
+
+  /**
+   * Re-reads the queue under the same filters (SCRUM-796). Remounting already
+   * re-reads it (`communityQueryOptions`), but a moderator who stays on the
+   * page would otherwise wait for their own next review to see reports filed
+   * since — urgent ones included.
+   *
+   * **Not on window focus, and not on a timer.** Every queue read writes a
+   * moderator audit row, so a read nobody asked for is a line in the trail
+   * nobody chose to make. A button is a deliberate read.
+   *
+   * **It owes two of `showFilter`'s three resets, not the identity.** The
+   * notice and a card's refusal describe the queue as it was. A resolved
+   * identity is bound to its report id by `identityPanelState`, not to a
+   * position, so it stays on the right card whatever the refetch brings in,
+   * and dropping it would only make the moderator log a second lookup to get
+   * it back. `refetch` re-reads every page already held, as "Try again" does.
+   */
+  const refresh = () => {
+    if (queue.isFetching) return;
+    setNotice(null);
+    review.reset();
+    void queue.refetch();
   };
 
   /**
@@ -504,6 +633,25 @@ const CommunityModeration = () => {
             </p>
           ) : null}
 
+          {/* Only where the page has loaded. The error state has its own
+              "Try again", and while loading there is nothing to refresh. */}
+          {view.kind === "reports" || view.kind === "empty" ? (
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={refresh}
+                aria-disabled={queue.isFetching}
+                className={`focus-visible:outline-northeastern-red text-sm underline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  queue.isFetching
+                    ? "cursor-wait text-gray-500"
+                    : "text-gray-700 hover:text-gray-900"
+                }`}
+              >
+                {queue.isFetching ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+          ) : null}
+
           {view.kind === "loading" ? (
             <p className="py-12 text-center text-sm text-gray-500">
               Loading reports…
@@ -565,6 +713,7 @@ const CommunityModeration = () => {
                   key={report.id}
                   report={report}
                   busy={review.isPending}
+                  reviewingThis={review.isPending && reviewing === report.id}
                   error={reviewing === report.id ? cardError : null}
                   identity={identityPanelState({
                     reportId: report.id,
