@@ -806,11 +806,19 @@ model CommunityPost {
   votes    CommunityPostVote[]
   savedBy  CommunitySavedPost[]
 
-  // These three tuples ARE the keyset cursors. The trailing `id` is
+  // These five tuples ARE the keyset cursors. The trailing `id` is
   // load-bearing: ties on the sort column otherwise drop or duplicate rows
   // across page boundaries.
   //
-  // The third is the profile list's cursor (SCRUM-684). It replaces a
+  // The first two serve the feed with no category, the "All" landing page,
+  // on New and Top (SCRUM-788). A `categoryId`-led tuple cannot serve a query
+  // that does not filter on `categoryId`, so without these that page scanned
+  // the whole table and filesorted it on every load. The two `categoryId`-led
+  // tuples still earn their place: one category's posts are a small slice of
+  // these indexes, and `categoryId` must lead some index for the emulated
+  // referential integrity anyway.
+  //
+  // The last is the profile list's cursor (SCRUM-684). It replaces a
   // single-column `@@index([authorId])`, which existed only to satisfy the
   // emulated referential integrity `relationMode = "prisma"` requires: that
   // index would have narrowed to one author and then filesorted every post
@@ -818,6 +826,8 @@ model CommunityPost {
   // column, so the referential-integrity use is unaffected and the old index
   // is redundant rather than merely superseded — dropping it keeps one index
   // to maintain per post insert instead of two.
+  @@index([dateCreated, id])
+  @@index([voteCount, id])
   @@index([categoryId, dateCreated, id])
   @@index([categoryId, voteCount, id])
   @@index([authorId, dateCreated, id])

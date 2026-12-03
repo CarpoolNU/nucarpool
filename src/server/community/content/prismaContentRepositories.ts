@@ -315,10 +315,13 @@ export class PrismaPostRepository implements PostRepository {
    *
    * **Keyset, not offset.** The `OR` below is the tuple comparison
    * `(key, id) < (cursor.key, cursor.id)` written the way Prisma can express
-   * it, where `key` is `dateCreated` on New and `voteCount` on Top. Each is
-   * served by one of the index tuples declared in `community.prisma`:
-   * `@@index([categoryId, dateCreated, id])` and
-   * `@@index([categoryId, voteCount, id])`.
+   * it, where `key` is `dateCreated` on New and `voteCount` on Top. Each
+   * order has two index tuples in `schema.prisma`, one per shape of the
+   * query: `@@index([categoryId, dateCreated, id])` and
+   * `@@index([categoryId, voteCount, id])` when a category is chosen, and
+   * `@@index([dateCreated, id])` and `@@index([voteCount, id])` for "All",
+   * which has no `categoryId` to lead with (SCRUM-788). Either way MySQL
+   * walks the index backwards and stops at `take`, with no filesort.
    *
    * The trailing `id` in both the filter and the ordering is load-bearing.
    * On New it covers posts created in the same millisecond; on Top it covers
