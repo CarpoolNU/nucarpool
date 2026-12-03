@@ -54,12 +54,33 @@ is not.
 
 ## What the job needs in its environment
 
-Two variables, and only the first is a secret.
+Three variables, and only the first is a secret.
 
-| Variable          | Why                                             |
-| ----------------- | ----------------------------------------------- |
-| `DATABASE_URL`    | **Secret.** The reports and the delivery claim. |
-| `NEXT_PUBLIC_ENV` | `emailParams.ts` reads it for staging's filter  |
+| Variable                  | Why                                                                         |
+| ------------------------- | --------------------------------------------------------------------------- |
+| `DATABASE_URL`            | **Secret.** The reports and the delivery claim.                             |
+| `NEXT_PUBLIC_ENV`         | `emailParams.ts` reads it for staging's filter, and it decides the next row |
+| `REPORT_DIGEST_RECIPIENT` | The **one** address the digest goes to (SCRUM-818). Never the admin roster  |
+
+**`REPORT_DIGEST_RECIPIENT` is the only destination, and it fails closed.**
+The digest used to go to every `permission != USER` user; it now goes to the
+single address this names and nothing else. `digestRecipient.ts` validates it
+when the function starts, through `parseDigestRecipient` in
+`src/server/reportDigestRecipient.ts`, and refuses to start — before any week
+is claimed — when it is:
+
+- missing, empty, or anything but exactly one plain address (no list, display
+  name or surrounding whitespace);
+- on **production**, anything other than `NUCarpool@northeastern.edu`;
+- on **staging**, the production shared inbox or any non-gmail.com address.
+
+So a staging stack cannot mail the production shared inbox even if it is
+configured with it. Two more layers stand behind that check. At send time,
+`isDeliverableRecipient` filters staging mail to gmail.com. In IAM, the
+execution role may send only when every recipient is `DigestRecipient`, so a
+code change that reached for the roster again would be refused rather than
+mailed. The immediate SAFETY_CONCERN alert is a separate mechanism and still
+mails the roster.
 
 `REGION_AWS` is optional and names SES's region; left empty, the handler falls
 back to the region the Lambda runs in. AWS credentials are not variables at
@@ -104,7 +125,11 @@ as the workflow's refusal step does.
 
 **Neither `yarn check:env` nor `yarn check:amplify` is affected**, and that is by
 design rather than by luck: both derive their list from the two `envsafe`
-modules, and the Lambda's variables are a subset of that list.
+modules, and the Lambda's variables are a subset of that list — except
+`REPORT_DIGEST_RECIPIENT`, which belongs to the digest alone. It is validated
+by `parseDigestRecipient` rather than by either `envsafe` module, and the app
+never reads it, so it correctly appears in neither `.env.example` nor
+`amplify.yml`.
 `deployEnv.test.ts` fails if `deployEnv.ts` ever reads a variable `browser.ts`
 does not.
 
@@ -147,8 +172,9 @@ it tells you whether the roster resolves to anybody.
 npx ts-node scripts/send-report-digest.ts
 ```
 
-If `recipients` is `0`, fix the admin roster before deploying — the scheduled
-run would skip with `no_recipients` every week and never alarm, because a skip
+The script needs `REPORT_DIGEST_RECIPIENT` too, set to the value the stack will
+use. If `recipients` is `0`, this deployment may not mail that address — the
+scheduled run would skip with `no_recipients` every week and never alarm, because a skip
 is a successful invocation.
 
 ### 4. Build the package
@@ -191,6 +217,7 @@ sam deploy --guided \
         --with-decryption --query Parameter.Value --output text)" \
     "AlarmEmail=<your address>" \
     "DeployEnv=production" \
+    "DigestRecipient=NUCarpool@northeastern.edu" \
     "ScheduleState=DISABLED"
 ```
 
@@ -302,7 +329,7 @@ deliberately no run-state table in this repository.
 | `-dead-lettered` alarm           | The DLQ message body says why Scheduler could not invoke it.                                                                                                                                         |
 | `TemplateDoesNotExist`           | Step 2 was skipped.                                                                                                                                                                                  |
 | `Missing environment variables`  | `NEXT_PUBLIC_ENV` is unset or not an allowed value. Anything else named means the handler's import graph has grown.                                                                                  |
-| Skips `no_recipients` every week | No `permission != USER` user has a deliverable address. On staging, only `gmail.com` is deliverable.                                                                                                 |
+| Skips `no_recipients` every week | `REPORT_DIGEST_RECIPIENT` is not deliverable in this deployment. On staging, only `gmail.com` is deliverable; startup validation should have refused it first.                                       |
 | Skips `held_by_another_run`      | Another run holds the claim. The log line gives `claimedAt` and `claimExpiresAt`; if no run is in progress, the holder failed and alarmed.                                                           |
 | `state_not_recorded`             | SES accepted the mail but the row does not say so. **Do not resend**; the log carries SES's `MessageId`. The claim is kept.                                                                          |
 

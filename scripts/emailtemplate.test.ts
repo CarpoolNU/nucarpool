@@ -63,7 +63,7 @@ const keysOf = (params: { TemplateData?: string }): string[] =>
   Object.keys(JSON.parse(params.TemplateData as string)).sort();
 
 const digestParams = generateAdminReportDigestEmailParams({
-  recipientEmails: ["admin@northeastern.edu"],
+  recipientEmail: "NUCarpool@northeastern.edu",
   windowLabel: "28 Sep – 4 Oct 2026",
   reasonBreakdown: "Safety concern: 1",
   reportCount: 3,

@@ -82,6 +82,8 @@ const mockRelease = releaseDigestClaim as jest.MockedFunction<
 >;
 
 const TOKEN = "test-token";
+/** The one address the digest goes to in production (SCRUM-818). */
+const RECIPIENT = "NUCarpool@northeastern.edu";
 /** A Monday 08:00 ET run; the week it covers is 28 Sep – 4 Oct 2026. */
 const NOW = new Date("2026-10-05T12:00:00Z");
 
@@ -214,7 +216,7 @@ describe("previewReportDigest", () => {
       { reportedUserId: "user-b", reason: ReportReason.SAFETY_CONCERN },
     ]);
 
-    const preview = await previewReportDigest(prisma, NOW);
+    const preview = await previewReportDigest(prisma, RECIPIENT, NOW);
 
     expect(preview.windowLabel).toBe("28 Sep – 4 Oct 2026");
     expect(preview.summary.reportCount).toBe(3);
@@ -226,17 +228,27 @@ describe("previewReportDigest", () => {
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it("reports zero recipients rather than failing when there are no admins", async () => {
-    const { prisma } = buildPrisma([], []);
+  it("counts the configured recipient, and never reads the admin roster", async () => {
+    const { prisma, userFindMany } = buildPrisma([], []);
 
-    await expect(previewReportDigest(prisma, NOW)).resolves.toMatchObject({
-      recipientCount: 0,
-    });
+    await expect(
+      previewReportDigest(prisma, RECIPIENT, NOW),
+    ).resolves.toMatchObject({ recipientCount: 1 });
+    expect(userFindMany).not.toHaveBeenCalled();
+  });
+
+  it("reports zero recipients when this deployment may not mail the recipient", async () => {
+    deployEnv = "staging";
+    const { prisma } = buildPrisma([]);
+
+    await expect(
+      previewReportDigest(prisma, "someone@northeastern.edu", NOW),
+    ).resolves.toMatchObject({ recipientCount: 0 });
   });
 });
 
 describe("sendReportDigest", () => {
-  it("sends the week's counts to every admin", async () => {
+  it("sends the week's counts to the configured recipient", async () => {
     const { prisma } = buildPrisma(
       [
         { reportedUserId: "user-a", reason: ReportReason.NO_SHOW },
@@ -250,17 +262,18 @@ describe("sendReportDigest", () => {
     );
     const { ses, send } = buildSes();
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome.status).toBe("sent");
     expect(send).toHaveBeenCalledTimes(1);
 
     const input = send.mock.calls[0][0].input;
     expect(input.Template).toBe("AdminReportDigestTemplate");
-    expect(input.Destination.ToAddresses).toEqual([
-      "admin@northeastern.edu",
-      "manager@northeastern.edu",
-    ]);
+    // Two admins on the roster, and neither is addressed (SCRUM-818).
+    expect(input.Destination.ToAddresses).toEqual([RECIPIENT]);
 
     expect(sentData(send)).toMatchObject({
       windowLabelPlain: "28 Sep – 4 Oct 2026",
@@ -285,7 +298,10 @@ describe("sendReportDigest", () => {
     ]);
     const { ses, send } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(Object.keys(sentData(send)).sort()).toEqual([
       "criticalReports",
@@ -317,7 +333,10 @@ describe("sendReportDigest", () => {
     ]);
     const { ses, send } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     const serialised = JSON.stringify(send.mock.calls[0][0].input);
     expect(serialised).not.toContain("UNIQUE-REPORTED-ID-A");
@@ -337,7 +356,10 @@ describe("sendReportDigest", () => {
     // expectation here is wrong rather than silently vacuous.
     expect(REPORT_DIGEST_SEND_WHEN_EMPTY).toBe(true);
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome.status).toBe("sent");
     expect(send).toHaveBeenCalledTimes(1);
@@ -363,7 +385,10 @@ describe("sendReportDigest", () => {
       return true;
     });
 
-    await sendReportDigest(prisma, { send }, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(order).toEqual(["send", "markSent"]);
     expect(mockMarkSent).toHaveBeenCalledWith(
@@ -388,7 +413,10 @@ describe("sendReportDigest", () => {
     });
     const { ses } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(order).toEqual(["claim", "read"]);
   });
@@ -400,7 +428,10 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
     const { ses, send } = buildSes();
     mockClaim.mockResolvedValue({ claimed: false, reason: "already_sent" });
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome).toEqual({
       status: "skipped",
@@ -422,7 +453,10 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
       claimedAt: new Date("2026-10-05T12:00:00Z"),
     });
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome).toMatchObject({
       status: "skipped",
@@ -448,7 +482,10 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
     });
     const log = jest.spyOn(console, "warn");
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome).toEqual({
       status: "skipped",
@@ -476,7 +513,10 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
     });
 
     await expect(
-      sendReportDigest(prisma, ses, NOW, { token: TOKEN }),
+      sendReportDigest(prisma, ses, NOW, {
+        recipient: RECIPIENT,
+        token: TOKEN,
+      }),
     ).resolves.toMatchObject({ claimedAt: null, claimExpiresAt: null });
   });
 
@@ -490,7 +530,10 @@ describe("sendReportDigest duplicate and concurrency protection", () => {
     const { ses, send } = buildSes();
     mockMarkSent.mockResolvedValue(false);
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome).toMatchObject({
       status: "failed",
@@ -509,6 +552,7 @@ describe("sendReportDigest when the send fails", () => {
     });
 
     const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
     });
 
@@ -522,7 +566,10 @@ describe("sendReportDigest when the send fails", () => {
       throw sesRejection("TemplateDoesNotExist", 400);
     });
 
-    await sendReportDigest(prisma, { send }, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(mockRelease).toHaveBeenCalledWith(
       prisma,
@@ -538,7 +585,10 @@ describe("sendReportDigest when the send fails", () => {
     });
 
     await expect(
-      sendReportDigest(prisma, { send }, NOW, { token: TOKEN }),
+      sendReportDigest(prisma, { send }, NOW, {
+        recipient: RECIPIENT,
+        token: TOKEN,
+      }),
     ).resolves.toBeDefined();
   });
 
@@ -548,7 +598,10 @@ describe("sendReportDigest when the send fails", () => {
     reportFindMany.mockRejectedValue(new Error("connection lost"));
     const { ses, send } = buildSes();
 
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(outcome).toMatchObject({ status: "failed", reason: "send_failed" });
     expect(send).not.toHaveBeenCalled();
@@ -567,7 +620,10 @@ describe("sendReportDigest when the send fails", () => {
     mockRelease.mockRejectedValue(new Error("connection lost"));
 
     await expect(
-      sendReportDigest(prisma, { send }, NOW, { token: TOKEN }),
+      sendReportDigest(prisma, { send }, NOW, {
+        recipient: RECIPIENT,
+        token: TOKEN,
+      }),
     ).resolves.toMatchObject({ status: "failed", reason: "send_failed" });
   });
 });
@@ -584,6 +640,7 @@ describe("sendReportDigest after SES has accepted the message", () => {
     mockMarkSent.mockRejectedValue(new Error("connection lost"));
 
     const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
       sleep: noWait,
     });
@@ -603,7 +660,11 @@ describe("sendReportDigest after SES has accepted the message", () => {
     mockMarkSent.mockRejectedValue(new Error("connection lost"));
     const sleep = jest.fn(noWait);
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN, sleep });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+      sleep,
+    });
 
     expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 1000]);
   });
@@ -616,6 +677,7 @@ describe("sendReportDigest after SES has accepted the message", () => {
       .mockResolvedValueOnce(true);
 
     const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
       sleep: noWait,
     });
@@ -641,6 +703,7 @@ describe("sendReportDigest after SES has accepted the message", () => {
     ).mockResolvedValue({ status: "SENT" });
 
     const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
       sleep: noWait,
     });
@@ -663,6 +726,7 @@ describe("sendReportDigest after SES has accepted the message", () => {
     findUnique.mockResolvedValue({ status: "SENT" });
 
     const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
       sleep: noWait,
     });
@@ -687,7 +751,10 @@ describe("sendReportDigest after SES has accepted the message", () => {
       return true;
     });
 
-    await sendReportDigest(prisma, { send }, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(log).toHaveBeenCalledWith(
       "Report digest accepted by SES",
@@ -724,6 +791,7 @@ describe("sendReportDigest when SES's answer is lost or ambiguous", () => {
     });
 
     const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
     });
 
@@ -747,6 +815,7 @@ describe("sendReportDigest when SES's answer is lost or ambiguous", () => {
     });
 
     const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
     });
 
@@ -765,6 +834,7 @@ describe("sendReportDigest when SES's answer is lost or ambiguous", () => {
     });
 
     const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
       token: TOKEN,
     });
 
@@ -773,76 +843,116 @@ describe("sendReportDigest when SES's answer is lost or ambiguous", () => {
   });
 });
 
-describe("sendReportDigest recipient resolution", () => {
-  it("addresses every user whose permission is not USER", async () => {
-    const { prisma, userFindMany } = buildPrisma([]);
+/**
+ * SCRUM-818. The digest goes to one configured address — the shared inbox in
+ * production — and never to the admin roster. The startup validator
+ * (`reportDigestRecipient.ts`) decides which address is allowed; these cases
+ * are about what reaches SES once one has been.
+ */
+describe("sendReportDigest recipients", () => {
+  it("never reads the admin roster", async () => {
+    const { prisma, userFindMany } = buildPrisma(
+      [],
+      [
+        { email: "admin@northeastern.edu" },
+        { email: "manager@northeastern.edu", permission: Permission.MANAGER },
+      ],
+    );
     const { ses } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
-
-    expect(userFindMany).toHaveBeenCalledWith({
-      where: { permission: { not: Permission.USER } },
-      select: { email: true },
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
     });
+
+    expect(userFindMany).not.toHaveBeenCalled();
   });
 
-  it("skips users with no address on record", async () => {
-    const { prisma } = buildPrisma(
-      [],
-      [{ email: null }, { email: "admin@northeastern.edu" }],
-    );
+  it("passes exactly one destination to SES, with no Cc or Bcc", async () => {
+    const { prisma } = buildPrisma([]);
     const { ses, send } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
-
-    expect(send.mock.calls[0][0].input.Destination.ToAddresses).toEqual([
-      "admin@northeastern.edu",
-    ]);
-  });
-
-  /**
-   * Staging may only mail gmail.com. Filtered rather than thrown, so a digest
-   * is still delivered to whoever is reachable.
-   */
-  it("mails only gmail addresses on staging", async () => {
-    deployEnv = "staging";
-    const { prisma } = buildPrisma(
-      [],
-      [{ email: "admin@northeastern.edu" }, { email: "admin@gmail.com" }],
-    );
-    const { ses, send } = buildSes();
-
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
-
-    expect(outcome.status).toBe("sent");
-    expect(send.mock.calls[0][0].input.Destination.ToAddresses).toEqual([
-      "admin@gmail.com",
-    ]);
-  });
-
-  /**
-   * A roster with nobody reachable is a real state, not a fault. The claim is
-   * released so a roster corrected later still gets this week's digest.
-   */
-  it("skips and releases the claim when nobody is reachable", async () => {
-    deployEnv = "staging";
-    const { prisma } = buildPrisma([], [{ email: "admin@northeastern.edu" }]);
-    const { ses, send } = buildSes();
-
-    const outcome = await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
-
-    expect(outcome).toMatchObject({
-      status: "skipped",
-      reason: "no_recipients",
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
     });
-    expect(send).not.toHaveBeenCalled();
-    expect(mockMarkSent).not.toHaveBeenCalled();
-    expect(mockRelease).toHaveBeenCalledWith(
+
+    const destination = send.mock.calls[0][0].input.Destination as Record<
+      string,
+      unknown
+    >;
+    expect(destination).toEqual({ ToAddresses: [RECIPIENT] });
+  });
+
+  it("records one recipient on the delivery", async () => {
+    const { prisma } = buildPrisma([]);
+    const { ses } = buildSes();
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
+
+    expect(outcome).toMatchObject({ status: "sent", recipientCount: 1 });
+    expect(mockMarkSent).toHaveBeenCalledWith(
       prisma,
       previousCompletedWeek(NOW),
       TOKEN,
+      { reportCount: 0, recipientCount: 1 },
+      NOW,
     );
   });
+
+  it("mails a gmail.com recipient on staging", async () => {
+    deployEnv = "staging";
+    const { prisma } = buildPrisma([]);
+    const { ses, send } = buildSes();
+
+    const outcome = await sendReportDigest(prisma, ses, NOW, {
+      recipient: "nucarpool.staging@gmail.com",
+      token: TOKEN,
+    });
+
+    expect(outcome.status).toBe("sent");
+    expect(send.mock.calls[0][0].input.Destination.ToAddresses).toEqual([
+      "nucarpool.staging@gmail.com",
+    ]);
+  });
+
+  /**
+   * The second layer behind the startup validator, which refuses this
+   * configuration first. Even if a staging run were handed the production
+   * shared inbox, the staging gmail.com rule stops it here, and the claim is
+   * released so a corrected recipient still gets this week's digest.
+   */
+  it.each([
+    ["the production shared inbox", "NUCarpool@northeastern.edu"],
+    ["any other non-gmail address", "someone@northeastern.edu"],
+  ])(
+    "on staging, sends nothing to %s and releases the claim",
+    async (_label, recipient) => {
+      deployEnv = "staging";
+      const { prisma } = buildPrisma([]);
+      const { ses, send } = buildSes();
+
+      const outcome = await sendReportDigest(prisma, ses, NOW, {
+        recipient,
+        token: TOKEN,
+      });
+
+      expect(outcome).toMatchObject({
+        status: "skipped",
+        reason: "no_recipients",
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(mockMarkSent).not.toHaveBeenCalled();
+      expect(mockRelease).toHaveBeenCalledWith(
+        prisma,
+        previousCompletedWeek(NOW),
+        TOKEN,
+      );
+    },
+  );
 });
 
 describe("the digest's email budget", () => {
@@ -859,7 +969,10 @@ describe("the digest's email budget", () => {
     ]);
     const { ses, send } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     expect(send).toHaveBeenCalledTimes(1);
     expect(claimEmailBudget).not.toHaveBeenCalled();
@@ -869,7 +982,10 @@ describe("the digest's email budget", () => {
     const { prisma, executeRaw } = buildPrisma([]);
     const { ses } = buildSes();
 
-    await sendReportDigest(prisma, ses, NOW, { token: TOKEN });
+    await sendReportDigest(prisma, ses, NOW, {
+      recipient: RECIPIENT,
+      token: TOKEN,
+    });
 
     const statements = executeRaw.mock.calls.map((call) =>
       JSON.stringify(call),

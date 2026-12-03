@@ -90,11 +90,13 @@ export type AdminAlertOutcome =
  * would notice if it were pointed at a mailbox no one reads any more.
  * Deriving it from `Permission` has one source of truth and no new contract.
  *
- * Exported for the weekly digest, which addresses the same population and
- * must keep addressing it: a digest and an immediate alert that disagreed
- * about who is staff would be two rosters to maintain, and the one that
- * drifted would go unnoticed because mail arriving for most people looks
- * like mail arriving. See `reportDigestSend.ts`.
+ * The weekly digest no longer uses this (SCRUM-818). It goes to one shared
+ * inbox named by `REPORT_DIGEST_RECIPIENT` instead, which is the deliberate
+ * exception to the paragraph above: the digest runs outside Amplify, so its
+ * variable belongs to the Lambda stack and the ops script rather than to the
+ * app's `.env.example` / `amplify.yml` contract, and `parseDigestRecipient`
+ * fails closed rather than letting it drift silently. See
+ * `reportDigestRecipient.ts`.
  */
 export const resolveAdminRecipients = async (
   prisma: Pick<PrismaClient, "user">,

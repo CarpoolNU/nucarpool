@@ -175,9 +175,9 @@ jobs:
       #
       # **It loads under the Lambda's environment, not the placeholder one.**
       # `env -i` clears everything the placeholder step above put in, and the
-      # bundle gets only what `template.yaml` gives the function: DATABASE_URL
-      # and NEXT_PUBLIC_ENV (REGION_AWS is optional and read only when the SES
-      # client is built). Under the full placeholder set, a new import that
+      # bundle gets only what `template.yaml` gives the function: DATABASE_URL,
+      # NEXT_PUBLIC_ENV and REPORT_DIGEST_RECIPIENT (REGION_AWS is optional and
+      # read only when the SES client is built). Under the full placeholder set, a new import that
       # dragged `browserEnv` or `serverEnv` into the graph would load fine here
       # and throw `Missing environment variables` on the first scheduled run -
       # which is how the digest came to need four Mapbox, Mixpanel and Pusher
@@ -188,6 +188,7 @@ jobs:
           env -i PATH="$PATH" \
             DATABASE_URL="mysql://ci:ci@127.0.0.1:3306/ci" \
             NEXT_PUBLIC_ENV=production \
+            REPORT_DIGEST_RECIPIENT=NUCarpool@northeastern.edu \
           node -e '
             const trip = (what) => () => {
               console.error("the bundle attempted " + what + " at require time.");
@@ -226,6 +227,7 @@ jobs:
         run: |
           env -i PATH="$PATH" \
             DATABASE_URL="mysql://ci:ci@127.0.0.1:3306/ci" \
+            REPORT_DIGEST_RECIPIENT=NUCarpool@northeastern.edu \
           node -e '
             try {
               require("./index.js");
@@ -239,5 +241,54 @@ jobs:
               process.exit(1);
             }
             console.error("the bundle loaded without NEXT_PUBLIC_ENV; staging would mail every admin.");
+            process.exit(1);
+          '
+      # SCRUM-818. The digest goes to one configured address and never falls
+      # back to the admin roster, so the bundle must refuse to load without a
+      # valid REPORT_DIGEST_RECIPIENT, and a staging function must refuse the
+      # production shared inbox. Each run must fail on *its* error, so a bundle
+      # that throws for an unrelated reason cannot pass as a refusal. Run from
+      # inside the package for the `.env` reason given above.
+      - name: assert the bundle refuses to load without REPORT_DIGEST_RECIPIENT
+        working-directory: build/report-digest-lambda/dist
+        run: |
+          env -i PATH="$PATH" \
+            DATABASE_URL="mysql://ci:ci@127.0.0.1:3306/ci" \
+            NEXT_PUBLIC_ENV=production \
+          node -e '
+            try {
+              require("./index.js");
+            } catch (error) {
+              if (/REPORT_DIGEST_RECIPIENT is not set/.test(error.message)) {
+                console.log("the bundle refuses to load without REPORT_DIGEST_RECIPIENT.");
+                process.exit(0);
+              }
+              console.error("the bundle threw, but not for a missing REPORT_DIGEST_RECIPIENT:");
+              console.error(error);
+              process.exit(1);
+            }
+            console.error("the bundle loaded without REPORT_DIGEST_RECIPIENT.");
+            process.exit(1);
+          '
+      - name: assert a staging bundle refuses the production shared inbox
+        working-directory: build/report-digest-lambda/dist
+        run: |
+          env -i PATH="$PATH" \
+            DATABASE_URL="mysql://ci:ci@127.0.0.1:3306/ci" \
+            NEXT_PUBLIC_ENV=staging \
+            REPORT_DIGEST_RECIPIENT=NUCarpool@northeastern.edu \
+          node -e '
+            try {
+              require("./index.js");
+            } catch (error) {
+              if (/staging must not send the digest to the production shared inbox/.test(error.message)) {
+                console.log("a staging bundle refuses the production shared inbox.");
+                process.exit(0);
+              }
+              console.error("the bundle threw, but not for the production inbox on staging:");
+              console.error(error);
+              process.exit(1);
+            }
+            console.error("a staging bundle loaded with the production shared inbox.");
             process.exit(1);
           '
