@@ -20,8 +20,8 @@
  * ## On "refuses an unauthenticated caller"
  *
  * A Lambda invoked by EventBridge Scheduler has no in-code authentication to
- * test: the only principal that may invoke it is the
- * scheduler role named in `template.yaml`, enforced by IAM before this code
+ * test: the only principal that may invoke it is the schedule's execution
+ * role, which SAM generates from `template.yaml`, enforced by IAM before this code
  * runs, and there is no HTTP surface and no shared secret. The nearest real
  * equivalent is the payload check — the one untrusted input a console
  * invocation can supply — which is why `week` is validated and tested here.
