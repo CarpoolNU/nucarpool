@@ -55,6 +55,9 @@ export const DOMAIN_ERROR_CODES: Record<DomainErrorCode, TRPC_ERROR_CODE_KEY> =
     // CONFLICT, as for HANDLE_TAKEN: the request was valid and permitted, and
     // lost a race against another moderator's review of the same report.
     ALREADY_RESOLVED: "CONFLICT",
+    // CONFLICT again: a valid, permitted request that collides with a post or
+    // comment the same author wrote inside the window (spec §8.3).
+    DUPLICATE_CONTENT: "CONFLICT",
   };
 
 /**

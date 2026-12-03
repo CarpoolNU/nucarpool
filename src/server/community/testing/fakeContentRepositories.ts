@@ -134,6 +134,18 @@ export class FakePostRepository implements PostRepository {
     return stored;
   }
 
+  /** Deleted rows out, hidden rows in — see the port. */
+  async recentContentByAuthor(query: {
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]> {
+    return this.rows
+      .filter((row) => row.authorId === query.authorId)
+      .filter((row) => row.deletedAt === null)
+      .filter((row) => row.dateCreated.getTime() > query.since.getTime())
+      .map((row) => row.content);
+  }
+
   /**
    * Applies the same four-reason collapse the real repository does: unknown
    * id, deleted, hidden and blocked-author all return `null`.

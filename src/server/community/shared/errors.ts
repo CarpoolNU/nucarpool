@@ -20,7 +20,8 @@ export type DomainErrorCode =
   | "TEXT_EMPTY"
   | "RATE_LIMITED"
   | "NOT_MODERATOR"
-  | "ALREADY_RESOLVED";
+  | "ALREADY_RESOLVED"
+  | "DUPLICATE_CONTENT";
 
 export abstract class DomainError extends Error {
   abstract readonly code: DomainErrorCode;
@@ -154,5 +155,33 @@ export class AlreadyResolvedError extends DomainError {
   readonly code = "ALREADY_RESOLVED" as const;
   constructor() {
     super("This report has already been reviewed.");
+  }
+}
+
+/**
+ * The same text from the same author, again, inside the duplicate window
+ * (spec §8.3, SCRUM-785). See `content/domain/duplicateContent.ts` for what
+ * counts as the same text.
+ *
+ * **The message names no window**, for the reason {@link RateLimitedError}
+ * names no limit: a window disclosed is a window an abusive client paces
+ * itself to. It reads as a nudge rather than an accusation, because the most
+ * likely cause is an honest double submit.
+ *
+ * **It keeps its budget charge.** A refusal is the caller's action under the
+ * charge/refund rule in `budgetEnforcement.ts`, and refunding it would let a
+ * flooder probe the guard for free.
+ *
+ * Transport maps this to CONFLICT: the request was well formed and permitted,
+ * and it collides with something the author already wrote.
+ */
+export class DuplicateContentError extends DomainError {
+  readonly code = "DUPLICATE_CONTENT" as const;
+  constructor(kind: "post" | "comment") {
+    super(
+      kind === "post"
+        ? "You've already posted this. Change it, or try again later."
+        : "You've already replied with this. Change it, or try again later.",
+    );
   }
 }

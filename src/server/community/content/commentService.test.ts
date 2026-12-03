@@ -6,6 +6,7 @@ import { FakeCommentRepository } from "../testing/fakeCommentRepository";
 import { FakePostRepository } from "../testing/fakeContentRepositories";
 import {
   ContentUnavailableError,
+  DuplicateContentError,
   TextEmptyError,
   TextTooLongError,
 } from "../shared/errors";
@@ -216,6 +217,128 @@ describe("CommentService.create", () => {
     // lost race leaves nothing behind: no comment row orphaned against a post
     // that is gone, and so no `commentCount` raised on a row nobody can read.
     expect(comments.rows).toHaveLength(0);
+  });
+});
+
+/**
+ * Spec §8.3's duplicate-content guard (SCRUM-785), scoped to one thread.
+ *
+ * **Per post, not author-wide.** A short reply such as "Thanks!" is ordinary
+ * on two different threads. The same reply twice on one thread is a double
+ * submit or a flood.
+ */
+describe("CommentService.create refusing a duplicate", () => {
+  const T0 = AT("2026-12-03T12:00:00.000Z");
+  const at = (msAfterT0: number) => new Date(T0.getTime() + msAfterT0);
+  const HOUR = 60 * 60 * 1000;
+  const REPLY = "Renaissance Garage, $8 before 9am.";
+
+  const firstReply = async () => {
+    const harness = await build();
+    harness.host.setNow(T0);
+    const first = await harness.service.create(REPLIER, {
+      postId: harness.post.id,
+      content: REPLY,
+    });
+    return { ...harness, first };
+  };
+
+  it("refuses the same reply from the same author on the same post, and stores nothing", async () => {
+    const { service, host, post, comments } = await firstReply();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).rejects.toThrow(DuplicateContentError);
+    expect(comments.rows).toHaveLength(1);
+  });
+
+  it("refuses a copy that differs only in case and spacing", async () => {
+    const { service, host, post } = await firstReply();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(REPLIER, {
+        postId: post.id,
+        content: "renaissance  garage, $8 BEFORE 9am.",
+      }),
+    ).rejects.toThrow(DuplicateContentError);
+  });
+
+  it("allows the same reply on a different post", async () => {
+    const { service, host, posts } = await firstReply();
+    const other = await posts.insert({
+      authorId: AUTHOR.userId,
+      categoryId: "cat-parking",
+      title: "Cheapest garage downtown?",
+      content: "Weekdays.",
+      dateCreated: T0,
+    });
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(REPLIER, { postId: other.id, content: REPLY }),
+    ).resolves.toMatchObject({ content: REPLY });
+  });
+
+  it("allows the same reply from a different author on the same post", async () => {
+    const { service, host, post } = await firstReply();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(AUTHOR, { postId: post.id, content: REPLY }),
+    ).resolves.toMatchObject({ content: REPLY });
+  });
+
+  it("still refuses one millisecond before the window closes", async () => {
+    const { service, host, post } = await firstReply();
+    host.setNow(at(HOUR - 1));
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).rejects.toThrow(DuplicateContentError);
+  });
+
+  it("allows the same reply once a full window has passed", async () => {
+    const { service, host, post, comments } = await firstReply();
+    host.setNow(at(HOUR));
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).resolves.toBeDefined();
+    expect(comments.rows).toHaveLength(2);
+  });
+
+  it("allows replying again after the author deleted the original", async () => {
+    const { service, host, post, first } = await firstReply();
+    host.setNow(at(60_000));
+    await service.delete(REPLIER, { commentId: first.id });
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).resolves.toMatchObject({ content: REPLY });
+  });
+
+  it("still refuses after a moderator hid the original", async () => {
+    const { service, host, post, comments, first } = await firstReply();
+    await comments.hide(first.id, at(1_000));
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).rejects.toThrow(DuplicateContentError);
+  });
+
+  it("refuses for the post's reason before the duplicate's", async () => {
+    // The thread's visibility is decided first, so the guard cannot become a
+    // way to learn anything about a post the caller cannot read.
+    const { service, host, post } = await firstReply();
+    host.setNow(at(60_000));
+    host.withBlocksFor(REPLIER.userId, [AUTHOR.userId]);
+
+    await expect(
+      service.create(REPLIER, { postId: post.id, content: REPLY }),
+    ).rejects.toThrow(ContentUnavailableError);
   });
 });
 

@@ -10,6 +10,7 @@ import { FakeVoteRepository } from "../testing/fakeVoteRepository";
 import {
   CategoryUnknownError,
   ContentUnavailableError,
+  DuplicateContentError,
   TextEmptyError,
   TextTooLongError,
 } from "../shared/errors";
@@ -182,7 +183,9 @@ describe("PostService.list", () => {
       await service.create(entry.by, {
         categorySlug: entry.slug ?? "parking",
         title: entry.title,
-        content: "body",
+        // Distinct per post: seeds share an author and often a moment, and
+        // the duplicate-content guard (SCRUM-785) refuses a repeated body.
+        content: `body of ${entry.title}`,
       });
     }
   };
@@ -347,7 +350,8 @@ describe("PostService.list under sort: top", () => {
       const created = await service.create(AUTHOR, {
         categorySlug: entry.slug ?? "parking",
         title: entry.title,
-        content: "body",
+        // Distinct per post, as in `PostService.list`'s seed (SCRUM-785).
+        content: `body of ${entry.title}`,
       });
       posts.rows.find((row) => row.id === created.id)!.voteCount = entry.votes;
     }
@@ -740,5 +744,133 @@ describe("PostService with a retired category", () => {
     const slugs = (await service.listCategories()).map((c) => c.slug);
 
     expect(slugs).toEqual(["commuting"]);
+  });
+});
+
+/**
+ * Spec §8.3's duplicate-content guard (SCRUM-785).
+ *
+ * A post is compared with the author's own posts from the last hour, in any
+ * category, on its body alone. A new title on a copied body is still a copy.
+ */
+describe("PostService.create refusing a duplicate", () => {
+  const T0 = new Date("2026-12-03T12:00:00.000Z");
+  const at = (msAfterT0: number) => new Date(T0.getTime() + msAfterT0);
+  const HOUR = 60 * 60 * 1000;
+
+  const draft = {
+    categorySlug: "parking",
+    title: "Best lot near ISEC?",
+    content: "Looking for something under $10 a day.",
+  };
+
+  const firstPost = async () => {
+    const harness = await build();
+    harness.host.setNow(T0);
+    const first = await harness.service.create(AUTHOR, draft);
+    return { ...harness, first };
+  };
+
+  it("refuses the same body from the same author, and stores nothing", async () => {
+    const { service, host, posts } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(service.create(AUTHOR, draft)).rejects.toThrow(
+      DuplicateContentError,
+    );
+    expect(posts.rows).toHaveLength(1);
+  });
+
+  it("refuses it under a different title and in a different category", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(AUTHOR, {
+        categorySlug: "commuting",
+        title: "Anyone know a lot?",
+        content: draft.content,
+      }),
+    ).rejects.toThrow(DuplicateContentError);
+  });
+
+  it("refuses a copy that differs only in case and spacing", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(AUTHOR, {
+        ...draft,
+        content: "  looking FOR something   under $10\na day.",
+      }),
+    ).rejects.toThrow(DuplicateContentError);
+  });
+
+  it("allows the same body from a different author", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(service.create(OTHER, draft)).resolves.toMatchObject({
+      content: draft.content,
+    });
+  });
+
+  it("allows a different body from the same author", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(AUTHOR, { ...draft, content: "Or under $15." }),
+    ).resolves.toMatchObject({ content: "Or under $15." });
+  });
+
+  it("still refuses one millisecond before the window closes", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(HOUR - 1));
+
+    await expect(service.create(AUTHOR, draft)).rejects.toThrow(
+      DuplicateContentError,
+    );
+  });
+
+  it("allows the same body once a full window has passed", async () => {
+    const { service, host, posts } = await firstPost();
+    host.setNow(at(HOUR));
+
+    await expect(service.create(AUTHOR, draft)).resolves.toBeDefined();
+    expect(posts.rows).toHaveLength(2);
+  });
+
+  it("allows reposting after the author deleted the original", async () => {
+    // The category is fixed once a post exists (spec §2), so deleting and
+    // reposting is how an author fixes a post filed in the wrong place.
+    const { service, host, first } = await firstPost();
+    host.setNow(at(60_000));
+    await service.delete(AUTHOR, { postId: first.id });
+
+    await expect(
+      service.create(AUTHOR, { ...draft, categorySlug: "commuting" }),
+    ).resolves.toMatchObject({ categorySlug: "commuting" });
+  });
+
+  it("still refuses after a moderator hid the original", async () => {
+    // Reposting hidden content is getting around moderation, not correcting a
+    // mistake.
+    const { service, host, posts, first } = await firstPost();
+    await posts.hide(first.id, at(1_000));
+    host.setNow(at(60_000));
+
+    await expect(service.create(AUTHOR, draft)).rejects.toThrow(
+      DuplicateContentError,
+    );
+  });
+
+  it("refuses an unknown category before it checks for a duplicate", async () => {
+    const { service, host } = await firstPost();
+    host.setNow(at(60_000));
+
+    await expect(
+      service.create(AUTHOR, { ...draft, categorySlug: "bogus" }),
+    ).rejects.toThrow(CategoryUnknownError);
   });
 });

@@ -162,6 +162,32 @@ export interface PostRepository extends PostReader, PostBatchReader {
   }): Promise<StoredPost>;
 
   /**
+   * The bodies of the author's posts created strictly after `since`, in no
+   * particular order — what the duplicate-content guard compares a new post
+   * against (spec §8.3, SCRUM-785).
+   *
+   * **Every category.** A copy moved to another category is still a copy.
+   *
+   * **Deleted rows are left out and hidden rows are kept.** An author's own
+   * delete followed by a repost is how a post filed in the wrong category gets
+   * fixed, since an edit cannot move it. A moderator's hide followed by a
+   * repost is getting around moderation.
+   *
+   * **Raw text, not compared here.** The comparison is
+   * `isDuplicateContent`'s, so it is the same rule whichever repository
+   * answers. A `WHERE content = ?` would use MySQL's `_ci` collation, which is
+   * a different rule.
+   *
+   * Served by `@@index([authorId, dateCreated, id])` as a range on its first
+   * two columns, and bounded by the `POST_CREATE` budget, which caps how many
+   * rows one author can have inside the window.
+   */
+  recentContentByAuthor(query: {
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]>;
+
+  /**
    * One page in the requested order, excluding hidden, deleted and
    * blocked-author rows.
    */
@@ -299,6 +325,25 @@ export interface CommentRepository {
     content: string;
     dateCreated: Date;
   }): Promise<StoredComment | null>;
+
+  /**
+   * The bodies of the author's comments on one post created strictly after
+   * `since` — what the duplicate-content guard compares a new reply against
+   * (spec §8.3, SCRUM-785).
+   *
+   * **One post, not the author's whole history.** A short reply like
+   * "Thanks!" on two different threads is ordinary. The same reply twice in
+   * one thread is not. Deleted rows are left out and hidden rows are kept, for
+   * the reasons {@link PostRepository.recentContentByAuthor} gives.
+   *
+   * Served by `@@index([postId, dateCreated, id])` as a range on its first two
+   * columns. `authorId` is filtered from the rows in that range.
+   */
+  recentContentByAuthorOnPost(query: {
+    postId: string;
+    authorId: string;
+    since: Date;
+  }): Promise<readonly string[]>;
 
   /** Oldest first — a thread reads top to bottom, unlike a feed. */
   list(query: ListCommentsQuery): Promise<readonly StoredComment[]>;
