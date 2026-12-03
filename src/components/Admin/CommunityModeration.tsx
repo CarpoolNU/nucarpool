@@ -178,8 +178,12 @@ const ReportCard = ({
     if (!busy) onReview(decision, note.trim());
   };
 
+  // The card wraps long unbroken strings for everything in it — the reporter's
+  // message, the snapshot, the handle — for the reason the Community reading
+  // column in `shell.tsx` gives (SCRUM-787). This page is not inside that
+  // column, so it states the rule for itself.
   return (
-    <li className="py-4">
+    <li className="py-4 wrap-anywhere">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="font-montserrat text-sm font-bold text-gray-900">
           {/* The badge is on the card rather than only on the filtered tab,
