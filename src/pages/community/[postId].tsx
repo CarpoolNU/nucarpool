@@ -14,7 +14,7 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { trpc } from "../../utils/trpc";
 import { COMMENT_CONTENT_MAX_LENGTH } from "../../server/community/content/domain/textLimits";
 import {
@@ -59,9 +59,14 @@ const CommentComposer = ({
   onPosted: () => Promise<unknown> | void;
 }) => {
   const [content, setContent] = useState("");
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
   const create = trpc.community.comments.create.useMutation({
     onSuccess: async () => {
       setContent("");
+      // Emptying the draft disables "Post reply" while it still has focus,
+      // which drops a keyboard reader to `<body>` (SCRUM-795). The empty box
+      // is where they would go next anyway.
+      fieldRef.current?.focus();
       await onPosted();
     },
   });
@@ -78,6 +83,7 @@ const CommentComposer = ({
       className="mt-6"
       onSubmit={(event) => {
         event.preventDefault();
+        if (create.isPending || !draft.canSubmit) return;
         create.mutate({ postId, content });
       }}
     >
@@ -85,6 +91,7 @@ const CommentComposer = ({
         Add a reply
       </label>
       <textarea
+        ref={fieldRef}
         id="comment"
         value={content}
         onChange={(event) => setContent(event.target.value)}
@@ -96,14 +103,18 @@ const CommentComposer = ({
             "0 / 2000" tells a person their reply is being measured before they
             have written anything. */}
         <span
-          className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-400"}`}
+          className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-500"}`}
         >
           {remaining <= 200 ? `${remaining} characters left` : ""}
         </span>
+        {/* Pending is `aria-disabled`, not `disabled`, so focus survives the
+            send — the hazard `ListFooter` documents. The submit handler is
+            what refuses a second press. */}
         <button
           type="submit"
-          disabled={create.isPending || !draft.canSubmit}
-          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+          disabled={!draft.canSubmit}
+          aria-disabled={create.isPending}
+          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40 aria-disabled:opacity-40"
         >
           {create.isPending ? "Posting…" : "Post reply"}
         </button>
@@ -275,11 +286,19 @@ const PostDetail = () => {
         />
 
         <div className="min-w-0 flex-1">
-          {editingPost ? null : (
-            <h1 className="font-montserrat text-xl leading-tight font-bold">
-              {post.data.title}
-            </h1>
-          )}
+          {/* Kept, and only hidden, while the editor is open (SCRUM-795): the
+              page is still this post, and a page with no `h1` while editing is
+              one a screen reader cannot orient in. The editor's Title field
+              shows the same text, so drawing both would repeat it. */}
+          <h1
+            className={
+              editingPost
+                ? "sr-only"
+                : "font-montserrat text-xl leading-tight font-bold"
+            }
+          >
+            {post.data.title}
+          </h1>
           <p className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
             <HandleLink handle={post.data.author.handle} />
             <span className="rounded bg-gray-100 px-1.5 py-0.5">
@@ -305,10 +324,11 @@ const PostDetail = () => {
                 canReport={isMember}
               />
             )}
-            {post.data.viewerIsAuthor && !editingPost ? (
+            {post.data.viewerIsAuthor ? (
               <AuthorActions
                 noun="post"
                 busy={deletePost.isPending}
+                editing={editingPost}
                 onEdit={() => setEditingPost(true)}
                 onDelete={() => deletePost.mutate({ postId })}
               />
@@ -372,9 +392,10 @@ const PostDetail = () => {
                       canReport={isMember}
                     />
                   )}
-                  {comment.viewerIsAuthor && editingCommentId !== comment.id ? (
+                  {comment.viewerIsAuthor ? (
                     <AuthorActions
                       noun="reply"
+                      editing={editingCommentId === comment.id}
                       // Scoped to the row being deleted. A shared `isPending`
                       // would grey out every reply the author wrote while one
                       // of them was being removed.

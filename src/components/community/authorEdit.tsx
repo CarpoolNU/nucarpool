@@ -23,7 +23,7 @@
  *
  * Product UI — merges into NUCarpool.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   COMMENT_CONTENT_MAX_LENGTH,
   POST_CONTENT_MAX_LENGTH,
@@ -52,38 +52,87 @@ const linkButton =
  *
  * `busy` holds both buttons while *either* request is in flight, so a delete
  * cannot be fired at a row an edit is still writing.
+ *
+ * **Every swap here moves focus on purpose** (SCRUM-795), because each one
+ * unmounts or repurposes the button that was just pressed:
+ *
+ *  - **Delete → the confirm lands on "Keep it".** React reconciles the confirm's
+ *    first button onto Delete's DOM node, so focus used to stay put on what
+ *    was now "Yes, delete" — and a second press of the same key deleted, past
+ *    the one guard against an unrecoverable click. The safe answer gets focus.
+ *  - **"Keep it" → back to Delete**, the control the reader came from.
+ *  - **Closing the editor → back to Edit.** That is why this stays mounted
+ *    while `editing` and renders nothing: it has to see the editor close to
+ *    know it should take focus, and a component mounting fresh cannot tell
+ *    that apart from the page's first render.
  */
 export const AuthorActions = ({
   noun,
   busy,
+  editing,
   onEdit,
   onDelete,
 }: {
   /** "post" or "reply" — what the confirm asks about. */
   noun: string;
   busy: boolean;
+  /** True while this row's editor is open in place of its content. */
+  editing: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) => {
   const [confirming, setConfirming] = useState(false);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const deleteRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+
+  // Set by "Keep it" only, so the first render — and any other way the
+  // confirm closes — does not pull focus out of wherever the reader is.
+  const backingOut = useRef(false);
+  useEffect(() => {
+    if (confirming) {
+      keepRef.current?.focus();
+    } else if (backingOut.current) {
+      backingOut.current = false;
+      deleteRef.current?.focus();
+    }
+  }, [confirming]);
+
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    if (wasEditing.current && !editing) editRef.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+
+  if (editing) return null;
 
   if (confirming) {
     return (
       <>
         <span className="text-xs text-gray-600">Delete this {noun}?</span>
+        {/* `aria-disabled` while the delete is in flight, not `disabled`, for
+            the focus reason `ListFooter` gives: a reader who tabbed to this
+            and pressed it would otherwise be thrown to `<body>`. */}
         <button
           type="button"
-          disabled={busy}
-          onClick={onDelete}
-          className="text-northeastern-red text-xs font-bold underline underline-offset-2 disabled:opacity-40"
+          aria-disabled={busy}
+          onClick={() => {
+            if (!busy) onDelete();
+          }}
+          className="text-northeastern-red text-xs font-bold underline underline-offset-2 aria-disabled:opacity-40"
         >
           {busy ? "Deleting…" : "Yes, delete"}
         </button>
         <button
+          ref={keepRef}
           type="button"
-          disabled={busy}
-          onClick={() => setConfirming(false)}
-          className={linkButton}
+          aria-disabled={busy}
+          onClick={() => {
+            if (busy) return;
+            backingOut.current = true;
+            setConfirming(false);
+          }}
+          className={`${linkButton} aria-disabled:no-underline aria-disabled:opacity-40`}
         >
           Keep it
         </button>
@@ -94,6 +143,7 @@ export const AuthorActions = ({
   return (
     <>
       <button
+        ref={editRef}
         type="button"
         disabled={busy}
         onClick={onEdit}
@@ -102,6 +152,7 @@ export const AuthorActions = ({
         Edit
       </button>
       <button
+        ref={deleteRef}
         type="button"
         disabled={busy}
         onClick={() => setConfirming(true)}
@@ -127,7 +178,7 @@ const Counter = ({ value, max }: { value: string; max: number }) => {
   }
   return (
     <span
-      className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-400"}`}
+      className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-500"}`}
     >
       {remaining} characters left
     </span>
@@ -169,13 +220,18 @@ export const PostEditor = ({
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (edit.isPending || !draft.canSubmit) return;
         edit.mutate({ postId: post.id, title, content });
       }}
     >
       <label htmlFor="edit-title" className="font-montserrat text-sm font-bold">
         Title
       </label>
+      {/* `autoFocus`, because pressing Edit unmounts the button that had
+          focus (SCRUM-795): without it the reader lands on `<body>` rather
+          than in the thing they asked to change. */}
       <input
+        autoFocus
         id="edit-title"
         value={title}
         onChange={(event) => setTitle(event.target.value)}
@@ -213,10 +269,14 @@ export const PostEditor = ({
           >
             Cancel
           </button>
+          {/* Pending is `aria-disabled`, so focus survives the save; the
+              submit handler refuses the second press. A draft the gate
+              blocks stays `disabled`: focus is in a field when that flips. */}
           <button
             type="submit"
-            disabled={edit.isPending || !draft.canSubmit}
-            className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+            disabled={!draft.canSubmit}
+            aria-disabled={edit.isPending}
+            className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40 aria-disabled:opacity-40"
           >
             {edit.isPending ? "Saving…" : "Save changes"}
           </button>
@@ -259,13 +319,16 @@ export const CommentEditor = ({
       className="mt-1"
       onSubmit={(event) => {
         event.preventDefault();
+        if (edit.isPending || !draft.canSubmit) return;
         edit.mutate({ commentId: comment.id, content });
       }}
     >
       <label htmlFor={`edit-${comment.id}`} className="sr-only">
         Edit your reply
       </label>
+      {/* `autoFocus`, for the reason the post editor's title gives. */}
       <textarea
+        autoFocus
         id={`edit-${comment.id}`}
         value={content}
         onChange={(event) => setContent(event.target.value)}
@@ -288,10 +351,12 @@ export const CommentEditor = ({
           >
             Cancel
           </button>
+          {/* As the post editor's Save. */}
           <button
             type="submit"
-            disabled={edit.isPending || !draft.canSubmit}
-            className="bg-northeastern-red font-montserrat rounded-md px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+            disabled={!draft.canSubmit}
+            aria-disabled={edit.isPending}
+            className="bg-northeastern-red font-montserrat rounded-md px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40 aria-disabled:opacity-40"
           >
             {edit.isPending ? "Saving…" : "Save"}
           </button>

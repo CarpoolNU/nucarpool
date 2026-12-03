@@ -256,8 +256,12 @@ describe("the Community feed across a write made on another page", () => {
 
     await remount(<FeedPage />, fns.list, STALE_TITLE);
 
+    // The voted state is `aria-pressed`, not the name (SCRUM-795).
     expect(
-      await screen.findByRole("button", { name: "Remove your upvote" }),
+      await screen.findByRole("button", {
+        name: "Upvote, 4 votes",
+        pressed: true,
+      }),
     ).toHaveTextContent("4");
   });
 });

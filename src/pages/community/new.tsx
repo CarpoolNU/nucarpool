@@ -93,7 +93,9 @@ const NewPost = () => {
   const noCategories =
     categories.isError ||
     (categories.data !== undefined && categories.data.length === 0);
-  const canPost = draft.canSubmit && categorySlug !== "" && !create.isPending;
+  // The draft's gate, without the request in flight: that half is
+  // `aria-disabled` on the button, for the focus reason it gives.
+  const canPost = draft.canSubmit && categorySlug !== "";
 
   return (
     <CommunityShell>
@@ -110,6 +112,7 @@ const NewPost = () => {
         className="mt-6 space-y-5"
         onSubmit={(event) => {
           event.preventDefault();
+          if (create.isPending || !canPost) return;
           create.mutate({ categorySlug, title, content });
         }}
       >
@@ -151,7 +154,7 @@ const NewPost = () => {
           {titleRemaining <= 30 ? (
             <p
               className={`mt-1 text-xs ${
-                titleRemaining < 0 ? "text-northeastern-red" : "text-gray-400"
+                titleRemaining < 0 ? "text-northeastern-red" : "text-gray-500"
               }`}
             >
               {titleRemaining} characters left
@@ -176,7 +179,7 @@ const NewPost = () => {
           {contentRemaining <= 300 ? (
             <p
               className={`mt-1 text-xs ${
-                contentRemaining < 0 ? "text-northeastern-red" : "text-gray-400"
+                contentRemaining < 0 ? "text-northeastern-red" : "text-gray-500"
               }`}
             >
               {contentRemaining} characters left
@@ -185,10 +188,15 @@ const NewPost = () => {
         </div>
 
         <div className="flex items-center gap-3">
+          {/* Pending is `aria-disabled`, not `disabled` (SCRUM-795): a browser
+              blurs a focused element the moment it is disabled, which threw a
+              keyboard reader to `<body>` for the round trip — and on a refusal
+              left them there. The submit handler refuses the second press. */}
           <button
             type="submit"
             disabled={!canPost}
-            className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+            aria-disabled={create.isPending}
+            className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40 aria-disabled:opacity-40"
           >
             {create.isPending ? "Posting…" : "Post"}
           </button>
