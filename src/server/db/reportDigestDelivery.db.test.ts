@@ -42,6 +42,13 @@ const prisma = integrationPrisma();
 const NOW = new Date("2026-10-05T12:00:00Z");
 const WINDOW = previousCompletedWeek(NOW);
 
+/**
+ * The digest's one recipient (SCRUM-818). A gmail.com address for the reason
+ * `makeAdmin` gives: this suite runs under whatever `NEXT_PUBLIC_ENV` the
+ * process has, and staging delivers to gmail.com only.
+ */
+const RECIPIENT = "nucarpool.digest@gmail.com";
+
 const rowFor = async (windowStart: Date = WINDOW.start) =>
   prisma.reportDigestDelivery.findUnique({ where: { windowStart } });
 
@@ -230,8 +237,8 @@ describe("claimDigestWindow under concurrency", () => {
     const second = newSes();
 
     const outcomes = await Promise.all([
-      sendReportDigest(prisma, { send: first }, NOW),
-      sendReportDigest(prisma, { send: second }, NOW),
+      sendReportDigest(prisma, { send: first }, NOW, { recipient: RECIPIENT }),
+      sendReportDigest(prisma, { send: second }, NOW, { recipient: RECIPIENT }),
     ]);
 
     const sent = outcomes.filter((outcome) => outcome.status === "sent");
@@ -398,7 +405,9 @@ describe("sendReportDigest against a real database", () => {
     await makeReport("user-d", WINDOW.end);
 
     const send = newSes();
-    const outcome = await sendReportDigest(prisma, { send }, NOW);
+    const outcome = await sendReportDigest(prisma, { send }, NOW, {
+      recipient: RECIPIENT,
+    });
 
     expect(outcome).toMatchObject({ status: "sent" });
     const data = JSON.parse(
@@ -419,14 +428,20 @@ describe("sendReportDigest against a real database", () => {
     await makeReport("user-a", new Date("2026-09-30T12:00:00Z"));
 
     const first = newSes();
-    expect(await sendReportDigest(prisma, { send: first }, NOW)).toMatchObject({
+    expect(
+      await sendReportDigest(prisma, { send: first }, NOW, {
+        recipient: RECIPIENT,
+      }),
+    ).toMatchObject({
       status: "sent",
     });
 
     const second = newSes();
-    expect(await sendReportDigest(prisma, { send: second }, NOW)).toMatchObject(
-      { status: "skipped", reason: "already_sent" },
-    );
+    expect(
+      await sendReportDigest(prisma, { send: second }, NOW, {
+        recipient: RECIPIENT,
+      }),
+    ).toMatchObject({ status: "skipped", reason: "already_sent" });
 
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).not.toHaveBeenCalled();
@@ -450,7 +465,9 @@ describe("sendReportDigest against a real database", () => {
       });
     });
     expect(
-      await sendReportDigest(prisma, { send: failing }, NOW),
+      await sendReportDigest(prisma, { send: failing }, NOW, {
+        recipient: RECIPIENT,
+      }),
     ).toMatchObject({ status: "failed", reason: "send_failed" });
 
     // Not delivered, and retryable.
@@ -461,7 +478,9 @@ describe("sendReportDigest against a real database", () => {
     });
 
     const succeeding = newSes();
-    const retry = await sendReportDigest(prisma, { send: succeeding }, NOW);
+    const retry = await sendReportDigest(prisma, { send: succeeding }, NOW, {
+      recipient: RECIPIENT,
+    });
 
     expect(retry).toMatchObject({ status: "sent" });
     expect(succeeding).toHaveBeenCalledTimes(1);
@@ -502,6 +521,7 @@ describe("sendReportDigest against a real database", () => {
     const accepted = newSes();
     expect(
       await sendReportDigest(sentWriteFails, { send: accepted }, NOW, {
+        recipient: RECIPIENT,
         sleep: async () => undefined,
       }),
     ).toMatchObject({ status: "failed", reason: "state_not_recorded" });
@@ -515,31 +535,41 @@ describe("sendReportDigest against a real database", () => {
 
     // A second run in the same week, as Lambda's async retry would be.
     const second = newSes();
-    expect(await sendReportDigest(prisma, { send: second }, NOW)).toMatchObject(
-      { status: "skipped", reason: "held_by_another_run" },
-    );
+    expect(
+      await sendReportDigest(prisma, { send: second }, NOW, {
+        recipient: RECIPIENT,
+      }),
+    ).toMatchObject({ status: "skipped", reason: "held_by_another_run" });
     expect(second).not.toHaveBeenCalled();
 
     jest.restoreAllMocks();
   });
 
-  it("releases the claim when no admin is reachable", async () => {
+  /**
+   * SCRUM-818. The digest goes to the configured recipient, not the roster, so
+   * an empty roster changes nothing. (Releasing the claim on `no_recipients`
+   * depends on the deploy environment, which this suite does not control; it
+   * is covered in `reportDigestSend.test.ts`, which mocks it.)
+   */
+  it("sends to the configured recipient with nobody on the admin roster", async () => {
     await makeReport("user-a", new Date("2026-09-30T12:00:00Z"));
+    expect(
+      await prisma.user.count({ where: { permission: { not: "USER" } } }),
+    ).toBe(0);
 
     const send = newSes();
-    expect(await sendReportDigest(prisma, { send }, NOW)).toMatchObject({
-      status: "skipped",
-      reason: "no_recipients",
-    });
+    expect(
+      await sendReportDigest(prisma, { send }, NOW, { recipient: RECIPIENT }),
+    ).toMatchObject({ status: "sent", recipientCount: 1 });
 
-    expect(send).not.toHaveBeenCalled();
-    expect((await rowFor())?.status).toBe(ReportDigestStatus.FAILED);
-
-    // And once somebody is staff, the same week still goes out.
-    await makeAdmin();
-    const retry = newSes();
-    expect(await sendReportDigest(prisma, { send: retry }, NOW)).toMatchObject({
-      status: "sent",
+    expect(
+      (send.mock.calls[0][0] as { input: { Destination: unknown } }).input
+        .Destination,
+    ).toEqual({ ToAddresses: [RECIPIENT] });
+    expect(await rowFor()).toMatchObject({
+      status: ReportDigestStatus.SENT,
+      reportCount: 1,
+      recipientCount: 1,
     });
   });
 });

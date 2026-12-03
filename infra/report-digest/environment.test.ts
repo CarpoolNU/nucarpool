@@ -1,8 +1,9 @@
 /**
  * The environment the report-digest Lambda needs in order to start.
  *
- * `template.yaml` gives the function `DATABASE_URL`, `NEXT_PUBLIC_ENV` and an
- * optional `REGION_AWS`, and nothing else from the application's contract. The
+ * `template.yaml` gives the function `DATABASE_URL`, `NEXT_PUBLIC_ENV`,
+ * `REPORT_DIGEST_RECIPIENT` and an optional `REGION_AWS`, and nothing else
+ * from the application's contract. The
  * handler's module graph validates environment variables at import time —
  * `emailParams.ts` reads `NEXT_PUBLIC_ENV` through `envsafe` — so a variable
  * the graph requires but the template does not supply fails the function
@@ -31,6 +32,10 @@ const UNUSED_BY_THE_DIGEST = [
 
 /** A well-formed URL that nothing listens on. Requiring the handler connects to nothing. */
 const DATABASE_URL = "mysql://lambda:lambda@127.0.0.1:1/digest";
+
+/** What each deployment's REPORT_DIGEST_RECIPIENT is set to (SCRUM-818). */
+const PRODUCTION_RECIPIENT = "NUCarpool@northeastern.edu";
+const STAGING_RECIPIENT = "nucarpool.staging@gmail.com";
 
 let savedEnv: NodeJS.ProcessEnv;
 let errorSpy: jest.SpyInstance;
@@ -70,11 +75,12 @@ const loadRecipientFilter = () =>
   ).isDeliverableRecipient;
 
 describe("the handler starts with only the template's variables", () => {
-  it("loads with DATABASE_URL and NEXT_PUBLIC_ENV alone", () => {
+  it("loads with DATABASE_URL, NEXT_PUBLIC_ENV and REPORT_DIGEST_RECIPIENT alone", () => {
     useOnly({
       NODE_ENV: "production",
       DATABASE_URL,
       NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: PRODUCTION_RECIPIENT,
     });
 
     for (const name of UNUSED_BY_THE_DIGEST) {
@@ -88,6 +94,7 @@ describe("the handler starts with only the template's variables", () => {
       NODE_ENV: "production",
       DATABASE_URL,
       NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: PRODUCTION_RECIPIENT,
       REGION_AWS: "us-east-1",
     });
 
@@ -117,6 +124,7 @@ describe("the recipient filter in that environment", () => {
       NODE_ENV: "production",
       DATABASE_URL,
       NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: PRODUCTION_RECIPIENT,
     });
     loadHandler();
 
@@ -128,6 +136,7 @@ describe("the recipient filter in that environment", () => {
       NODE_ENV: "production",
       DATABASE_URL,
       NEXT_PUBLIC_ENV: "staging",
+      REPORT_DIGEST_RECIPIENT: STAGING_RECIPIENT,
     });
     loadHandler();
 
@@ -162,11 +171,80 @@ describe("with NODE_ENV unset, as the Lambda runtime leaves it", () => {
   it("still loads, and staging still restricts to gmail.com", () => {
     // The positive control: the refusal above must come from the missing
     // value, not from NODE_ENV being unset.
-    useOnly({ DATABASE_URL, NEXT_PUBLIC_ENV: "staging" });
+    useOnly({
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "staging",
+      REPORT_DIGEST_RECIPIENT: STAGING_RECIPIENT,
+    });
     expect(typeof loadHandler().handler).toBe("function");
 
     expect(
       ["admin@gmail.com", "admin@northeastern.edu"].map(loadRecipientFilter()),
     ).toEqual([true, false]);
+  });
+});
+
+/**
+ * SCRUM-818. The digest goes to one configured address and never falls back
+ * to the admin roster, so the function must refuse to start without a valid
+ * one — before anything can be claimed or sent.
+ */
+describe("REPORT_DIGEST_RECIPIENT", () => {
+  it("refuses to start without it", () => {
+    useOnly({
+      NODE_ENV: "production",
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "production",
+    });
+
+    expect(loadHandler).toThrow(/REPORT_DIGEST_RECIPIENT is not set/);
+  });
+
+  it("refuses to start with it empty", () => {
+    useOnly({
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: "",
+    });
+
+    expect(loadHandler).toThrow(/REPORT_DIGEST_RECIPIENT is not set/);
+  });
+
+  it("refuses to start with a list of addresses", () => {
+    useOnly({
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: `${PRODUCTION_RECIPIENT},admin@northeastern.edu`,
+    });
+
+    expect(loadHandler).toThrow(/exactly one email address/);
+  });
+
+  it("refuses to start in production with anything but the shared inbox", () => {
+    useOnly({
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "production",
+      REPORT_DIGEST_RECIPIENT: "admin@northeastern.edu",
+    });
+
+    expect(loadHandler).toThrow(/may only go to NUCarpool@northeastern.edu/);
+  });
+
+  it("refuses to start on staging pointed at the production shared inbox", () => {
+    useOnly({
+      DATABASE_URL,
+      NEXT_PUBLIC_ENV: "staging",
+      REPORT_DIGEST_RECIPIENT: PRODUCTION_RECIPIENT,
+    });
+
+    expect(loadHandler).toThrow(
+      /staging must not send the digest to the production shared inbox/,
+    );
+  });
+
+  it("still reports a missing NEXT_PUBLIC_ENV first, because that check runs first", () => {
+    useOnly({ DATABASE_URL, REPORT_DIGEST_RECIPIENT: PRODUCTION_RECIPIENT });
+
+    expect(loadHandler).toThrow(/NEXT_PUBLIC_ENV/);
   });
 });

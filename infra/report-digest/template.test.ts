@@ -95,6 +95,66 @@ describe("the IAM policy is scoped to the one thing the job does", () => {
     // named a different one would deny every send at runtime.
     expect(TEMPLATE).toContain("ses:FromAddress: no-reply@carpoolnu.com");
   });
+
+  /**
+   * SCRUM-818. Every recipient on the message must be the configured one, so
+   * IAM refuses a send to the admin roster even if the code regressed.
+   * `ForAllValues` is what makes it "every"; a plain `StringEquals` on a
+   * multi-valued key would pass if any one address matched.
+   */
+  it("scopes the grant to the one configured recipient", () => {
+    expect(TEMPLATE).toContain(
+      [
+        "                ForAllValues:StringEqualsIgnoreCase:",
+        "                  ses:Recipients:",
+        "                    - Ref: DigestRecipient",
+      ].join("\n"),
+    );
+  });
+});
+
+/**
+ * SCRUM-818. The digest goes to one address the stack names, and there is no
+ * default for it: a default would be an address nobody chose for this stack,
+ * and the production one must never be a staging stack's default.
+ */
+describe("the digest recipient", () => {
+  const parameter = () => {
+    const start = TEMPLATE.indexOf("  DigestRecipient:\n");
+    const end = TEMPLATE.indexOf("\n\n", start);
+    expect(start).toBeGreaterThan(-1);
+    return TEMPLATE.slice(start, end);
+  };
+
+  it("is a required parameter with no default", () => {
+    expect(parameter()).toContain("Type: String");
+    expect(parameter()).not.toMatch(/Default:/);
+  });
+
+  it("admits one address only, refusing a list or a display name", () => {
+    const pattern = /AllowedPattern: "(.*)"/.exec(parameter())?.[1];
+    expect(pattern).toBeDefined();
+    // The YAML double-quoted string unescapes `\\` to `\`.
+    const regex = new RegExp((pattern as string).replace(/\\\\/g, "\\"));
+
+    expect(regex.test("NUCarpool@northeastern.edu")).toBe(true);
+    expect(regex.test("nucarpool.staging@gmail.com")).toBe(true);
+    for (const bad of [
+      "a@gmail.com,b@gmail.com",
+      "a@gmail.com;b@gmail.com",
+      "NUCarpool <NUCarpool@northeastern.edu>",
+      " NUCarpool@northeastern.edu",
+      "NUCarpool@northeastern",
+    ]) {
+      expect(regex.test(bad)).toBe(false);
+    }
+  });
+
+  it("reaches the function as REPORT_DIGEST_RECIPIENT", () => {
+    expect(TEMPLATE).toContain(
+      "          REPORT_DIGEST_RECIPIENT:\n            Ref: DigestRecipient\n",
+    );
+  });
 });
 
 describe("a failed or missed run is observable", () => {
@@ -152,13 +212,14 @@ describe("the function's environment is what the handler reads, and no more", ()
     ].map((match) => match[1]);
   };
 
-  it("sets exactly DATABASE_URL, NEXT_PUBLIC_ENV, REGION_AWS and NODE_OPTIONS", () => {
-    // `environment.test.ts` loads the handler with the first three and shows
+  it("sets exactly DATABASE_URL, NEXT_PUBLIC_ENV, REPORT_DIGEST_RECIPIENT, REGION_AWS and NODE_OPTIONS", () => {
+    // `environment.test.ts` loads the handler with the first four and shows
     // they are enough; NODE_OPTIONS only turns on source maps. Anything added
     // here should be something the handler's graph genuinely reads.
     expect(functionVariables()).toEqual([
       "DATABASE_URL",
       "NEXT_PUBLIC_ENV",
+      "REPORT_DIGEST_RECIPIENT",
       "REGION_AWS",
       "NODE_OPTIONS",
     ]);

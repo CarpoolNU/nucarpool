@@ -49,10 +49,20 @@ Parameters:
     Default: production
     AllowedValues: [production, staging]
     Description: >-
-      NEXT_PUBLIC_ENV. On staging the digest is deliverable only to gmail.com
-      addresses, which `isDeliverableRecipient` enforces - so a staging stack
-      with no gmail address on the admin roster sends nothing and skips with
-      `no_recipients`, which is a successful invocation rather than an alarm.
+      NEXT_PUBLIC_ENV. Decides which DigestRecipient values the function
+      accepts at startup - see DigestRecipient.
+
+  DigestRecipient:
+    Type: String
+    Description: >-
+      REPORT_DIGEST_RECIPIENT - the one address the digest is sent to; it
+      never goes to the admin roster (SCRUM-818). Required, with no default,
+      so every stack states where its mail goes. Production accepts only
+      NUCarpool@northeastern.edu. Staging accepts only a gmail.com address and
+      refuses the production shared inbox. Anything else stops the function
+      at startup, before a week is claimed.
+    AllowedPattern: "^[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+$"
+    ConstraintDescription: exactly one email address, with no display name or list.
 
   SesRegion:
     Type: String
@@ -128,6 +138,8 @@ Resources:
             Ref: DatabaseUrl
           NEXT_PUBLIC_ENV:
             Ref: DeployEnv
+          REPORT_DIGEST_RECIPIENT:
+            Ref: DigestRecipient
           REGION_AWS:
             Ref: SesRegion
           # The packaging script emits a sourcemap; without this the stack
@@ -138,7 +150,13 @@ Resources:
         # `generateAdminReportDigestEmailParams` sets, so this role cannot send
         # mail as anybody else even if it were used for something it should not
         # be. Resource has to stay "*" - SES authorises a send against the
-        # identity, and the condition is what narrows it.
+        # identity, and the conditions are what narrow it.
+        #
+        # And to the one recipient (SCRUM-818). Every address on the message
+        # must be DigestRecipient, so even a code change that started reading
+        # the admin roster again would be refused by IAM rather than mailed.
+        # IgnoreCase because the code sends the value exactly as configured
+        # and SES compares addresses case-insensitively anyway.
         - Statement:
             - Effect: Allow
               Action: ses:SendTemplatedEmail
@@ -146,6 +164,9 @@ Resources:
               Condition:
                 StringEquals:
                   ses:FromAddress: no-reply@carpoolnu.com
+                ForAllValues:StringEqualsIgnoreCase:
+                  ses:Recipients:
+                    - Ref: DigestRecipient
       Events:
         Weekly:
           Type: ScheduleV2

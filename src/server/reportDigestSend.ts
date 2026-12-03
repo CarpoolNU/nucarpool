@@ -1,8 +1,10 @@
 import { randomUUID } from "crypto";
 import { ReportDigestStatus, type PrismaClient } from "@prisma/client";
 import type { SendTemplatedEmailCommand, SESClient } from "@aws-sdk/client-ses";
-import { resolveAdminRecipients } from "./adminReportAlert";
-import { generateAdminReportDigestEmailParams } from "./emailParams";
+import {
+  generateAdminReportDigestEmailParams,
+  isDeliverableRecipient,
+} from "./emailParams";
 import {
   formatReasonBreakdown,
   summariseReports,
@@ -31,7 +33,7 @@ import {
  *   `reportDigestWindow.ts`      which week, derived from the calendar
  *   `reportDigestDelivery.ts`    whether that week has already been sent
  *   `reportDigest.ts`            the counts, from two columns of `Report`
- *   `adminReportAlert.ts`        who staff are, resolved from `Permission`
+ *   `reportDigestRecipient.ts`   where it goes: one configured address
  *   `emailParams.ts`             the `TemplateData`
  *
  * ## Why only critical reports mail anybody on filing
@@ -76,11 +78,15 @@ import {
 export const REPORT_DIGEST_SEND_WHEN_EMPTY = true;
 
 /**
- * The Prisma surface the digest needs: the delivery table, the report rows,
- * and the admin roster.
+ * The Prisma surface the digest needs: the delivery table and the report rows.
+ *
+ * **Not `user`.** The digest goes to one configured address and never to the
+ * admin roster (SCRUM-818), so it has no reason to read users at all, and
+ * leaving the delegate out of the type makes a roster lookup a compile error
+ * rather than a review comment.
  */
 export type ReportDigestPrisma = ReportDigestStore &
-  Pick<PrismaClient, "report" | "user">;
+  Pick<PrismaClient, "report">;
 
 export type DigestPreview = {
   window: ReportingWindow;
@@ -96,7 +102,10 @@ export type DigestRunOutcome =
       window: ReportingWindow;
       /**
        * `already_sent` — delivered previously; the retry guard working.
-       * `no_recipients` — nobody is staff, or staging may mail none of them.
+       * `no_recipients` — the configured recipient is not deliverable in
+       *   this deployment (staging mails gmail.com only). Startup validation
+       *   in `parseDigestRecipient` refuses that configuration first; this is
+       *   the second layer.
        * `empty_week` — no reports, and sending when empty is switched off.
        */
       reason: "already_sent" | "no_recipients" | "empty_week";
@@ -205,25 +214,24 @@ export const collectDigestRows = async (
  * What a digest for this instant's week would say, touching no state.
  *
  * Used by `scripts/send-report-digest.ts` for its dry run, so that an operator
- * can see the week, the counts and the recipient count without claiming the
- * window or sending anything. Nothing here writes, which is what makes the
- * script safe to point at production without `--apply`.
+ * can see the week, the counts and whether the configured recipient is
+ * deliverable without claiming the window or sending anything. Nothing here
+ * writes, which is what makes the script safe to point at production without
+ * `--apply`.
  */
 export const previewReportDigest = async (
   prisma: ReportDigestPrisma,
+  recipient: string,
   now: Date = new Date(),
   window: ReportingWindow = previousCompletedWeek(now),
 ): Promise<DigestPreview> => {
-  const [rows, recipientEmails] = await Promise.all([
-    collectDigestRows(prisma, window),
-    resolveAdminRecipients(prisma),
-  ]);
+  const rows = await collectDigestRows(prisma, window);
 
   return {
     window,
     windowLabel: formatReportingWindow(window),
     summary: summariseReports(rows),
-    recipientCount: recipientEmails.length,
+    recipientCount: isDeliverableRecipient(recipient) ? 1 : 0,
   };
 };
 
@@ -341,6 +349,10 @@ const recordDelivery = async (
  * with `held_by_another_run`, which is what stops an automatic retry from
  * mailing the week a second time. After that it is a human's decision.
  *
+ * **`recipient` is the only address the digest goes to** (SCRUM-818). It is
+ * required, the caller has already validated it with `parseDigestRecipient`,
+ * and there is no roster to fall back to.
+ *
  * `sleep` is supplied by tests, so the bounded retry of the `SENT` write does
  * not wait in real time.
  */
@@ -349,10 +361,11 @@ export const sendReportDigest = async (
   ses: Pick<SESClient, "send">,
   now: Date = new Date(),
   options: {
+    recipient: string;
     window?: ReportingWindow;
     token?: string;
     sleep?: (ms: number) => Promise<void>;
-  } = {},
+  },
 ): Promise<DigestRunOutcome> => {
   const window = options.window ?? previousCompletedWeek(now);
   // Supplied by tests; a fresh uuid per run otherwise, which is all the token
@@ -394,19 +407,16 @@ export const sendReportDigest = async (
     command: SendTemplatedEmailCommand;
   };
   try {
-    const [rows, recipientEmails] = await Promise.all([
-      collectDigestRows(prisma, window),
-      resolveAdminRecipients(prisma),
-    ]);
+    const rows = await collectDigestRows(prisma, window);
 
     const summary = summariseReports(rows);
     const windowLabel = formatReportingWindow(window);
 
-    if (recipientEmails.length === 0) {
-      // Not a fault. A deployment with no admins yet, or a staging roster
-      // with no gmail address, is a real state — `isDeliverableRecipient`
-      // filters rather than throwing for exactly this reason. The claim goes
-      // back so that a roster fixed later still gets this week's digest.
+    if (!isDeliverableRecipient(options.recipient)) {
+      // The second layer behind `parseDigestRecipient`, which refuses this
+      // configuration at startup: the same rule every staging email obeys.
+      // The claim goes back so that a recipient fixed later still gets this
+      // week's digest.
       await releaseDigestClaim(prisma, window, token);
       return { status: "skipped", window, reason: "no_recipients" };
     }
@@ -427,10 +437,10 @@ export const sendReportDigest = async (
     prepared = {
       summary,
       windowLabel,
-      recipientCount: recipientEmails.length,
+      recipientCount: 1,
       command: new SendTemplatedEmailCommand(
         generateAdminReportDigestEmailParams({
-          recipientEmails,
+          recipientEmail: options.recipient,
           windowLabel,
           reasonBreakdown: formatReasonBreakdown(summary),
           reportCount: summary.reportCount,

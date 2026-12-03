@@ -1,8 +1,11 @@
 /**
  * Send the weekly admin report digest for a completed Monday-to-Sunday week.
  *
- * One email to every `permission != USER` user, carrying the week's report
- * counts and a link to `/admin`. No reporter text, no conversation snapshot
+ * One email to the single address in `REPORT_DIGEST_RECIPIENT` — the shared
+ * inbox `NUCarpool@northeastern.edu` in production, never the admin roster
+ * (SCRUM-818) — carrying the week's report counts and a link to `/admin`.
+ * The variable is required for a dry run too; `parseDigestRecipient` says
+ * which values each deployment accepts. No reporter text, no conversation snapshot
  * and nothing identifying any user — see `src/server/reportDigest.ts` for why
  * repeat subjects are counted rather than named.
  *
@@ -64,6 +67,8 @@ import {
   previewReportDigest,
   sendReportDigest,
 } from "../src/server/reportDigestSend";
+import { parseDigestRecipient } from "../src/server/reportDigestRecipient";
+import { deployEnv } from "../src/utils/env/deployEnv";
 
 export type DigestArgs = {
   apply: boolean;
@@ -179,12 +184,18 @@ const main = async () => {
   const args = parseDigestArgs(process.argv.slice(2));
   const now = new Date();
   const window = resolveDigestWindow(args, now);
+  // SCRUM-818: the one address the digest goes to, validated before any
+  // connection opens. There is no fallback to the admin roster.
+  const recipient = parseDigestRecipient(
+    process.env.REPORT_DIGEST_RECIPIENT,
+    deployEnv.NEXT_PUBLIC_ENV,
+  );
 
   const prisma = new PrismaClient();
 
   try {
     if (!args.apply) {
-      const preview = await previewReportDigest(prisma, now, window);
+      const preview = await previewReportDigest(prisma, recipient, now, window);
 
       console.log("Dry run. Nothing claimed, nothing sent.\n");
       printSummary(
@@ -202,8 +213,8 @@ const main = async () => {
 
       if (preview.recipientCount === 0) {
         console.log(
-          "\n✖ No deliverable admin recipients. Nothing would be sent. " +
-            "On staging only gmail.com addresses are deliverable.",
+          "\n✖ REPORT_DIGEST_RECIPIENT is not deliverable here. Nothing " +
+            "would be sent. On staging only gmail.com addresses are deliverable.",
         );
       } else {
         console.log("\nRe-run with --apply to send.");
@@ -217,7 +228,10 @@ const main = async () => {
     // reads credentials from `serverEnv` at import time.
     const { sesClient } = await import("../src/server/ses");
 
-    const outcome = await sendReportDigest(prisma, sesClient, now, { window });
+    const outcome = await sendReportDigest(prisma, sesClient, now, {
+      recipient,
+      window,
+    });
 
     if (outcome.status === "sent") {
       console.log(
@@ -247,8 +261,8 @@ const main = async () => {
               `progress, it failed — check its output before re-running`
             : ""),
         no_recipients:
-          "no deliverable admin recipients; the claim was released so a " +
-          "later run can still send this week",
+          "REPORT_DIGEST_RECIPIENT is not deliverable here; the claim was " +
+          "released so a later run can still send this week",
         empty_week: "no reports this week, and empty weeks are not sent",
       };
 

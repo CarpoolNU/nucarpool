@@ -226,8 +226,12 @@ export function generateAdminReportEmailParams(
  * would be noise that still has to be kept in step.
  */
 export interface AdminReportDigestEmailSchema {
-  /** Staff, resolved from `Permission` on the server. Never input. */
-  recipientEmails: string[];
+  /**
+   * The one configured recipient, validated by `parseDigestRecipient` — the
+   * shared inbox in production (SCRUM-818). A single string rather than a
+   * list, so `ToAddresses` holds exactly one address by construction.
+   */
+  recipientEmail: string;
   /** The week covered, e.g. `29 Sep – 5 Oct 2026`. */
   windowLabel: string;
   /** Per-reason counts as one line, already formatted. */
@@ -244,7 +248,7 @@ export function generateAdminReportDigestEmailParams(
 ): SendTemplatedEmailCommandInput {
   return {
     Source: "no-reply@carpoolnu.com",
-    Destination: { ToAddresses: schema.recipientEmails },
+    Destination: { ToAddresses: [schema.recipientEmail] },
     Template: "AdminReportDigestTemplate",
     TemplateData: JSON.stringify({
       windowLabelHtml: escapeHtmlAttribute(schema.windowLabel),

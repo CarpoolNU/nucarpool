@@ -37,6 +37,16 @@ import type {
   ReportDigestPrisma,
 } from "../../src/server/reportDigestSend";
 
+/**
+ * The recipient is validated when the module loads, from the process
+ * environment; `reportDigestRecipient.test.ts` and `environment.test.ts`
+ * cover that. Here it is fixed, and every test supplies its own through
+ * `deps`.
+ */
+jest.mock("./digestRecipient", () => ({
+  digestRecipient: "NUCarpool@northeastern.edu",
+}));
+
 jest.mock("../../src/server/reportDigestSend", () => ({
   sendReportDigest: jest.fn(),
   previewReportDigest: jest.fn(),
@@ -65,7 +75,8 @@ const NOW = new Date("2026-10-05T12:00:00Z");
  */
 const prisma = { sentinel: "prisma" } as unknown as ReportDigestPrisma;
 const ses = { send: jest.fn() };
-const deps: ReportDigestDeps = { prisma, ses };
+const RECIPIENT = "NUCarpool@northeastern.edu";
+const deps: ReportDigestDeps = { prisma, ses, recipient: RECIPIENT };
 
 const SUMMARY: ReportDigestSummary = {
   reportCount: 3,
@@ -102,6 +113,7 @@ describe("which week the invocation covers", () => {
 
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(mockSend.mock.calls[0][3]).toEqual({
+      recipient: RECIPIENT,
       window: previousCompletedWeek(NOW),
     });
   });
@@ -116,6 +128,7 @@ describe("which week the invocation covers", () => {
     await runReportDigest(deps, event, NOW);
 
     expect(mockSend.mock.calls[0][3]).toEqual({
+      recipient: RECIPIENT,
       window: previousCompletedWeek(NOW),
     });
   });
@@ -128,6 +141,7 @@ describe("which week the invocation covers", () => {
     // `weekContaining` of noon UTC on that date. Midnight would land on the
     // preceding Sunday evening in America/New_York and select the week before.
     expect(mockSend.mock.calls[0][3]).toEqual({
+      recipient: RECIPIENT,
       window: weekContaining(new Date("2026-09-07T12:00:00Z")),
     });
   });
@@ -141,6 +155,7 @@ describe("which week the invocation covers", () => {
 
     expect(mockSend.mock.calls[0][2]).toBe(late);
     expect(mockSend.mock.calls[0][3]).toEqual({
+      recipient: RECIPIENT,
       window: previousCompletedWeek(late),
     });
   });
@@ -154,6 +169,14 @@ describe("it adapts rather than reimplementing the job", () => {
 
     expect(mockSend.mock.calls[0][0]).toBe(prisma);
     expect(mockSend.mock.calls[0][1]).toBe(ses);
+  });
+
+  it("sends to the configured recipient and nobody else (SCRUM-818)", async () => {
+    mockSend.mockResolvedValue(sentOutcome());
+
+    await runReportDigest(deps, {}, NOW);
+
+    expect(mockSend.mock.calls[0][3]).toMatchObject({ recipient: RECIPIENT });
   });
 
   it("claims nothing and sends nothing on its own", async () => {

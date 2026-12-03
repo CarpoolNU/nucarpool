@@ -1,6 +1,9 @@
 // First, so a missing NEXT_PUBLIC_ENV refuses to start before anything else
 // in the graph runs. See the file for why this is not left to `deployEnv.ts`.
 import "./requireDeployEnv";
+// Second, so a missing or invalid REPORT_DIGEST_RECIPIENT refuses to start
+// before anything can be claimed or sent (SCRUM-818).
+import { digestRecipient } from "./digestRecipient";
 import { PrismaClient } from "@prisma/client";
 import { SESClient } from "@aws-sdk/client-ses";
 import {
@@ -69,6 +72,13 @@ import {
  * A missing `NEXT_PUBLIC_ENV` refuses to start, through `requireDeployEnv.ts`,
  * rather than reading as `development`, which would turn staging's filter off.
  *
+ * `REPORT_DIGEST_RECIPIENT` names the **one** address the digest goes to —
+ * the shared inbox `NUCarpool@northeastern.edu` in production (SCRUM-818). It
+ * replaces the admin roster entirely and has no fallback to it. A missing or
+ * invalid value, a production value other than the shared inbox, or a staging
+ * value the gmail.com rule would refuse (the shared inbox included) refuses
+ * to start, through `digestRecipient.ts`.
+ *
  * `REGION_AWS` is the repository's name for SES's region and is read here for
  * the same purpose, falling back to the `AWS_REGION` the Lambda runtime always
  * sets. The two differ whenever the function is deployed outside the region
@@ -92,6 +102,8 @@ export type ReportDigestEvent = {
 export type ReportDigestDeps = {
   prisma: ReportDigestPrisma;
   ses: Pick<SESClient, "send">;
+  /** The validated `REPORT_DIGEST_RECIPIENT`: the only address mailed. */
+  recipient: string;
 };
 
 /**
@@ -149,6 +161,7 @@ export const runReportDigest = async (
   const windowLabel = formatReportingWindow(window);
 
   const outcome = await sendReportDigest(deps.prisma, deps.ses, now, {
+    recipient: deps.recipient,
     window,
   });
 
@@ -269,6 +282,7 @@ const liveDeps = (): ReportDigestDeps => {
     cached = {
       prisma: new PrismaClient(),
       ses: buildSesClient(),
+      recipient: digestRecipient,
     };
   }
 
