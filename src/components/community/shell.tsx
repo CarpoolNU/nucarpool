@@ -152,7 +152,21 @@ const CommunityChrome = ({ children }: { children?: ReactNode }) => (
       </div>
     </header>
 
-    <main className="mx-auto max-w-2xl px-4 pt-6 pb-16">{children}</main>
+    {/* **Long unbroken strings wrap here, once, for the whole column**
+        (SCRUM-787). Titles, bodies, comments, handles and the search heading
+        are all member-written, and a pasted URL has no space to break at — so
+        on a phone it ran past the column and gave the scroller a sideways
+        scroll. The property inherits, so declaring it on the column covers
+        every descendant, including ones not written yet.
+
+        `anywhere` rather than `break-word`: the two break a line the same
+        way, but only `anywhere` lets the long word shrink an element's
+        min-content width, which is what a flex item without its own
+        min-width guard sizes itself by. With `break-word` such an item keeps
+        the URL's full width and the overflow comes back one level up. */}
+    <main className="mx-auto max-w-2xl px-4 pt-6 pb-16 wrap-anywhere">
+      {children}
+    </main>
   </>
 );
 
