@@ -4,7 +4,9 @@
  * **Every refusal here renders the same way**, because the service makes them
  * identical on purpose: a post that is deleted, moderator-hidden, or written by
  * someone the reader has a block with all arrive as NOT_FOUND, and telling them
- * apart in the UI would undo the §7.2 reasoning the server implements.
+ * apart in the UI would undo the §7.2 reasoning the server implements. A
+ * failure that is *not* NOT_FOUND is not a refusal, and gets a retry instead
+ * (SCRUM-792).
  *
  * **Guarded on the server**, like the feed. `communityPageGuard` decides who
  * reaches this page, so the thread's queries wait only for the post id the
@@ -20,9 +22,13 @@ import {
   EmptyState,
   ErrorNote,
   ListFooter,
+  LoadFailed,
 } from "../../components/community/shell";
 import { listFooterState } from "../../components/community/listFooterState";
-import { readableError } from "../../components/community/readableError";
+import {
+  isNotFound,
+  readableError,
+} from "../../components/community/readableError";
 import { newDraftState } from "../../components/community/editDraft";
 import {
   drainAfterReply,
@@ -124,7 +130,10 @@ const PostDetail = () => {
   const me = trpc.community.profiles.me.useQuery();
   const post = trpc.community.posts.byId.useQuery(
     { postId: postId ?? "" },
-    { enabled, retry: false, ...communityQueryOptions },
+    // No `retry` here: the app's policy already declines to retry NOT_FOUND,
+    // and turning retries off as well only gave up on a dropped connection
+    // after one attempt (SCRUM-792).
+    { enabled, ...communityQueryOptions },
   );
   // Paged, for the reason SCRUM-680 gives: a thread that fetched one page
   // could swallow the reader's own reply if it landed past the first twenty.
@@ -132,7 +141,6 @@ const PostDetail = () => {
     { postId: postId ?? "" },
     {
       enabled,
-      retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
       ...communityQueryOptions,
     },
@@ -167,6 +175,22 @@ const PostDetail = () => {
 
   if (!postId) {
     return <CommunityShell />;
+  }
+
+  // Only NOT_FOUND is the service saying the post is gone. Anything else is a
+  // request that failed, and calling that a removal is how a reader on a
+  // flaky connection comes to repost something that is still there.
+  if (post.error && !isNotFound(post.error)) {
+    return (
+      <CommunityShell>
+        <LoadFailed
+          heading="Couldn't load this post"
+          message={readableError(post.error.message)}
+          busy={post.isFetching}
+          onRetry={() => post.refetch()}
+        />
+      </CommunityShell>
+    );
   }
 
   if (post.error) {

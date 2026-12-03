@@ -51,6 +51,20 @@ const isSerialized = (message: string): boolean => {
   }
 };
 
+/**
+ * Whether a query failed because the thing it asked for is not there.
+ *
+ * **The only failure a page may render as "gone".** The service answers a
+ * deleted, hidden or blocked target with NOT_FOUND on purpose, so that copy is
+ * right for it — but a dropped connection arrives with no `data` at all, and a
+ * 500 with a code that says nothing about the content. Calling either of those
+ * a removal tells a reader on a flaky phone that a post they can still reach
+ * was deleted (SCRUM-792).
+ */
+export const isNotFound = (
+  error: { data?: { code?: string } | null } | null | undefined,
+): boolean => error?.data?.code === "NOT_FOUND";
+
 export const readableError = (
   message: string | null | undefined,
   source: ErrorSource = "request",
