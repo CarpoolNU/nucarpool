@@ -86,6 +86,17 @@ export class FakeCommentRepository implements CommentRepository {
     return afterCursor.slice(0, query.limit);
   }
 
+  /** Every row, hidden and deleted included, as the port requires. */
+  async findPostIds(
+    commentIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    return new Map(
+      this.rows
+        .filter((row) => commentIds.includes(row.id))
+        .map((row) => [row.id, row.postId]),
+    );
+  }
+
   /** The same four-reason collapse as `FakePostRepository.findVisibleById`. */
   async findVisibleById(
     commentId: string,

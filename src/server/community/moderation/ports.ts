@@ -137,6 +137,23 @@ export interface ReportRepository {
   countOpenUrgent(): Promise<number>;
 
   /**
+   * How many OPEN reports each target has, positionally: one number per
+   * target, in order, `0` for a target with none.
+   *
+   * **Scoped to the targets on one queue page, never the whole queue**, which
+   * is what keeps it out of `countOpenUrgent`'s objection to general
+   * aggregates. A page names at most `MAX_PAGE_SIZE` targets, and the open
+   * reports on one target are bounded too: `ReportService.create` refuses a
+   * report on a hidden target, and the threshold hides it.
+   *
+   * It is a number of reports, not of reporters as people: the unique triple
+   * makes the two equal, and the answer names nobody (see `QueuedReport`).
+   */
+  countOpenByTarget(
+    targets: ReadonlyArray<{ targetType: TargetType; targetId: string }>,
+  ): Promise<readonly number[]>;
+
+  /**
    * Conditional on `status = 'OPEN'`. Returns whether this caller won.
    *
    * A `false` means the report is absent or somebody else resolved it first;

@@ -177,9 +177,10 @@ export const createCommunityServices = (
   // `moderation` reaches `content` through this one object: it reads a target
   // as a report subject and hides it, and never sees a post or comment
   // repository. `ReportService` takes it as the reader and the hider (the
-  // auto-hide). `ModerationService` does not take it at all: a review hides
-  // through the `ContentTargetVisibility` its transaction builds, so the hide
-  // commits or rolls back with the report.
+  // auto-hide). `ModerationService` takes it only as the read-only
+  // `ContentThreadLocator`, to link each queued report to its thread
+  // (SCRUM-796). A review hides through the `ContentTargetVisibility` its
+  // transaction builds, so the hide commits or rolls back with the report.
   const contentTargets = new ContentTargets(postRepository, commentRepository);
 
   return {
@@ -215,6 +216,7 @@ export const createCommunityServices = (
     moderation: new ModerationService(
       reportRepository,
       profileReader,
+      contentTargets,
       host,
       prismaReviewTransactions(store, auditIn),
     ),

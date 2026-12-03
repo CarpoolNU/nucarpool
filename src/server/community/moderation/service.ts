@@ -2,6 +2,7 @@ import { requireModerator, type CommunityActor, type Member } from "../actor";
 import type {
   ContentTargetHider,
   ContentTargetReader,
+  ContentThreadLocator,
   TargetType,
 } from "../content/public";
 import type { CommunityHostPort } from "../host/CommunityHostPort";
@@ -162,6 +163,8 @@ export class ModerationService {
   constructor(
     private readonly reports: ReportRepository,
     private readonly profiles: ProfileReader,
+    /** Read-only: it places a target in its thread, and can hide nothing. */
+    private readonly threads: ContentThreadLocator,
     private readonly host: CommunityHostPort,
     private readonly reviews: ReviewTransactions,
   ) {}
@@ -251,10 +254,21 @@ export class ModerationService {
     const openUrgentCount =
       after === null ? await this.reports.countOpenUrgent() : null;
 
+    // Where each target lives and how many reports are on it (SCRUM-796),
+    // after the audit for the same reason as the two reads above. Both are
+    // positional, one entry per row of `page`.
+    const postIds = await this.threads.threadPostIds(
+      page.map((row) => ({ type: row.targetType, id: row.targetId })),
+    );
+    const openCounts = await this.reports.countOpenByTarget(page);
+
     const last = page[page.length - 1];
     return {
-      reports: page.map((row) =>
-        toQueuedReport(row, handles.get(row.reportedUserId)?.handle),
+      reports: page.map((row, index) =>
+        toQueuedReport(row, handles.get(row.reportedUserId)?.handle, {
+          postId: postIds[index] ?? null,
+          openReportCount: openCounts[index] ?? 0,
+        }),
       ),
       openUrgentCount,
       nextCursor:

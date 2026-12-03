@@ -769,6 +769,22 @@ export class PrismaCommentRepository implements CommentRepository {
   }
 
   /**
+   * One `IN` over the primary key, so a queue page costs one read however many
+   * replies it holds. `select` narrows the row to the two columns the map
+   * needs, as `PrismaReportRepository.countsFor` does.
+   */
+  async findPostIds(
+    commentIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    if (commentIds.length === 0) return new Map();
+    const rows = await this.store.communityComment.findMany({
+      where: { id: { in: [...new Set(commentIds)] } },
+      select: { id: true, postId: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.postId]));
+  }
+
+  /**
    * Hides a comment, once. See {@link PrismaPostRepository.hide}.
    *
    * **The `hidden_at IS NULL` in the `WHERE` is load-bearing**: it makes a

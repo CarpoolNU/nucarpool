@@ -63,6 +63,8 @@ class CountingReportRepository implements ReportRepository {
   list: ReportRepository["list"] = (query) => this.inner.list(query);
   countOpenUrgent: ReportRepository["countOpenUrgent"] = () =>
     this.inner.countOpenUrgent();
+  countOpenByTarget: ReportRepository["countOpenByTarget"] = (targets) =>
+    this.inner.countOpenByTarget(targets);
   resolve: ReportRepository["resolve"] = (input) => this.inner.resolve(input);
   resolveSiblings: ReportRepository["resolveSiblings"] = (input) =>
     this.inner.resolveSiblings(input);

@@ -203,6 +203,45 @@ export class PrismaReportRepository implements ReportRepository {
   }
 
   /**
+   * One read for the page, grouped here rather than by `groupBy`, which
+   * `ReportStore` would have to type for no gain: the rows are bounded (see
+   * the port) and only the two key columns come back.
+   *
+   * **The `OR` of `(targetType, targetId)` pairs is what
+   * `@@index([targetType, targetId])` serves.** A bare `targetId IN (...)`
+   * would skip the index's leading column.
+   */
+  async countOpenByTarget(
+    targets: ReadonlyArray<{ targetType: TargetType; targetId: string }>,
+  ): Promise<readonly number[]> {
+    if (targets.length === 0) return [];
+    const key = (type: TargetType, id: string) => `${type}:${id}`;
+    const unique = [
+      ...new Map(
+        targets.map((t) => [key(t.targetType, t.targetId), t]),
+      ).values(),
+    ];
+
+    const rows = await this.store.communityReport.findMany({
+      where: {
+        status: "OPEN",
+        OR: unique.map((t) => ({
+          targetType: t.targetType,
+          targetId: t.targetId,
+        })),
+      },
+      select: { targetType: true, targetId: true },
+    });
+
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const k = key(row.targetType, row.targetId);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return targets.map((t) => counts.get(key(t.targetType, t.targetId)) ?? 0);
+  }
+
+  /**
    * Resolves one report, once.
    *
    * **The `status = 'OPEN'` in the `WHERE` is the whole concurrency guard.**
