@@ -111,8 +111,8 @@ describe("logRateLimited", () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0]).toHaveLength(1);
-    expect(typeof calls[0][0]).toBe("string");
-    expect(String(calls[0][0]).split("\n")).toHaveLength(1);
+    expect(typeof calls[0]?.[0]).toBe("string");
+    expect(String(calls[0]?.[0]).split("\n")).toHaveLength(1);
   });
 
   it("writes the formatted line", () => {
@@ -120,7 +120,7 @@ describe("logRateLimited", () => {
 
     logRateLimited(FIELDS, logger);
 
-    expect(calls[0][0]).toBe(formatRateLimited(FIELDS));
+    expect(calls[0]?.[0]).toBe(formatRateLimited(FIELDS));
   });
 
   it("defaults to console.warn, not console.error", () => {
