@@ -21,8 +21,18 @@ import type {
 export type QueueViewState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
+  | { kind: "needsHandle" }
   | { kind: "empty"; status: ReportStatus }
   | { kind: "reports"; reports: QueuedReport[]; hasMore: boolean };
+
+/**
+ * Whether the viewer has a Community handle, as far as the page knows.
+ *
+ * `"checking"` is a read in flight. `"unknown"` means the page has no answer,
+ * either because it never asked or because the read failed. The page asks only
+ * after a `FORBIDDEN`, and nothing else depends on the answer.
+ */
+export type ViewerHandle = "claimed" | "none" | "checking" | "unknown";
 
 /**
  * Reads the paged queue as one of the four states.
@@ -52,16 +62,37 @@ export type QueueViewState =
  *
  * **`hasMore` follows the last page's cursor.** The first page's cursor is
  * still set once a second page has been fetched.
+ *
+ * **A `FORBIDDEN` from someone with no handle is a step, not an error**
+ * (SCRUM-784). The moderator tier needs a handle as well as an ADMIN or
+ * MANAGER permission. So a staff member who has never claimed one is refused
+ * with "Claim a community handle before moderating.", and "Try again" cannot
+ * get past that refusal. That case becomes `needsHandle`, and the page puts
+ * the handle gate where the refusal would have been. The test is the code plus
+ * the viewer's handle, never the message text: the server's wording can change
+ * without anyone remembering this page matches it. A `FORBIDDEN` for someone
+ * who *has* a handle stays an error, because a handle is not their missing
+ * step. While the handle read is in flight the state is `loading`, so the dead
+ * end does not flash on screen before the gate replaces it.
  */
 export const queueViewState = ({
   status,
   error,
+  errorCode,
+  viewerHandle,
   pages,
 }: {
   status: ReportStatus;
   error: string | null;
+  /** The tRPC code of `error`, when there is one. */
+  errorCode: string | null;
+  viewerHandle: ViewerHandle;
   pages: ReportQueuePage[] | undefined;
 }): QueueViewState => {
+  if (error !== null && errorCode === "FORBIDDEN") {
+    if (viewerHandle === "none") return { kind: "needsHandle" };
+    if (viewerHandle === "checking") return { kind: "loading" };
+  }
   if (error !== null) return { kind: "error", message: error };
   if (pages === undefined) return { kind: "loading" };
 
