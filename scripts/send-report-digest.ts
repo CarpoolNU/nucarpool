@@ -50,6 +50,7 @@
 import { PrismaClient } from "@prisma/client";
 import {
   formatReportingWindow,
+  formatWeekArgument,
   previousCompletedWeek,
   REPORT_DIGEST_SCHEDULE,
   weekContaining,
@@ -99,6 +100,16 @@ export const parseDigestArgs = (argv: readonly string[]): DigestArgs => {
       if (!value || !WEEK_ARG_PATTERN.test(value)) {
         throw new Error("--week needs a date like 2026-09-28.");
       }
+      // The pattern admits `2026-02-31`, which `Date` silently rolls over to
+      // 3 March — a different week from the one typed (SCRUM-816). A real
+      // date survives the round trip through `Date` unchanged.
+      const parsed = new Date(`${value}T12:00:00Z`);
+      if (
+        Number.isNaN(parsed.getTime()) ||
+        parsed.toISOString().slice(0, 10) !== value
+      ) {
+        throw new Error(`--week ${value} is not a calendar date.`);
+      }
       args.week = value;
       index += 1;
       continue;
@@ -126,10 +137,27 @@ export const parseDigestArgs = (argv: readonly string[]): DigestArgs => {
 export const resolveDigestWindow = (
   args: DigestArgs,
   now: Date,
-): ReportingWindow =>
-  args.week
-    ? weekContaining(new Date(`${args.week}T12:00:00Z`))
-    : previousCompletedWeek(now);
+): ReportingWindow => {
+  if (!args.week) {
+    return previousCompletedWeek(now);
+  }
+
+  const window = weekContaining(new Date(`${args.week}T12:00:00Z`));
+
+  // Only a week that has ended may be named (SCRUM-816). The running week
+  // would go out partial and a future one empty, and either would then be
+  // recorded `SENT` — so its real digest would be refused as `already_sent`
+  // once the week was over. Refused for a dry run too, so a preview never
+  // shows a week `--apply` would refuse.
+  if (window.end.getTime() > now.getTime()) {
+    throw new Error(
+      `--week ${args.week} is in a week that has not ended yet ` +
+        `(${formatReportingWindow(window)}). Only a completed week can be sent.`,
+    );
+  }
+
+  return window;
+};
 
 /** The counts, printed the same way whether this is a dry run or a send. */
 const printSummary = (
@@ -212,7 +240,12 @@ const main = async () => {
         already_sent:
           "this week has already been delivered; nothing was sent again",
         held_by_another_run:
-          "another run holds the claim for this week; it is sending it",
+          "another run holds the claim for this week" +
+          (outcome.reason === "held_by_another_run" && outcome.claimExpiresAt
+            ? ` (claimed ${outcome.claimedAt?.toISOString()}, expires ` +
+              `${outcome.claimExpiresAt.toISOString()}); if no run is in ` +
+              `progress, it failed — check its output before re-running`
+            : ""),
         no_recipients:
           "no deliverable admin recipients; the claim was released so a " +
           "later run can still send this week",
@@ -226,20 +259,31 @@ const main = async () => {
       return;
     }
 
+    // SCRUM-816. A plain re-run after next Monday selects a different week,
+    // so each message names the `--week` that resends this one, and says
+    // whether resending is safe.
+    const label = formatReportingWindow(window);
+    const resend = `--apply --week ${formatWeekArgument(window)}`;
+    const row = `report_digest_delivery for window_start ${window.start.toISOString()}`;
+
     if (outcome.reason === "state_not_recorded") {
       console.error(
-        `✖ The digest for ${formatReportingWindow(window)} was sent but ` +
-          `could not be recorded as delivered — this run lost its claim ` +
-          `mid-flight. A later run may send this week a second time. ` +
-          `Check report_digest_delivery for window_start ` +
-          `${window.start.toISOString()} before running again.`,
+        `✖ The digest for ${label} was sent but could not be recorded as ` +
+          `delivered. Do not resend it: SES accepted the mail. Check ${row}.`,
+      );
+    } else if (outcome.reason === "delivery_unknown") {
+      console.error(
+        `✖ SES did not confirm whether it accepted the digest for ${label}. ` +
+          `The claim is kept for 15 minutes so nothing resends it. Check ` +
+          `whether it arrived; if it did not, re-run with ${resend} after ` +
+          `the claim in ${row} expires.`,
       );
     } else {
       console.error(
-        `✖ The digest for ${formatReportingWindow(window)} was not sent. ` +
-          `The claim was released, so re-running retries the same week. ` +
-          `If SES reported TemplateDoesNotExist, publish the template ` +
-          `first: python3 scripts/emailtemplate.py --apply`,
+        `✖ The digest for ${label} was not sent, and the claim was ` +
+          `released, so resending is safe: re-run with ${resend}. If SES ` +
+          `reported TemplateDoesNotExist, publish the template first: ` +
+          `python3 scripts/emailtemplate.py --apply`,
       );
     }
 

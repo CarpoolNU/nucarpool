@@ -293,15 +293,18 @@ deliberately no run-state table in this repository.
 
 ## When something goes wrong
 
-| Symptom                          | Where to look                                                                                                          |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `-failed` alarm                  | Function logs. The claim was released, so the next run retries the same week; nothing was lost.                        |
-| `-missed` alarm                  | The schedule is disabled, deleted, or not reaching the function. Send the skipped week with the `week` payload below.  |
-| `-dead-lettered` alarm           | The DLQ message body says why Scheduler could not invoke it.                                                           |
-| `TemplateDoesNotExist`           | Step 2 was skipped.                                                                                                    |
-| `Missing environment variables`  | `NEXT_PUBLIC_ENV` is unset or not an allowed value. Anything else named means the handler's import graph has grown.    |
-| Skips `no_recipients` every week | No `permission != USER` user has a deliverable address. On staging, only `gmail.com` is deliverable.                   |
-| `state_not_recorded`             | The mail went out but the row does not say so. Check `report_digest_delivery` before the next Monday — it may re-send. |
+| Symptom                          | Where to look                                                                                                                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-failed` alarm                  | Function logs. The error names the outcome and, where a resend is safe, the exact `{"week": ...}` payload.                                                                                           |
+| `send_failed`                    | SES refused it or the run failed first; the claim was released. **Next Monday's run covers a different week**, so resend this one with the payload in the error unless a retry already delivered it. |
+| `delivery_unknown`               | SES's reply was lost or was a 5xx, so it may have delivered. The claim is kept for 15 minutes. Check whether the digest arrived before resending.                                                    |
+| `-missed` alarm                  | The schedule is disabled, deleted, or not reaching the function. Send the skipped week with the `week` payload below.                                                                                |
+| `-dead-lettered` alarm           | The DLQ message body says why Scheduler could not invoke it.                                                                                                                                         |
+| `TemplateDoesNotExist`           | Step 2 was skipped.                                                                                                                                                                                  |
+| `Missing environment variables`  | `NEXT_PUBLIC_ENV` is unset or not an allowed value. Anything else named means the handler's import graph has grown.                                                                                  |
+| Skips `no_recipients` every week | No `permission != USER` user has a deliverable address. On staging, only `gmail.com` is deliverable.                                                                                                 |
+| Skips `held_by_another_run`      | Another run holds the claim. The log line gives `claimedAt` and `claimExpiresAt`; if no run is in progress, the holder failed and alarmed.                                                           |
+| `state_not_recorded`             | SES accepted the mail but the row does not say so. **Do not resend**; the log carries SES's `MessageId`. The claim is kept.                                                                          |
 
 ### Sending a week that was missed
 
@@ -315,8 +318,10 @@ aws lambda invoke \
   /tmp/digest-week.json
 ```
 
-The payload is validated by the same `parseDigestArgs` the ops script uses, so a
-malformed date is refused before anything is claimed.
+The payload is validated by the same `parseDigestArgs` and `resolveDigestWindow`
+the ops script uses, so a malformed or impossible date (`2026-02-31`), or one in
+a week that has not ended yet, is refused before anything is claimed. Sending a
+week early would record it `SENT` and block its real digest.
 
 ## Two options deliberately left on the table
 

@@ -19,6 +19,7 @@ import utc from "dayjs/plugin/utc";
 import timezone from "dayjs/plugin/timezone";
 import {
   formatReportingWindow,
+  formatWeekArgument,
   previousCompletedWeek,
   REPORT_DIGEST_SCHEDULE,
   weekContaining,
@@ -255,6 +256,43 @@ describe("formatReportingWindow", () => {
     expect(
       formatReportingWindow(weekContaining(et("2026-10-28 12:00:00"))),
     ).toBe("26 Oct – 1 Nov 2026");
+  });
+});
+
+/**
+ * The `{"week": ...}` value an operator pastes to resend a week (SCRUM-816).
+ * It is only useful if it selects the week it was printed for, so the
+ * assertion that matters is the round trip, not the string.
+ */
+describe("formatWeekArgument", () => {
+  it("names the week's Monday as a Boston calendar date", () => {
+    expect(formatWeekArgument(weekContaining(et("2026-09-30 12:00:00")))).toBe(
+      "2026-09-28",
+    );
+  });
+
+  it("does not take the UTC date of a Monday that opens at 04:00 or 05:00 UTC", () => {
+    // Both are the same Monday in Boston; the UTC instant is 04:00 in summer
+    // and 05:00 in winter, so a `toISOString().slice(0, 10)` would happen to
+    // agree. This pins the reason it agrees rather than the coincidence.
+    expect(formatWeekArgument(weekContaining(et("2026-07-08 23:30:00")))).toBe(
+      "2026-07-06",
+    );
+    expect(formatWeekArgument(weekContaining(et("2026-12-06 23:30:00")))).toBe(
+      "2026-11-30",
+    );
+  });
+
+  it("selects the same week again for every Monday of 2026, both DST transitions included", () => {
+    let monday = weekContaining(et("2026-01-05 12:00:00"));
+
+    for (let week = 0; week < 52; week += 1) {
+      const argument = formatWeekArgument(monday);
+      const reread = weekContaining(new Date(`${argument}T12:00:00Z`));
+
+      expect(describeWindow(reread)).toEqual(describeWindow(monday));
+      monday = weekContaining(monday.end);
+    }
   });
 });
 

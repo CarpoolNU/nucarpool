@@ -112,9 +112,12 @@ describe("claimDigestWindow", () => {
 
     const second = await claimDigestWindow(prisma, WINDOW, "token-2", NOW);
 
+    // SCRUM-816: the refusal says when the holder claimed it, which is what
+    // tells a live run from one that died holding the lease.
     expect(second).toEqual({
       claimed: false,
       reason: "held_by_another_run",
+      claimedAt: NOW,
     });
     // The first run keeps it.
     expect((await rowFor())?.claimToken).toBe("token-1");
@@ -438,8 +441,13 @@ describe("sendReportDigest against a real database", () => {
     await makeReport("user-a", new Date("2026-09-30T12:00:00Z"));
     jest.spyOn(console, "error").mockImplementation(() => undefined);
 
+    // Shaped as SES's own answer, a 400. Since SCRUM-816 only an answer from
+    // SES releases the claim; a bare error could be a lost reply.
     const failing = jest.fn(async (_command: unknown) => {
-      throw new Error("TemplateDoesNotExist");
+      throw Object.assign(new Error("TemplateDoesNotExist"), {
+        name: "TemplateDoesNotExist",
+        $metadata: { httpStatusCode: 400 },
+      });
     });
     expect(
       await sendReportDigest(prisma, { send: failing }, NOW),
@@ -461,6 +469,56 @@ describe("sendReportDigest against a real database", () => {
       status: ReportDigestStatus.SENT,
       reportCount: 1,
     });
+
+    jest.restoreAllMocks();
+  });
+
+  /**
+   * SCRUM-816, against the real claim. SES accepted the mail and the `SENT`
+   * write then failed, so the week was delivered but the row does not say so.
+   * The claim must stay held: the next run is refused rather than mailing
+   * every admin a second copy.
+   *
+   * Only the `SENT` write is made to fail. Everything else — the claim, the
+   * reads, and the refusal the second run meets — is this database.
+   */
+  it("keeps the claim when SES accepted but the delivery could not be recorded", async () => {
+    await makeAdmin();
+    await makeReport("user-a", new Date("2026-09-30T12:00:00Z"));
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const sentWriteFails = {
+      report: prisma.report,
+      user: prisma.user,
+      reportDigestDelivery: prisma.reportDigestDelivery,
+      $executeRaw: ((query: TemplateStringsArray, ...values: unknown[]) =>
+        query.join("?").includes("SET `status` = 'SENT'")
+          ? Promise.reject(new Error("connection lost"))
+          : prisma.$executeRaw(query, ...values)) as typeof prisma.$executeRaw,
+    };
+
+    const accepted = newSes();
+    expect(
+      await sendReportDigest(sentWriteFails, { send: accepted }, NOW, {
+        sleep: async () => undefined,
+      }),
+    ).toMatchObject({ status: "failed", reason: "state_not_recorded" });
+    expect(accepted).toHaveBeenCalledTimes(1);
+
+    // Still held, and not marked delivered.
+    expect(await rowFor()).toMatchObject({
+      status: ReportDigestStatus.CLAIMED,
+      sentAt: null,
+    });
+
+    // A second run in the same week, as Lambda's async retry would be.
+    const second = newSes();
+    expect(await sendReportDigest(prisma, { send: second }, NOW)).toMatchObject(
+      { status: "skipped", reason: "held_by_another_run" },
+    );
+    expect(second).not.toHaveBeenCalled();
 
     jest.restoreAllMocks();
   });

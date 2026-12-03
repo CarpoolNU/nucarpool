@@ -79,13 +79,19 @@ export type ReportDigestStore = Pick<
 
 export type DigestClaim =
   | { claimed: true; token: string; attempt: number }
+  /** This window has been delivered and must not be again. */
+  | { claimed: false; reason: "already_sent" }
   | {
       claimed: false;
+      /** Somebody else holds an unexpired claim. */
+      reason: "held_by_another_run";
       /**
-       * `already_sent` — this window has been delivered and must not be again.
-       * `held_by_another_run` — somebody else holds an unexpired claim.
+       * When the holder took it. A run that crashed or timed out leaves its
+       * claim behind until the lease lapses, and this is what lets an operator
+       * tell that from a live run (SCRUM-816). `null` only if the row changed
+       * between the refusal and the read.
        */
-      reason: "already_sent" | "held_by_another_run";
+      claimedAt: Date | null;
     };
 
 /**
@@ -144,16 +150,16 @@ export const claimDigestWindow = async (
     // too, but an operator reading a log needs to know which.
     const row = await prisma.reportDigestDelivery.findUnique({
       where: { windowStart: window.start },
-      select: { status: true },
+      select: { status: true, claimedAt: true },
     });
 
-    return {
-      claimed: false,
-      reason:
-        row?.status === ReportDigestStatus.SENT
-          ? "already_sent"
-          : "held_by_another_run",
-    };
+    return row?.status === ReportDigestStatus.SENT
+      ? { claimed: false, reason: "already_sent" }
+      : {
+          claimed: false,
+          reason: "held_by_another_run",
+          claimedAt: row?.claimedAt ?? null,
+        };
   }
 
   const row = await prisma.reportDigestDelivery.findUnique({
