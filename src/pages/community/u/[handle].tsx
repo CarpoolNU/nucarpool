@@ -33,9 +33,13 @@ import {
   CommunityShell,
   EmptyState,
   ListFooter,
+  LoadFailed,
 } from "../../../components/community/shell";
 import { listFooterState } from "../../../components/community/listFooterState";
-import { readableError } from "../../../components/community/readableError";
+import {
+  isNotFound,
+  readableError,
+} from "../../../components/community/readableError";
 import { HandleGate } from "../../../components/community/handleGate";
 import { PostRow } from "../../../components/community/postRow";
 import {
@@ -63,15 +67,16 @@ const Profile = () => {
 
   const profile = trpc.community.profiles.byHandle.useQuery(
     { handle: handle ?? "" },
-    // **`retry: false`.** The error this page expects is NOT_FOUND, the one
-    // refusal rendered below, and a second attempt gets the same answer.
-    { enabled, retry: false },
+    // No `retry` here. This used to set `retry: false` on the grounds that
+    // NOT_FOUND gets the same answer twice — but the app's policy already
+    // declines to retry NOT_FOUND, so all the flag did was give up on a
+    // dropped connection after one attempt (SCRUM-792).
+    { enabled },
   );
   const posts = trpc.community.profiles.posts.useInfiniteQuery(
     { handle: handle ?? "" },
     {
       enabled,
-      retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
       ...communityQueryOptions,
     },
@@ -117,6 +122,23 @@ const Profile = () => {
   // what decides, because it is the one that resolves the handle; the post
   // list refuses on exactly the same grounds and would say exactly the same
   // thing.
+  //
+  // **A failure that is not NOT_FOUND is not a refusal.** A 500 or a dropped
+  // connection says nothing about the handle, and "No one is posting under
+  // that handle" over one is a false statement about a person (SCRUM-792).
+  if (profile.error && !isNotFound(profile.error)) {
+    return (
+      <CommunityShell>
+        <LoadFailed
+          heading="Couldn't load this profile"
+          message={readableError(profile.error.message)}
+          busy={profile.isFetching}
+          onRetry={() => profile.refetch()}
+        />
+      </CommunityShell>
+    );
+  }
+
   if (profile.error) {
     return (
       <CommunityShell>

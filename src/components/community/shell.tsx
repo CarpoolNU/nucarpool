@@ -252,6 +252,49 @@ export const EmptyState = ({
 );
 
 /**
+ * A whole-page read that failed for a reason other than the content being
+ * gone, with the control that asks again.
+ *
+ * **Not an `EmptyState`**, which is the shape of an answer. This is the
+ * absence of one, and the next thing to do is retry rather than leave
+ * (SCRUM-792). `aria-disabled` rather than `disabled` while the retry is in
+ * flight, for the focus reason `ListFooter` gives.
+ */
+export const LoadFailed = ({
+  heading,
+  message,
+  busy,
+  onRetry,
+}: {
+  heading: string;
+  message: string | null;
+  busy: boolean;
+  onRetry: () => void;
+}) => (
+  <div className="py-12 text-center">
+    <p className="font-montserrat text-base font-bold text-gray-900">
+      {heading}
+    </p>
+    {message ? <p className="mt-1 text-sm text-gray-500">{message}</p> : null}
+    <button
+      type="button"
+      onClick={() => {
+        if (!busy) onRetry();
+      }}
+      aria-disabled={busy}
+      aria-busy={busy}
+      className={`font-montserrat focus-visible:outline-northeastern-red mt-4 rounded-md border px-6 py-2 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+        busy
+          ? "cursor-wait border-gray-200 text-gray-400"
+          : "hover:border-northeastern-red hover:text-northeastern-red border-gray-300 text-gray-700"
+      }`}
+    >
+      {busy ? "Loading…" : "Try again"}
+    </button>
+  </div>
+);
+
+/**
  * The bottom of a keyset-paged list.
  *
  * **Renders only the two kinds that belong at the end of a list** — the
