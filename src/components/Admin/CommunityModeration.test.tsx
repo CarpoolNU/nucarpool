@@ -21,6 +21,8 @@ import type {
 const queueFn = jest.fn();
 const reviewFn = jest.fn();
 const identifyFn = jest.fn();
+const meFn = jest.fn();
+const claimFn = jest.fn();
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
@@ -28,6 +30,18 @@ jest.mock("../../utils/trpc", () =>
       infiniteQuery: (input: unknown, context: unknown) =>
         queueFn(input, context),
       invalidate: (queryClient: QueryClient) => queryClient.invalidateQueries(),
+    },
+    // `invalidate` is live, and scoped to this read alone, because
+    // `HandleGate` awaits it before `onClaimed`. An inert spy would leave the
+    // handle unread, and the page would never hold a handle and the old
+    // FORBIDDEN together, which is the state the claim test inspects.
+    "community.profiles.me": {
+      query: () => meFn(),
+      invalidate: (queryClient: QueryClient) =>
+        queryClient.invalidateQueries({ queryKey: ["community.profiles.me"] }),
+    },
+    "community.profiles.create": {
+      mutation: (variables: unknown) => claimFn(variables),
     },
     "community.moderation.review": {
       mutation: (variables: unknown) => reviewFn(variables),
@@ -99,8 +113,13 @@ beforeEach(() => {
   queueFn.mockReset();
   reviewFn.mockReset();
   identifyFn.mockReset();
+  meFn.mockReset();
+  claimFn.mockReset();
   resetTrpcSpies();
 });
+
+/** What `communityModeratorProcedure` tells staff who have no handle. */
+const NO_HANDLE = "Claim a community handle before moderating.";
 
 describe("CommunityModeration", () => {
   it("renders nothing that identifies a reporter, though the reported handle is shown", async () => {
@@ -441,6 +460,94 @@ describe("CommunityModeration", () => {
     // Refetched from the first page, not from the cursor that failed.
     expect(queueFn.mock.calls.at(-1)?.[1]).toMatchObject({
       pageParam: undefined,
+    });
+  });
+
+  describe("staff with no Community handle (SCRUM-784)", () => {
+    it("offers the handle claim in place of a refusal it cannot retry, then loads the queue", async () => {
+      queueFn.mockRejectedValueOnce(trpcError("FORBIDDEN", NO_HANDLE));
+      meFn
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+      claimFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+      const user = userEvent.setup();
+
+      renderQueue();
+
+      expect(
+        await screen.findByRole("heading", {
+          name: "Choose a handle to moderate reports",
+        }),
+      ).toBeVisible();
+      // The dead end the gate replaces: the refusal and its "Try again".
+      expect(screen.queryByText(NO_HANDLE)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+      // Held open, so the page can be inspected once the handle read has its
+      // answer and the queue does not yet have its own.
+      let answerQueue: (value: ReportQueuePage) => void = () => undefined;
+      queueFn.mockImplementationOnce(
+        () =>
+          new Promise<ReportQueuePage>((resolve) => {
+            answerQueue = resolve;
+          }),
+      );
+
+      await user.type(
+        screen.getByRole("textbox", { name: "Handle" }),
+        "desk_mod",
+      );
+      await user.click(screen.getByRole("button", { name: "Claim handle" }));
+
+      await waitFor(() => expect(queueFn).toHaveBeenCalledTimes(2));
+      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_mod" });
+      expect(meFn).toHaveBeenCalledTimes(2);
+      // The handle is in hand and the queue has not answered yet. The refusal
+      // must not come back here, even for one round trip.
+      expect(screen.getByText("Loading reports…")).toBeVisible();
+      expect(screen.queryByText(NO_HANDLE)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+      await act(async () => {
+        answerQueue(page([report()]));
+      });
+
+      expect(
+        await screen.findByRole("link", { name: "QuietOtter" }),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("heading", {
+          name: "Choose a handle to moderate reports",
+        }),
+      ).toBeNull();
+    });
+
+    it("never reads the viewer's handle when the queue loads", async () => {
+      queueFn.mockResolvedValue(page([report()]));
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+
+      // A moderator who can see the queue has a handle by definition.
+      expect(trpcSpies("community.profiles.me").queryFn).not.toHaveBeenCalled();
+    });
+
+    it("keeps the refusal for a FORBIDDEN that a handle would not fix", async () => {
+      queueFn.mockRejectedValue(
+        trpcError("FORBIDDEN", "Only moderators can do that."),
+      );
+      meFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+
+      renderQueue();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Only moderators can do that.",
+      );
+      expect(
+        screen.queryByRole("heading", {
+          name: "Choose a handle to moderate reports",
+        }),
+      ).toBeNull();
     });
   });
 });

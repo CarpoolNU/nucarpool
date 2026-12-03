@@ -35,11 +35,71 @@ const input = (
 ) => ({
   status: "OPEN" as const,
   error: null,
+  errorCode: null,
+  viewerHandle: "unknown" as const,
   pages: undefined,
   ...overrides,
 });
 
+/** What `communityModeratorProcedure` says to an admin with no handle. */
+const NO_HANDLE = "Claim a community handle before moderating.";
+
 describe("queueViewState", () => {
+  describe("a FORBIDDEN refusal (SCRUM-784)", () => {
+    it("asks for a handle when the viewer has none, instead of a refusal they cannot retry", () => {
+      expect(
+        queueViewState(
+          input({
+            error: NO_HANDLE,
+            errorCode: "FORBIDDEN",
+            viewerHandle: "none",
+          }),
+        ),
+      ).toEqual({ kind: "needsHandle" });
+    });
+
+    it("is still loading while it checks for a handle, so the dead end never flashes", () => {
+      expect(
+        queueViewState(
+          input({
+            error: NO_HANDLE,
+            errorCode: "FORBIDDEN",
+            viewerHandle: "checking",
+          }),
+        ),
+      ).toEqual({ kind: "loading" });
+    });
+
+    it.each(["claimed", "unknown"] as const)(
+      "keeps the refusal when the handle is %s, because a handle is then not the missing step",
+      (viewerHandle) => {
+        expect(
+          queueViewState(
+            input({
+              error: "Only moderators can do that.",
+              errorCode: "FORBIDDEN",
+              viewerHandle,
+            }),
+          ),
+        ).toEqual({ kind: "error", message: "Only moderators can do that." });
+      },
+    );
+
+    it("never offers the handle gate for any other refusal, handle or not", () => {
+      // The check is on the code, not the message: a transient failure must
+      // stay retryable even for someone who has not claimed a handle.
+      expect(
+        queueViewState(
+          input({
+            error: "Something went wrong.",
+            errorCode: "INTERNAL_SERVER_ERROR",
+            viewerHandle: "none",
+          }),
+        ),
+      ).toEqual({ kind: "error", message: "Something went wrong." });
+    });
+  });
+
   it("is loading, not empty, while no page has arrived", () => {
     // Pending, disabled and not yet started all leave the data undefined, and
     // none of them is an empty queue.

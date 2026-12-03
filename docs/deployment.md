@@ -94,6 +94,25 @@ The route is unauthenticated, which is safe because of what it returns rather th
 
 Outside Amplify every field reads `unknown`.
 
+## Turning Community on
+
+The rollout order is §15.4 of the Community design spec, in the `nucarpool-community` repository. SCRUM-781 is correcting its flag and rollback steps. This section adds a step the spec does not have.
+
+**Every `ADMIN` and `MANAGER` claims a Community handle after the flag is on in production, and before Community is announced.** The moderator tier needs a handle as well as the permission. Until a staff member has claimed one, `community.moderation.*` refuses them with "Claim a community handle before moderating." No one has a handle at launch, because the tables are new. So if this step is skipped, the first report waits until a moderator finds the claim on their own. That includes a `SAFETY_CONCERN` report.
+
+**It cannot be done any earlier.** While `NEXT_PUBLIC_COMMUNITY_ENABLED` is off, every Community procedure refuses, and the handle claim is one of them. Each moderator opens **Admin → Community**. The tab offers the claim where the queue would be and loads the queue once the claim succeeds (SCRUM-784).
+
+To confirm that nobody was missed, run this read-only query. An empty result means every moderator can act on a report:
+
+```sql
+SELECT u.id, u.permission
+FROM user u
+LEFT JOIN community_profile p ON p.user_id = u.id
+WHERE u.permission IN ('ADMIN', 'MANAGER') AND p.id IS NULL;
+```
+
+Anyone promoted to `ADMIN` or `MANAGER` later meets the same claim the first time they open that tab.
+
 ## Two things that stay true
 
 - **Nothing applies migration files to a shared database.** No step runs `prisma migrate deploy`; schema promotion is a PlanetScale Deploy Request. See [the database docs](../src/server/db/README.md#changing-the-schema).

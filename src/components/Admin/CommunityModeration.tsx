@@ -20,6 +20,12 @@
  * this page says so in plain words and refetches, rather than showing the
  * transport's error as though the moderator had done something wrong.
  *
+ * **Reaching `/admin` is not enough to moderate.** The moderator tier also
+ * needs a Community handle, and no staff member has one until they claim it.
+ * When the queue is refused for that reason, this page shows the handle gate
+ * in place of the refusal (SCRUM-784). Before that, the only thing on offer
+ * was a "Try again" that could never succeed.
+ *
  * **"Community reports", never "Reports".** The console's existing Reports tab
  * is carpool reports (`AdminReports`). The two queues share a status
  * vocabulary and nothing else, which is also why Community's `ReportStatus` is
@@ -35,11 +41,13 @@ import { trpc } from "../../utils/trpc";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
 import useIsHydrated from "../../utils/useIsHydrated";
 import { EmptyState, ErrorNote, ListFooter } from "../community/shell";
+import { HandleGate } from "../community/handleGate";
 import { listFooterState } from "../community/listFooterState";
 import {
   queueViewState,
   urgentBannerState,
   type QueueFilter,
+  type ViewerHandle,
 } from "../community/moderationQueueView";
 import {
   identityPanelState,
@@ -343,10 +351,41 @@ const CommunityModeration = () => {
     identify.reset();
   };
 
+  /**
+   * Whether this staff member has a handle, read only after the queue refuses
+   * them (SCRUM-784).
+   *
+   * **Only after a `FORBIDDEN`, so a moderator who can see the queue costs
+   * nothing extra.** That moderator already has a handle by definition, and
+   * this read would only confirm it. Once the claim succeeds, the queue
+   * refetch clears the refusal and this read turns itself off again.
+   *
+   * `HandleGate` refetches this read before it calls `onClaimed`, so the page
+   * briefly holds a handle while the FORBIDDEN still stands. That gap never
+   * renders the refusal. The queue has never succeeded, so React Query puts
+   * it back to `pending` with no error the moment `refetch` starts, and both
+   * changes reach React in the same batched notification. The suite holds the
+   * refetch open to keep it that way.
+   */
+  const forbidden = queue.error?.data?.code === "FORBIDDEN";
+  const me = trpc.community.profiles.me.useQuery(undefined, {
+    enabled: isHydrated && forbidden,
+  });
+  const viewerHandle: ViewerHandle =
+    me.data === null
+      ? "none"
+      : me.data !== undefined
+        ? "claimed"
+        : me.isError || !forbidden
+          ? "unknown"
+          : "checking";
+
   const pages = queue.data?.pages;
   const view = queueViewState({
     status,
     error: queue.error?.message ?? null,
+    errorCode: queue.error?.data?.code ?? null,
+    viewerHandle,
     pages,
   });
   const banner = urgentBannerState({ pages, urgentOnly });
@@ -474,11 +513,33 @@ const CommunityModeration = () => {
               <ErrorNote>{view.message}</ErrorNote>
               <button
                 type="button"
-                onClick={() => void queue.refetch()}
+                onClick={() => {
+                  // A failed handle read is what turned a FORBIDDEN into this
+                  // error rather than the gate, so retrying the queue alone
+                  // would land here again.
+                  if (me.isError) void me.refetch();
+                  void queue.refetch();
+                }}
                 className="focus-visible:outline-northeastern-red mt-3 text-sm text-gray-700 underline hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2"
               >
                 Try again
               </button>
+            </div>
+          ) : view.kind === "needsHandle" ? (
+            // The tier needs a handle as well as an ADMIN or MANAGER
+            // permission, and the refusal's "Try again" could never get past
+            // that. So the claim is offered here, where the moderator already
+            // is, rather than on a Community page they would have to find.
+            <div className="mt-6">
+              <p className="mb-4 max-w-prose text-sm text-gray-600">
+                Moderating Community needs a Community handle, staff included.
+                You only claim one once, and the queue loads as soon as you
+                have.
+              </p>
+              <HandleGate
+                reason="moderate reports"
+                onClaimed={() => queue.refetch()}
+              />
             </div>
           ) : view.kind === "empty" ? (
             <EmptyState heading="Nothing here">
