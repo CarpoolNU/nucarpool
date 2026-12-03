@@ -15,6 +15,7 @@ import { FakeCommentRepository } from "../../community/testing/fakeCommentReposi
 import { FakePostRepository } from "../../community/testing/fakeContentRepositories";
 import { FakeProfileRepository } from "../../community/testing/fakeProfileRepository";
 import { FakeReportRepository } from "../../community/testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../../community/testing/fakeReviewTransactions";
 import type { Context } from "../context";
 import { communityRouter } from "./index";
 
@@ -145,9 +146,9 @@ const build = async () => {
     profiles: new ProfileService(profileRepo, host),
     moderation: new ModerationService(
       reports,
-      contentTargets,
       asProfileReader(profileRepo),
       host,
+      new FakeReviewTransactions({ reports, posts, comments, host }),
     ),
   };
   const ctx = {
