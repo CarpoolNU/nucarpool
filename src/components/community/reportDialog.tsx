@@ -189,7 +189,7 @@ const ReportForm = ({
         />
         {/* As in the reply composer, the counter appears only as the limit
             comes into view. */}
-        <p className="mt-1 h-4 text-xs text-gray-400">
+        <p className="mt-1 h-4 text-xs text-gray-500">
           {remaining <= 100 ? `${remaining} characters left` : ""}
         </p>
 

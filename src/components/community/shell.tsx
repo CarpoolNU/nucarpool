@@ -377,7 +377,7 @@ export const ListFooter = ({
         // stop on the way down the page.
         tabIndex={-1}
         role="status"
-        className="mt-8 text-center text-xs text-gray-400 focus:outline-none"
+        className="mt-8 text-center text-xs text-gray-500 focus:outline-none"
       >
         {endNote}
       </p>
