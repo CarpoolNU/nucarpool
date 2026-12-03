@@ -113,9 +113,15 @@ export const AuthorActions = ({
   );
 };
 
-/** The character counter, which appears only as a limit comes into view. */
+/**
+ * The character counter, which appears only as a limit comes into view.
+ *
+ * Counts the value as typed, padding included, because that is what the
+ * router's `max` measures — see `editDraft.ts`. A trimmed count read "0
+ * characters left" beside a Save button the gate had already disabled.
+ */
 const Counter = ({ value, max }: { value: string; max: number }) => {
-  const remaining = max - value.trim().length;
+  const remaining = max - value.length;
   if (remaining > 200) {
     return <span />;
   }

@@ -20,6 +20,7 @@ import {
 } from "../../server/community/content/domain/textLimits";
 import { CommunityShell, ErrorNote } from "../../components/community/shell";
 import { HandleGate } from "../../components/community/handleGate";
+import { newDraftState } from "../../components/community/editDraft";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 
@@ -72,6 +73,27 @@ const NewPost = () => {
 
   const titleRemaining = POST_TITLE_MAX_LENGTH - title.length;
   const contentRemaining = POST_CONTENT_MAX_LENGTH - content.length;
+
+  // The same rules the router and service apply, so the button goes dead on
+  // exactly the drafts they would refuse — see `editDraft.ts`.
+  const draft = newDraftState([
+    { value: title, max: POST_TITLE_MAX_LENGTH },
+    { value: content, max: POST_CONTENT_MAX_LENGTH },
+  ]);
+
+  /**
+   * **No categories means nowhere to post**, whether none are provisioned or
+   * the query failed. Before SCRUM-783 the select sat empty, Post stayed live,
+   * and `categorySlug: ""` failed the router's `min(1)` with a raw issue list.
+   * Saying so up front is the honest answer; the person cannot fix it.
+   *
+   * Still loading is not "unavailable": `categorySlug` is empty then too, so
+   * the button waits, but the note does not flash up first.
+   */
+  const noCategories =
+    categories.isError ||
+    (categories.data !== undefined && categories.data.length === 0);
+  const canPost = draft.canSubmit && categorySlug !== "" && !create.isPending;
 
   return (
     <CommunityShell>
@@ -165,11 +187,7 @@ const NewPost = () => {
         <div className="flex items-center gap-3">
           <button
             type="submit"
-            disabled={
-              create.isPending ||
-              title.trim().length === 0 ||
-              content.trim().length === 0
-            }
+            disabled={!canPost}
             className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
           >
             {create.isPending ? "Posting…" : "Post"}
@@ -181,6 +199,9 @@ const NewPost = () => {
             Cancel
           </Link>
         </div>
+        {noCategories ? (
+          <ErrorNote>Posting isn&apos;t available right now.</ErrorNote>
+        ) : null}
         {create.error ? <ErrorNote>{create.error.message}</ErrorNote> : null}
       </form>
     </CommunityShell>

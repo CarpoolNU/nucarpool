@@ -23,6 +23,7 @@ import {
 } from "../../components/community/shell";
 import { listFooterState } from "../../components/community/listFooterState";
 import { readableError } from "../../components/community/readableError";
+import { newDraftState } from "../../components/community/editDraft";
 import {
   drainAfterReply,
   hasMorePages,
@@ -60,6 +61,11 @@ const CommentComposer = ({
   });
 
   const remaining = COMMENT_CONTENT_MAX_LENGTH - content.length;
+  // Dead exactly where the counter goes red, rather than letting the router's
+  // refusal be the first the person hears of it (SCRUM-783).
+  const draft = newDraftState([
+    { value: content, max: COMMENT_CONTENT_MAX_LENGTH },
+  ]);
 
   return (
     <form
@@ -90,7 +96,7 @@ const CommentComposer = ({
         </span>
         <button
           type="submit"
-          disabled={create.isPending || content.trim().length === 0}
+          disabled={create.isPending || !draft.canSubmit}
           className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
         >
           {create.isPending ? "Posting…" : "Post reply"}
