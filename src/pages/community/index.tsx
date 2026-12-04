@@ -30,6 +30,7 @@ import { feedHref, readFeedView } from "../../components/community/feedView";
 import { listFooterState } from "../../components/community/listFooterState";
 import { readableError } from "../../components/community/readableError";
 import { PostRow } from "../../components/community/postRow";
+import { HandlePrompt } from "../../components/community/handlePrompt";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
@@ -119,6 +120,13 @@ const Feed = () => {
           />
         </nav>
       </div>
+
+      {/* The one way to the handle gate from the feed (SCRUM-797). Without it a
+          student's disabled vote and save were explained only by a tooltip a
+          phone cannot show. `HandlePrompt` explains why. The claim's own refetch
+          of `profiles.me` is what enables every row's controls, so nothing
+          else needs telling. */}
+      <HandlePrompt member={me.data} onClaimed={() => me.refetch()} />
 
       {footer.kind === "loading" ? (
         <p className="py-12 text-center text-sm text-gray-500">
