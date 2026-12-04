@@ -1098,15 +1098,94 @@ describe("setUserToViewer", () => {
 });
 
 describe("getAuditLog", () => {
-  it("reads the most recent entries first, bounded rather than paginated", async () => {
+  it("reads the most recent entries of every action first, one page at a time", async () => {
     const { caller, prisma } = callerFor();
 
     await caller.user.admin.getAuditLog();
 
     expect(prisma.adminAuditLog.findMany).toHaveBeenCalledWith({
-      orderBy: { dateCreated: "desc" },
-      take: 500,
+      where: undefined,
+      // `id` breaks ties between rows written in one request, so a cursor
+      // can neither skip nor repeat one.
+      orderBy: [{ dateCreated: "desc" }, { id: "desc" }],
+      // One past the page, to learn whether another page exists.
+      take: 501,
     });
+  });
+
+  it("narrows to one action and continues after a cursor", async () => {
+    const { caller, prisma } = callerFor();
+
+    await caller.user.admin.getAuditLog({
+      action: "user.admin.resolveReport",
+      cursor: "log-9",
+    });
+
+    expect(prisma.adminAuditLog.findMany).toHaveBeenCalledWith({
+      where: { action: "user.admin.resolveReport" },
+      orderBy: [{ dateCreated: "desc" }, { id: "desc" }],
+      take: 501,
+      cursor: { id: "log-9" },
+      skip: 1,
+    });
+  });
+
+  it("refuses an action no audit row is written with", async () => {
+    const { caller, prisma } = callerFor();
+
+    await expect(
+      caller.user.admin.getAuditLog({
+        // @ts-expect-error - not an `AdminAuditAction`; that is the point.
+        action: "user.admin.deleteEverything",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(prisma.adminAuditLog.findMany).not.toHaveBeenCalled();
+  });
+
+  it("accepts the direction tRPC's infinite query adds to every page", async () => {
+    const { caller } = callerFor();
+
+    await expect(
+      caller.user.admin.getAuditLog({ direction: "forward" }),
+    ).resolves.toEqual({ entries: [], nextCursor: null });
+  });
+
+  it("returns the page without its probe row, and the last id as the cursor", async () => {
+    const { caller, prisma } = callerFor();
+    prisma.adminAuditLog.findMany.mockResolvedValue(
+      Array.from({ length: 501 }, (_, index) => ({
+        id: `log-${index}`,
+        actorId: "moderator-1",
+        action: "community.moderation.queue",
+        targetId: "OPEN",
+        metadata: null,
+        dateCreated: new Date(),
+      })),
+    );
+
+    const log = await caller.user.admin.getAuditLog();
+
+    expect(log.entries).toHaveLength(500);
+    expect(log.entries[499].id).toBe("log-499");
+    expect(log.nextCursor).toBe("log-499");
+  });
+
+  it("reports no further page when the read came back short", async () => {
+    const { caller, prisma } = callerFor();
+    prisma.adminAuditLog.findMany.mockResolvedValue([
+      {
+        id: "log-1",
+        actorId: "manager-1",
+        action: "user.admin.updateUserPermission",
+        targetId: "user-2",
+        metadata: null,
+        dateCreated: new Date(),
+      },
+    ]);
+
+    const log = await caller.user.admin.getAuditLog();
+
+    expect(log.nextCursor).toBeNull();
   });
 
   it("asks for no report at all when the page holds no resolution row", async () => {
@@ -1126,7 +1205,7 @@ describe("getAuditLog", () => {
 
     expect(prisma.report.findMany).not.toHaveBeenCalled();
     // A permission row's target is a user already, so there is no second id.
-    expect(log[0].targetUserId).toBeNull();
+    expect(log.entries[0].targetUserId).toBeNull();
   });
 
   it("resolves every report target in one read, of two columns", async () => {
@@ -1172,7 +1251,7 @@ describe("getAuditLog", () => {
       where: { id: { in: ["report-a", "report-b"] } },
       select: { id: true, reportedUserId: true },
     });
-    expect(log.map((entry) => entry.targetUserId)).toEqual([
+    expect(log.entries.map((entry) => entry.targetUserId)).toEqual([
       "user-a",
       "user-b",
       "user-a",
@@ -1195,7 +1274,7 @@ describe("getAuditLog", () => {
 
     const log = await caller.user.admin.getAuditLog();
 
-    expect(log[0].targetUserId).toBeNull();
+    expect(log.entries[0].targetUserId).toBeNull();
   });
 });
 

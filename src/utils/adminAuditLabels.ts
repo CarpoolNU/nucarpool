@@ -177,6 +177,20 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
 const displayFor = (action: string): AuditDisplay | undefined =>
   DISPLAY[action as AdminAuditAction];
 
+/**
+ * The audit page's action filter, one option per action, in `DISPLAY`'s
+ * order. Derived from `DISPLAY` rather than listed again, so an action added
+ * there — which `yarn tsc` already insists on — is filterable without a second
+ * edit. The values are what `getAuditLog`'s `action` input accepts.
+ */
+export const AUDIT_ACTION_FILTERS: readonly {
+  action: AdminAuditAction;
+  label: string;
+}[] = (Object.keys(DISPLAY) as AdminAuditAction[]).map((action) => ({
+  action,
+  label: DISPLAY[action].label,
+}));
+
 /** The Action cell. An unmapped action prints verbatim rather than blank. */
 export const describeAuditAction = (action: string): string =>
   displayFor(action)?.label ?? action;

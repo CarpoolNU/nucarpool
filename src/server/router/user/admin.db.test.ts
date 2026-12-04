@@ -477,13 +477,84 @@ describe("updateUserPermission's audit trail against a real database", () => {
     });
 
     const log = await caller.user.admin.getAuditLog();
-    expect(log[0]).toMatchObject({
+    expect(log.entries[0]).toMatchObject({
       actorId: "manager-1",
       action: "user.admin.updateUserPermission",
       targetId: target.id,
       // A user target is its own person, so there is no second id to resolve.
       targetUserId: null,
     });
+  });
+});
+
+/**
+ * `getAuditLog`'s paging and action filter against a real database
+ * (SCRUM-807).
+ *
+ * The case worth a real database is the tie: Community moderation can write
+ * rows that share a `dateCreated`, and whether a cursor over
+ * `(dateCreated, id)` neither skips nor repeats one of them is decided by the
+ * SQL Prisma generates, which a mocked client never runs.
+ */
+describe("getAuditLog's paging and action filter against a real database", () => {
+  /**
+   * One permission change, then 501 queue rows that all share one timestamp
+   * after it: enough to push the permission change off a 500-row first page,
+   * which is the ticket's complaint.
+   */
+  const seedBusyModerationDay = async () => {
+    const permissionRow = await prisma.adminAuditLog.create({
+      data: {
+        actorId: "manager-1",
+        action: "user.admin.updateUserPermission",
+        targetId: "user-2",
+        metadata: JSON.stringify({ permission: Permission.ADMIN }),
+        dateCreated: new Date("2026-12-01T09:00:00.000Z"),
+      },
+    });
+    const moderationDay = new Date("2026-12-01T10:00:00.000Z");
+    await prisma.adminAuditLog.createMany({
+      data: Array.from({ length: 501 }, () => ({
+        actorId: "moderator-1",
+        action: "community.moderation.queue",
+        targetId: "OPEN",
+        dateCreated: moderationDay,
+      })),
+    });
+    return { permissionRow };
+  };
+
+  it("pages past 500 rows without skipping or repeating a tied row", async () => {
+    const { permissionRow } = await seedBusyModerationDay();
+    const caller = callerFor(managerSession());
+
+    const first = await caller.user.admin.getAuditLog();
+    expect(first.entries).toHaveLength(500);
+    expect(first.entries.map((row) => row.id)).not.toContain(permissionRow.id);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await caller.user.admin.getAuditLog({
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(second.nextCursor).toBeNull();
+
+    const ids = [...first.entries, ...second.entries].map((row) => row.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toHaveLength(502);
+    // The oldest row, so the last one reached.
+    expect(ids[ids.length - 1]).toBe(permissionRow.id);
+  });
+
+  it("finds a permission change buried under moderation rows by filtering", async () => {
+    const { permissionRow } = await seedBusyModerationDay();
+    const caller = callerFor(managerSession());
+
+    const log = await caller.user.admin.getAuditLog({
+      action: "user.admin.updateUserPermission",
+    });
+
+    expect(log.entries.map((row) => row.id)).toEqual([permissionRow.id]);
+    expect(log.nextCursor).toBeNull();
   });
 });
 
@@ -526,7 +597,7 @@ describe("getAuditLog's reported-user resolution against a real database", () =>
     });
 
     const log = await caller.user.admin.getAuditLog();
-    const entry = log.find((row) => row.targetId === report.id);
+    const entry = log.entries.find((row) => row.targetId === report.id);
 
     expect(entry).toMatchObject({
       action: "user.admin.resolveReport",
@@ -550,7 +621,7 @@ describe("getAuditLog's reported-user resolution against a real database", () =>
     await prisma.report.delete({ where: { id: report.id } });
 
     const log = await caller.user.admin.getAuditLog();
-    const entry = log.find((row) => row.targetId === report.id);
+    const entry = log.entries.find((row) => row.targetId === report.id);
 
     expect(entry).toMatchObject({
       action: "user.admin.resolveReport",
