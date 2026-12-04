@@ -19,9 +19,12 @@ import { browserEnv } from "../env/browser";
  *
  * After the flag, the order and the destinations are the ones
  * `pages/profile/index.tsx` uses: signed out goes to `/sign-in`, signed in but
- * not onboarded goes to `/profile/setup`. The procedures behind these pages
- * check participation again on every call, so this guard decides who reaches
- * the page and does not replace those checks.
+ * not onboarded goes to `/profile/setup`. **This guard routes people; it is not
+ * the policy.** The API enforces participation on its own terms: every write
+ * and member-tier read re-checks onboarding and terms on each call, while the
+ * student-tier reads deliberately do not (SCRUM-803; the reasons are on
+ * `communityStudentProcedure`). So a non-onboarded account that calls
+ * `community.posts.list` directly gets the feed, by design.
  *
  * **What a page can assume because of it.** When a page renders on the
  * client, a signed-in, onboarded session existed for the request that

@@ -124,6 +124,53 @@ describe("ProfileService.create", () => {
   });
 });
 
+describe("ProfileService.requireStanding", () => {
+  it("admits an account in good standing", async () => {
+    const { service } = build();
+
+    await expect(service.requireStanding("user-1")).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["an unknown account", { exists: false }, "Account not found."],
+    [
+      "an un-onboarded account",
+      { isOnboarded: false },
+      "Finish setting up your profile first.",
+    ],
+    [
+      "an account whose terms are not accepted",
+      { termsAccepted: false },
+      "Accept the terms of use first.",
+    ],
+  ])(
+    "refuses %s with a readable message",
+    async (_label, standing, message) => {
+      const host = new FakeCommunityHost().withAccount("user-1", standing);
+      const service = new ProfileService(new FakeProfileRepository(), host);
+
+      const refusal = service.requireStanding("user-1");
+
+      await expect(refusal).rejects.toThrow(NotEligibleError);
+      await expect(refusal).rejects.toThrow(message);
+    },
+  );
+
+  /**
+   * A member whose terms went stale after the claim (SCRUM-803). The claim
+   * checked standing once; holding a profile must not stand in for it later.
+   */
+  it("refuses a member whose terms went stale after the claim", async () => {
+    const { service, host } = build();
+    await service.create(STUDENT, "husky");
+    host.withAccount("user-1", { termsAccepted: false });
+
+    await expect(service.requireStanding("user-1")).rejects.toThrow(
+      "Accept the terms of use first.",
+    );
+  });
+});
+
 describe("ProfileService.me", () => {
   it("returns null before a handle is claimed", async () => {
     const { service } = build();

@@ -40,6 +40,38 @@ export class ProfileService {
     return stored ? { id: stored.id, handle: stored.handle } : null;
   }
 
+  /**
+   * Refuses an account that may not take part: no platform row, not onboarded,
+   * or terms not accepted.
+   *
+   * **One rule, read in two places (SCRUM-803).** `create` applies it when a
+   * handle is claimed, and the member tier in
+   * `src/server/router/community/procedures.ts` applies it again on every
+   * member-tier call. A claimed handle used to be the only checkpoint, so a
+   * member whose terms later went stale kept writing. That matters once
+   * `TERMS_REQUIRE_REACCEPTANCE_ON_UPDATE` is switched on. Both callers read the
+   * same function, so the two cannot drift apart.
+   *
+   * The standing comes from the host, which memoizes it per request, so the
+   * check costs at most one `user` read per request, however often it runs.
+   *
+   * **The student tier deliberately does not call this.** Reading the feed
+   * needs only a session; the decision and its reasons are recorded on
+   * `communityStudentProcedure`.
+   */
+  async requireStanding(userId: string): Promise<void> {
+    const standing = await this.host.getAccountStanding(userId);
+    if (!standing.exists) {
+      throw new NotEligibleError("Account not found.");
+    }
+    if (!standing.isOnboarded) {
+      throw new NotEligibleError("Finish setting up your profile first.");
+    }
+    if (!standing.termsAccepted) {
+      throw new NotEligibleError("Accept the terms of use first.");
+    }
+  }
+
   async me(actor: CommunityActor): Promise<PublicProfile | null> {
     const stored = await this.profiles.findByUserId(actor.userId);
     return stored ? toPublicProfile(stored) : null;
@@ -96,16 +128,7 @@ export class ProfileService {
     // are public anyway — nothing is disclosed by checking them early.
     const { display, normalized } = parseHandle(rawHandle);
 
-    const standing = await this.host.getAccountStanding(actor.userId);
-    if (!standing.exists) {
-      throw new NotEligibleError("Account not found.");
-    }
-    if (!standing.isOnboarded) {
-      throw new NotEligibleError("Finish setting up your profile first.");
-    }
-    if (!standing.termsAccepted) {
-      throw new NotEligibleError("Accept the terms of use first.");
-    }
+    await this.requireStanding(actor.userId);
 
     try {
       const stored = await this.profiles.insert({
