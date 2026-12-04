@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import type { CommunityBudgetAction } from "@prisma/client";
+import type { z } from "zod";
 import { protectedRouter } from "../createRouter";
 import {
   requireMember,
@@ -181,33 +182,56 @@ const enforceBudget = async <TResult extends NextResult>(
  * all three tiers extend `protectedRouter`, so anonymous traffic never reaches
  * the budget table.
  *
+ * **They take the input schema, and parse it before claiming (SCRUM-802).**
+ * tRPC runs `.input()` and `.use()` in the order they are chained, so
+ * `budgetedMember(action).input(schema)` claimed first — and a request Zod
+ * refused had already spent a slot, which a student who fixed a typo found
+ * when their tenth post of the hour came back 429. Taking the schema here makes
+ * the order a property of the builder rather than of each call site. **Do not
+ * chain a further `.input()` onto the result**: tRPC would merge it, but parse
+ * it after the claim, which is the bug this fixes. The claim still precedes
+ * the handler, and so every database write. Why a free validation probe is
+ * acceptable is in `budgetEnforcement.ts`.
+ *
  * **The two differ only in which tier they call `.use()` on**, and that is not
  * stylistic. Factoring the builder out behind a generic parameter widens
  * `ctx.actor` back to `CommunityActor`, because a generic body resolves `.use()`
  * against its constraint — which would quietly undo the member tier's whole
  * purpose and make `ctx.community.votes.vote(ctx.actor, …)` stop compiling.
+ * (The schema's generic is safe for that reason: it constrains the input, and
+ * the tier is still named concretely.)
  */
-export const budgetedStudent = (action: CommunityBudgetAction) =>
-  communityStudentProcedure.use(({ ctx, next, path, type }) =>
-    enforceBudget(
-      ctx.community.budgets,
-      ctx.actor.userId,
-      action,
-      { path, type },
-      next,
-    ),
-  );
+export const budgetedStudent = <TInput extends z.ZodType>(
+  action: CommunityBudgetAction,
+  input: TInput,
+) =>
+  communityStudentProcedure
+    .input(input)
+    .use(({ ctx, next, path, type }) =>
+      enforceBudget(
+        ctx.community.budgets,
+        ctx.actor.userId,
+        action,
+        { path, type },
+        next,
+      ),
+    );
 
-export const budgetedMember = (action: CommunityBudgetAction) =>
-  communityMemberProcedure.use(({ ctx, next, path, type }) =>
-    enforceBudget(
-      ctx.community.budgets,
-      ctx.actor.userId,
-      action,
-      { path, type },
-      next,
-    ),
-  );
+export const budgetedMember = <TInput extends z.ZodType>(
+  action: CommunityBudgetAction,
+  input: TInput,
+) =>
+  communityMemberProcedure
+    .input(input)
+    .use(({ ctx, next, path, type }) =>
+      enforceBudget(
+        ctx.community.budgets,
+        ctx.actor.userId,
+        action,
+        { path, type },
+        next,
+      ),
+    );
 
 /**
  * Runs a service call, translating domain errors at the boundary.

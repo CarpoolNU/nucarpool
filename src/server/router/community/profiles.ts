@@ -51,20 +51,19 @@ export const profilesRouter = router({
     mapDomainErrors(() => ctx.community.profiles.me(ctx.actor)),
   ),
 
-  create: budgetedStudent("HANDLE_CLAIM")
-    .input(
-      z.object({
-        // Generous relative to HANDLE_MAX_LENGTH so an over-long handle is
-        // refused by the domain with a message naming the limit, rather than
-        // by Zod with a generic string error.
-        handle: z.string().max(HANDLE_MAX_LENGTH * 4),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() =>
-        ctx.community.profiles.create(ctx.actor, input.handle),
-      ),
+  create: budgetedStudent(
+    "HANDLE_CLAIM",
+    z.object({
+      // Generous relative to HANDLE_MAX_LENGTH so an over-long handle is
+      // refused by the domain with a message naming the limit, rather than
+      // by Zod with a generic string error.
+      handle: z.string().max(HANDLE_MAX_LENGTH * 4),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() =>
+      ctx.community.profiles.create(ctx.actor, input.handle),
     ),
+  ),
 
   /**
    * Somebody else's profile.
