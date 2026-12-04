@@ -1,4 +1,5 @@
 import type { TargetType } from "../content/public";
+import { MISSING_PROFILE_HANDLE } from "../identity/domain/handle";
 import { isUrgentReportReason } from "./domain/urgency";
 import type { ReportReason, ReportStatus, StoredReport } from "./ports";
 
@@ -115,8 +116,13 @@ export type ReviewResult = {
  * The handle shown when the reported user has no profile row. Unreachable
  * while a report requires a content author who is a member, but the handle
  * lookup is a join, and rendering `undefined` in the queue is worse than this.
+ *
+ * **Exported so the queue can render it as plain text, not a profile link.**
+ * It is a reserved handle, so no member holds it — but a link would still
+ * send a moderator looking for a person behind a label that means "nobody we
+ * can name" (SCRUM-799).
  */
-const UNKNOWN_REPORTED_HANDLE = "unknown";
+export const UNKNOWN_REPORTED_HANDLE = MISSING_PROFILE_HANDLE;
 
 export const toQueuedReport = (
   report: StoredReport,

@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import CommunityModeration from "./CommunityModeration";
 import { resetTrpcSpies, trpcSpies } from "../../testing/trpcHarness";
-import type {
-  QueuedReport,
-  ReportQueuePage,
+import {
+  UNKNOWN_REPORTED_HANDLE,
+  type QueuedReport,
+  type ReportQueuePage,
 } from "../../server/community/moderation/public";
 
 /**
@@ -481,8 +482,11 @@ describe("CommunityModeration", () => {
       queueFn.mockRejectedValueOnce(trpcError("FORBIDDEN", NO_HANDLE));
       meFn
         .mockResolvedValueOnce(null)
-        .mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
-      claimFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+        .mockResolvedValue({ handle: "desk_heron", memberSince: "2026-12" });
+      claimFn.mockResolvedValue({
+        handle: "desk_heron",
+        memberSince: "2026-12",
+      });
       const user = userEvent.setup();
 
       renderQueue();
@@ -508,12 +512,12 @@ describe("CommunityModeration", () => {
 
       await user.type(
         screen.getByRole("textbox", { name: "Handle" }),
-        "desk_mod",
+        "desk_heron",
       );
       await user.click(screen.getByRole("button", { name: "Claim handle" }));
 
       await waitFor(() => expect(queueFn).toHaveBeenCalledTimes(2));
-      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_mod" });
+      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_heron" });
       expect(meFn).toHaveBeenCalledTimes(2);
       // The handle is in hand and the queue has not answered yet. The refusal
       // must not come back here, even for one round trip.
@@ -549,7 +553,7 @@ describe("CommunityModeration", () => {
       queueFn.mockRejectedValue(
         trpcError("FORBIDDEN", "Only moderators can do that."),
       );
-      meFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+      meFn.mockResolvedValue({ handle: "desk_heron", memberSince: "2026-12" });
 
       renderQueue();
 
@@ -735,6 +739,41 @@ describe("CommunityModeration", () => {
       expect(
         await screen.findByRole("button", { name: "Refresh" }),
       ).toBeVisible();
+    });
+
+    it("shows a report on a user with no profile as plain text, not a profile link", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-known", reportedHandle: "LoudHeron" }),
+          report({
+            id: "report-orphan",
+            reportedHandle: UNKNOWN_REPORTED_HANDLE,
+          }),
+        ]),
+      );
+
+      renderQueue();
+      // Positive control: a real handle is still a link to its profile.
+      expect(
+        await screen.findByRole("link", { name: "LoudHeron" }),
+      ).toHaveAttribute("href", "/community/u/LoudHeron");
+
+      // SCRUM-799: the fallback names nobody, so it must not send a moderator
+      // to `/community/u/unknown` looking for someone.
+      const orphan = screen
+        .getAllByRole("listitem")
+        .find((item) =>
+          within(item).queryByText(new RegExp(`by ${UNKNOWN_REPORTED_HANDLE}`)),
+        );
+      expect(orphan).toBeDefined();
+      expect(
+        within(orphan!).queryByRole("link", { name: UNKNOWN_REPORTED_HANDLE }),
+      ).toBeNull();
+      expect(
+        Array.from(orphan!.querySelectorAll("a")).map((a) =>
+          a.getAttribute("href"),
+        ),
+      ).not.toContain(`/community/u/${UNKNOWN_REPORTED_HANDLE}`);
     });
 
     it("links each card to the thread its target is in, and says how many reports are open on it", async () => {

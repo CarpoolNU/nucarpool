@@ -1,4 +1,5 @@
 import type { CommunityActor } from "../actor";
+import { MISSING_PROFILE_HANDLE } from "../identity/domain/handle";
 import type { StoredCategory, StoredComment, StoredPost } from "./ports";
 
 /**
@@ -68,9 +69,10 @@ export type PublicCategory = {
  * Unreachable today — a post cannot be created without a `member` actor, which
  * requires a profile — but the lookup is a join that a future purge or a
  * partially-applied migration could leave short, and rendering `undefined` on
- * a public page is worse than rendering this.
+ * a public page is worse than rendering this. It is a reserved handle, so it
+ * never names a real member.
  */
-export const UNKNOWN_AUTHOR_HANDLE = "unknown";
+export const UNKNOWN_AUTHOR_HANDLE = MISSING_PROFILE_HANDLE;
 
 export const toPublicPost = (
   post: StoredPost,

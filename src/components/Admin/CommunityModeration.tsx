@@ -56,9 +56,10 @@ import {
 import { REPORT_REASONS } from "../community/reportReasons";
 import { profileHref } from "../community/profileView";
 import { REVIEW_NOTE_MAX_LENGTH } from "../../server/community/moderation/domain/reportLimits";
-import type {
-  QueuedReport,
-  ReportStatus as CommunityReportStatus,
+import {
+  UNKNOWN_REPORTED_HANDLE,
+  type QueuedReport,
+  type ReportStatus as CommunityReportStatus,
 } from "../../server/community/moderation/public";
 
 const STATUSES: ReadonlyArray<{
@@ -229,9 +230,19 @@ const ReportCard = ({
         </p>
         <p className="text-xs text-gray-500">
           {report.targetType === "POST" ? "Post" : "Reply"} by{" "}
-          <Link href={profileHref(report.reportedHandle)} className="underline">
-            {report.reportedHandle}
-          </Link>{" "}
+          {/* The missing-profile label is not a handle anyone holds, so it is
+              not a link: one would invite a moderator to look for the person
+              behind it (SCRUM-799). */}
+          {report.reportedHandle === UNKNOWN_REPORTED_HANDLE ? (
+            report.reportedHandle
+          ) : (
+            <Link
+              href={profileHref(report.reportedHandle)}
+              className="underline"
+            >
+              {report.reportedHandle}
+            </Link>
+          )}{" "}
           · {report.dateCreated.toLocaleString()}
         </p>
       </div>

@@ -1,6 +1,6 @@
 import type { CommunityHostPort } from "../host/CommunityHostPort";
 import { ContentUnavailableError, HandleInvalidError } from "../shared/errors";
-import { parseHandle } from "./domain/handle";
+import { normalizeHandle } from "./domain/handle";
 import type { ProfileReader, StoredProfile } from "./ports";
 
 /**
@@ -34,15 +34,18 @@ export const requireVisibleProfile = async (
    */
   excludeAuthorIds: readonly string[];
 }> => {
-  // **The same parser the claim path uses**, so `Avery` and `avery` resolve to
-  // one profile. A string it refuses cannot name a stored profile, because
-  // every stored handle passed through here on its way in — so an unparseable
-  // handle is "no such handle" rather than a validation error. Reporting it as
-  // BAD_REQUEST would be a second, distinguishable refusal on a surface whose
-  // refusals are deliberately identical.
+  // **The same normalizer the claim path uses**, so `Avery` and `avery`
+  // resolve to one profile. A string whose shape it refuses cannot name a
+  // stored profile, because every stored handle passed it on its way in — so
+  // an unparseable handle is "no such handle" rather than a validation error.
+  // Reporting it as BAD_REQUEST would be a second, distinguishable refusal on
+  // a surface whose refusals are deliberately identical.
+  //
+  // **Shape only, not the reservation policy.** A handle claimed before its
+  // word was reserved is still someone's, and must stay reachable (SCRUM-799).
   let normalized: string;
   try {
-    normalized = parseHandle(rawHandle).normalized;
+    normalized = normalizeHandle(rawHandle).normalized;
   } catch (error) {
     if (error instanceof HandleInvalidError) {
       throw new ContentUnavailableError();
