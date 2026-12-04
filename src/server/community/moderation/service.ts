@@ -507,6 +507,14 @@ export class ModerationService {
 
     // Before the host, for the reason above. `metadata.contentId` is the
     // reported post or comment; the entry's own `targetId` is the report.
+    //
+    // `selfFiled` as in `review` (SCRUM-804). A moderator is also a member and
+    // can report any post they can see, so "report it, then identify my own
+    // report" unmasks anyone visible. That stays allowed — refusing it is a
+    // policy decision for spec §17.4 — but the row must say so on its face,
+    // rather than leave an auditor to join against the report's reporter. A
+    // boolean, not the reporter's id: when it is true the reporter is this
+    // row's own actor, and when it is false §13.4 keeps them unnamed.
     await this.host.recordModeratorAction({
       moderatorId: moderator.userId,
       action: "community.moderation.identify",
@@ -515,6 +523,7 @@ export class ModerationService {
         targetType: report.targetType,
         contentId: report.targetId,
         reason: report.reason,
+        selfFiled: report.reporterId === moderator.userId,
       },
     });
 
