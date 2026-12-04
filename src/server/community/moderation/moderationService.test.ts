@@ -1489,6 +1489,34 @@ describe("ModerationService.identify", () => {
     });
   });
 
+  it("records that a moderator is identifying a report they filed themselves", async () => {
+    const { service, reportService, reports, host, postId } = await build();
+    await reportService.create(MODERATOR, {
+      targetType: "POST",
+      targetId: postId,
+      reason: "SPAM",
+    });
+    const own = reports.rows.find((r) => r.reporterId === MODERATOR.userId)!;
+
+    await service.identify(MODERATOR, { reportId: own.id });
+
+    const justification = host.auditEntries.find(
+      (entry) => entry.targetId === own.id,
+    );
+    expect(justification?.metadata).toMatchObject({ selfFiled: true });
+  });
+
+  it("records selfFiled false when identifying a report someone else filed", async () => {
+    const { service, host, reportId } = await build();
+
+    await service.identify(MODERATOR, { reportId });
+
+    const justification = host.auditEntries.find(
+      (entry) => entry.targetId === reportId,
+    );
+    expect(justification?.metadata).toMatchObject({ selfFiled: false });
+  });
+
   it("writes the justification before the host is reached", async () => {
     const host = new RefusingHost();
     const posts = new FakePostRepository();

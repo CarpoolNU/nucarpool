@@ -281,6 +281,63 @@ describe("community moderation rows", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  /*
+   * SCRUM-804: a moderator identifying a report they filed themselves must be
+   * visible at a glance, not only to someone reading the JSON.
+   */
+  describe("identify details", () => {
+    const IDENTIFY = "community.moderation.identify";
+    const CONTENT_ID = "cm0post0000000000contentx";
+
+    it("names a self-filed identify in words", () => {
+      const metadata = JSON.stringify({
+        targetType: "POST",
+        contentId: CONTENT_ID,
+        reason: "SPAM",
+        selfFiled: true,
+      });
+
+      expect(describeAuditDetails(IDENTIFY, metadata, CUID)).toEqual({
+        text: "Self-filed report · SPAM on POST …contentx",
+        title: CONTENT_ID,
+      });
+    });
+
+    it("leaves an identify of someone else's report as stored", () => {
+      const metadata = JSON.stringify({
+        targetType: "POST",
+        contentId: CONTENT_ID,
+        reason: "SPAM",
+        selfFiled: false,
+      });
+
+      expect(describeAuditDetails(IDENTIFY, metadata, CUID)).toEqual({
+        text: metadata,
+      });
+    });
+
+    it("leaves the host's disclosure row as stored", () => {
+      const metadata = JSON.stringify({ userIds: [CUID] });
+
+      expect(describeAuditDetails(IDENTIFY, metadata, CUID)).toEqual({
+        text: metadata,
+      });
+    });
+
+    it("does not mistake a truthy non-boolean for a self-filed report", () => {
+      const metadata = JSON.stringify({
+        targetType: "POST",
+        contentId: CONTENT_ID,
+        reason: "SPAM",
+        selfFiled: "true",
+      });
+
+      expect(describeAuditDetails(IDENTIFY, metadata, CUID)).toEqual({
+        text: metadata,
+      });
+    });
+  });
+
   it("prints a queue's status filter unchanged", () => {
     expect(
       describeAuditTarget(

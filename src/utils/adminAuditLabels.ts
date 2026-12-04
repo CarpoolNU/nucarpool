@@ -131,6 +131,7 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
    * procedure path, but Details deliberately falls back to the stored JSON:
    * the moderator UI that gives these rows sentences is a later phase of
    * SCRUM-741, and a raw cell is the documented fallback rather than a blank.
+   * One identify row is the exception, and says why below.
    */
   "community.moderation.queue": {
     label: "Community queue viewed",
@@ -145,7 +146,30 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
   "community.moderation.identify": {
     label: "Community identity revealed",
     targetKind: "community",
-    describe: () => null,
+    /*
+     * The one exception to the raw fallback above (SCRUM-804): an unmasking
+     * justified by a report the moderator filed themselves. Reporting any
+     * visible post and then identifying it is how a moderator could unmask
+     * whoever they liked, so that row is put in words while its neighbours
+     * stay JSON, and the contrast is what makes it visible at a glance.
+     *
+     * Strictly `=== true`, so a malformed row is not accused of anything; and
+     * every other identify row — someone else's report, the host's
+     * `{ userIds }` disclosure row, a row from before the flag existed —
+     * still falls back to its stored string.
+     */
+    describe: (metadata) => {
+      const reason = stringField(metadata, "reason");
+      const targetType = stringField(metadata, "targetType");
+      const contentId = stringField(metadata, "contentId");
+      if (metadata.selfFiled !== true || !reason || !targetType || !contentId) {
+        return null;
+      }
+      return cellForId(
+        contentId,
+        (short) => `Self-filed report · ${reason} on ${targetType} ${short}`,
+      );
+    },
   },
 };
 
