@@ -30,18 +30,10 @@ const rowAt = (repo: FakeReportRepository, index: number): StoredReport => {
 };
 
 describe("FakeReportRepository.upsert", () => {
-  it("creates a row, then updates reason and message but never status", async () => {
+  it("creates a row, then amends reason and message while it is still open", async () => {
     const repo = new FakeReportRepository();
 
     expect(await seed(repo)).toBe("created");
-    const created = rowAt(repo, 0);
-    await repo.resolve({
-      reportId: created.id,
-      status: "DISMISSED",
-      reviewedById: "mod-1",
-      reviewNote: null,
-    });
-
     expect(await seed(repo, { reason: "HARASSMENT", message: "again" })).toBe(
       "updated",
     );
@@ -50,9 +42,40 @@ describe("FakeReportRepository.upsert", () => {
     expect(repo.rows[0]).toMatchObject({
       reason: "HARASSMENT",
       message: "again",
-      status: "DISMISSED",
+      status: "OPEN",
     });
   });
+
+  it.each(["DISMISSED", "REVIEWED"] as const)(
+    "changes nothing on a %s report when the same triple is reported again (SCRUM-805)",
+    async (status) => {
+      const repo = new FakeReportRepository();
+
+      await seed(repo, { reason: "SPAM", message: "first look" });
+      const created = rowAt(repo, 0);
+      await repo.resolve({
+        reportId: created.id,
+        status,
+        reviewedById: "mod-1",
+        reviewNote: "ruled on",
+      });
+
+      // Still "updated": the triple existed, which is all the service reads.
+      expect(await seed(repo, { reason: "HARASSMENT", message: "again" })).toBe(
+        "updated",
+      );
+
+      // The reason and message are what the moderator ruled on.
+      expect(repo.rows).toHaveLength(1);
+      expect(repo.rows[0]).toMatchObject({
+        reason: "SPAM",
+        message: "first look",
+        status,
+        reviewedById: "mod-1",
+        reviewNote: "ruled on",
+      });
+    },
+  );
 
   it("keeps the first report's snapshot and date when the same triple is reported again", async () => {
     const repo = new FakeReportRepository();

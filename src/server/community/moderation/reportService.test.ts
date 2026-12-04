@@ -203,10 +203,22 @@ describe("ReportService.create", () => {
       reviewedById: "user-mod",
       reviewNote: null,
     });
-    await service.create(REPORTER, { ...input, reason: "HARASSMENT" });
+    await expect(
+      service.create(REPORTER, {
+        ...input,
+        reason: "HARASSMENT",
+        message: "look again",
+      }),
+    ).resolves.toEqual({ acknowledged: true });
 
     expect(reports.rows).toHaveLength(1);
-    expect(reports.rows[0]!.status).toBe("REVIEWED");
+    // Acknowledged, and nothing changed: the reason and message are what the
+    // moderator ruled on (SCRUM-805).
+    expect(reports.rows[0]!).toMatchObject({
+      status: "REVIEWED",
+      reason: "SPAM",
+      message: null,
+    });
   });
 
   it("treats a post and a comment with the same id as different targets", async () => {

@@ -98,15 +98,22 @@ export type TargetReportCounts = {
  */
 export interface ReportRepository {
   /**
-   * Insert-first; the unique triple is the arbiter. An existing row has its
-   * reason and message updated and its status left alone.
+   * Insert-first; the unique triple is the arbiter. An existing OPEN row has
+   * its reason and message updated and its status left alone; an existing
+   * resolved row is left alone entirely. `"updated"` means the row existed,
+   * not that it changed.
    *
    * **`upsert` never changes `status`.** A reporter who re-reports something a
    * moderator has already reviewed must not be able to re-queue it: if a
    * repeat report reopened the row, one determined person could keep a
    * dismissed report in the queue indefinitely and occupy the moderator's
-   * attention. The reporter may still correct what they said; the verdict
-   * stands.
+   * attention.
+   *
+   * **Nor does it rewrite a resolved report (SCRUM-805).** The reporter may
+   * correct what they said while the report waits for a moderator. Once a
+   * moderator has ruled, the reason and message are part of what was ruled
+   * on, so a re-report is acknowledged and changes nothing. The verdict and
+   * the record of what it decided both stand.
    */
   upsert(
     input: Omit<StoredReport, "id" | "status" | "reviewedById" | "reviewNote">,

@@ -24,9 +24,12 @@ import type {
  * narrows what actually comes back to `reporterId` and `status`, which are the
  * only fields that call reads.
  *
- * **`updateMany` is here for {@link PrismaReportRepository.upsert} alone**,
- * whose update carries no guard. A write whose `WHERE` decides something goes
- * through `$executeRaw`; see {@link PrismaReportRepository.resolve} for why.
+ * **No `updateMany`.** Every update here has a `WHERE` that decides
+ * something, so every one goes through `$executeRaw`; see
+ * {@link PrismaReportRepository.resolve} for why. The amend in
+ * {@link PrismaReportRepository.upsert} was the last `updateMany` until
+ * SCRUM-805 guarded it, and leaving the method off this type keeps a new
+ * one from arriving unnoticed.
  */
 export type ReportStore = {
   communityReport: {
@@ -34,7 +37,6 @@ export type ReportStore = {
     findUnique(args: Record<string, unknown>): Promise<StoredReport | null>;
     findMany(args: Record<string, unknown>): Promise<StoredReport[]>;
     count(args: Record<string, unknown>): Promise<number>;
-    updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
   };
   /** The guarded writes; see {@link PrismaReportRepository.resolve}. Resolves to the affected-row count. */
   $executeRaw(
@@ -74,12 +76,35 @@ export class PrismaReportRepository implements ReportRepository {
    *
    * **The update names `reason` and `message` and nothing else, and that
    * omission is the guarantee.** `status`, `reviewedById`, `contentSnapshot`
-   * and `dateCreated` are the first report's. Adding `status: "OPEN"` here
+   * and `dateCreated` are the first report's. Setting `status = 'OPEN'` here
    * would let a reporter re-queue something a moderator already dismissed,
    * which is exactly what the port forbids; replacing the snapshot would let a
    * later report overwrite the evidence of what the content said when it was
-   * first reported. `FakeReportRepository` makes the same two writes and no
-   * others.
+   * first reported.
+   *
+   * **And it writes them only while the report is OPEN (SCRUM-805).** Once a
+   * moderator has ruled, the reason and message are part of the record of
+   * what was ruled on, and a dismissal makes the content visible again, so
+   * the same reporter can report it again. The decision is to acknowledge a
+   * re-report of a resolved report and change nothing; reopening it is ruled
+   * out above. `FakeReportRepository` makes the same two writes under the
+   * same condition.
+   *
+   * **One raw `UPDATE`, for the reason {@link resolve} gives**: under
+   * `relationMode = "prisma"`, `updateMany` reads matching ids and then updates
+   * by id alone, so a `status: "OPEN"` there would be checked against a read
+   * taken before a racing moderator committed. Here MySQL evaluates the
+   * predicate against the row it is changing. Raw SQL bypasses `@map` and
+   * `@updatedAt`, so the column names are raw and `date_modified` is written
+   * explicitly, as the `updateMany` did implicitly.
+   *
+   * **The affected-row count is not read, so it does not tell an amend from a
+   * refusal.** The P2002 proved the row exists, and "hide, never delete" is
+   * what keeps it there; that is all `"updated"` claims, and all the service
+   * reads. Reading the count would also bet on `CLIENT_FOUND_ROWS`: an OPEN
+   * report re-filed with the same reason and message matches the row without
+   * changing it. A future delete path would turn this silent `"updated"` into
+   * a lost report.
    */
   async upsert(
     input: Omit<StoredReport, "id" | "status" | "reviewedById" | "reviewNote">,
@@ -93,17 +118,16 @@ export class PrismaReportRepository implements ReportRepository {
       }
     }
 
-    // The count is not checked: the P2002 proved the row exists, and "hide,
-    // never delete" is what keeps it there. A future delete path would turn
-    // this silent "updated" into a lost report.
-    await this.store.communityReport.updateMany({
-      where: {
-        reporterId: input.reporterId,
-        targetType: input.targetType,
-        targetId: input.targetId,
-      },
-      data: { reason: input.reason, message: input.message },
-    });
+    await this.store.$executeRaw`
+      UPDATE \`community_report\`
+      SET \`reason\` = ${input.reason},
+          \`message\` = ${input.message},
+          \`date_modified\` = ${new Date()}
+      WHERE \`reporter_id\` = ${input.reporterId}
+        AND \`target_type\` = ${input.targetType}
+        AND \`target_id\` = ${input.targetId}
+        AND \`status\` = 'OPEN'
+    `;
     return "updated";
   }
 
