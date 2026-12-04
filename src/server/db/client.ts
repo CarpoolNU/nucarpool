@@ -28,8 +28,9 @@ export type PrismaOrTransaction = PrismaClient | TransactionClient;
  * an absolute build path and a source excerpt of the app's own code, with
  * nothing able to intervene — while `[trpc].ts` carefully redacts that same
  * information out of its own route. `emit: "event"` puts both under one
- * policy. See `prismaLog.ts` for what that route discloses — notably *not*
- * argument values, contrary to the common assumption.
+ * policy. See `prismaLog.ts` for what that route discloses: a validation
+ * error renders the call's argument values, which production strips before
+ * logging, and other errors carry none.
  *
  * **An event level with no listener is silently dropped**, so the handlers
  * below are attached here, next to the construction, rather than by whoever
