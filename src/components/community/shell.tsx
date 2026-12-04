@@ -13,6 +13,7 @@ import useIsMobile from "../../utils/useIsMobile";
 import { readFeedView, searchSubmitHref } from "./feedView";
 import type { ListFooterState } from "./listFooterState";
 import { readableError } from "./readableError";
+import { useScrollMemory } from "./scrollMemory";
 
 /** The query parameter the box reads and writes. `feedView.ts` owns the rest. */
 const SEARCH_FIELD = "q";
@@ -95,16 +96,29 @@ export const SearchBox = () => {
  */
 export const CommunityShell = ({
   children,
+  restoreScrollWhen = false,
 }: {
   /** Optional, so a page can render the frame while its first query resolves. */
   children?: ReactNode;
+  /**
+   * True once the page's list is on screen at full length, which is when Back
+   * can put the column where the reader left it (SCRUM-798). Leave it unset
+   * and the page always opens at the top. The position is still saved when
+   * the page is left. See `useScrollMemory` for why the timing matters.
+   */
+  restoreScrollWhen?: boolean;
 }) => {
   const isMobile = useIsMobile();
+  // This column, not the window, is what scrolls, so the browser's and
+  // Next's scroll restoration never see it move.
+  const column = useRef<HTMLDivElement>(null);
+  useScrollMemory(column, restoreScrollWhen);
 
   return (
     <div className="font-lato flex h-full flex-col bg-white text-gray-900">
       <Header community />
       <div
+        ref={column}
         className="min-h-0 flex-1 overflow-y-auto"
         style={isMobile ? { paddingBottom: MOBILE_NAV_SPACE } : undefined}
       >

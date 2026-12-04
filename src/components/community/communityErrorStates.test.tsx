@@ -62,6 +62,9 @@ const mockRouter = {
   isReady: true,
   push: jest.fn(),
   replace: jest.fn(),
+  // `CommunityShell` subscribes to `routeChangeStart` to save its scroll
+  // position (SCRUM-798). Inert here: no case navigates.
+  events: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
 };
 jest.mock("next/router", () => ({ useRouter: () => mockRouter }));
 

@@ -77,7 +77,10 @@ const Feed = () => {
   });
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the feed where the reader left it (SCRUM-798).
+    // Ready on the first render with any answer, which on a return is the
+    // cached pages. The refetch SCRUM-779 starts does not empty them.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       {/* Visually hidden (SCRUM-795). Every other Community page opens on a
           heading, and the feed had none, so a screen reader moving by
           heading skipped from the chrome straight into the first post's
