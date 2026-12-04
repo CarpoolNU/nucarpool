@@ -104,11 +104,24 @@ export const decodeCursor = <S extends SortKey>(
   return cursor as Extract<Cursor, { sort: S }> | null;
 };
 
+/**
+ * The span MySQL `DATETIME` can store. `new Date()` parses far wider — a
+ * six-digit year is valid JavaScript — and Prisma throws on a `DateTime` it
+ * cannot serialise as a four-digit ISO year rather than comparing against it,
+ * so a hand-built cursor outside this span would fail the request instead of
+ * restarting the list (SCRUM-800). No row this codec paged past can lie
+ * outside it.
+ */
+const EARLIEST = Date.UTC(1000, 0, 1);
+const LATEST = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
 const newCursor = (key: string, id: string): NewCursor | null => {
   const dateCreated = new Date(key);
-  return Number.isNaN(dateCreated.getTime())
-    ? null
-    : { sort: "new", dateCreated, id };
+  const time = dateCreated.getTime();
+  // A NaN time fails both comparisons, so this also rejects an unparseable key.
+  return time >= EARLIEST && time <= LATEST
+    ? { sort: "new", dateCreated, id }
+    : null;
 };
 
 /**
