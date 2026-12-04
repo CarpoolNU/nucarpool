@@ -44,8 +44,9 @@ import { ReportService } from "./service";
  *     per target;
  *   - the **insert-first upsert** (SCRUM-685): `PrismaReportRepository.upsert`
  *     inserts, and on P2002 updates `reason` and `message` on the existing
- *     row. It never reads first, and the update never touches `status`, so a
- *     repeat report cannot re-queue a dismissed one;
+ *     row while it is still OPEN. It never reads first, the update never
+ *     touches `status`, so a repeat report cannot re-queue a dismissed one,
+ *     and since SCRUM-805 it cannot rewrite what a moderator ruled on either;
  *   - **auto-hide** at {@link COMMUNITY_AUTOHIDE_REPORTERS} distinct open
  *     reporters, counted by `countsFor` and decided by `shouldAutoHide`;
  *   - the **dismissed-target veto** (spec §8.3): once a moderator has
@@ -342,6 +343,14 @@ describe("identical reports from one reporter", () => {
       where: { id: post.id },
       data: { title: "Edited title", content: "Edited body." },
     });
+    // Backdated, so the amend's own `date_modified` cannot share a
+    // millisecond with the insert's. Raw SQL bypasses `@updatedAt`, so only
+    // the statement writing the column moves it.
+    const longAgo = new Date("2026-01-01T00:00:00.000Z");
+    await prisma.communityReport.update({
+      where: { id: first?.id },
+      data: { dateModified: longAgo },
+    });
     await report(reporter, target, "HARASSMENT", "on reflection");
 
     const rows = await reportRows(target);
@@ -354,17 +363,22 @@ describe("identical reports from one reporter", () => {
       contentSnapshot: `${post.title}\n\n${post.content}`,
       dateCreated: first?.dateCreated,
     });
+    expect(rows[0]?.dateModified.getTime()).toBeGreaterThan(longAgo.getTime());
   });
 });
 
 describe("a repeat report after a moderator has dismissed it", () => {
-  it("keeps the row DISMISSED, with the moderator's verdict, when the reporter reports again", async () => {
+  // SCRUM-805: the decision is "acknowledge, change nothing". Reopening is
+  // ruled out by the port (one reporter could keep a dismissed report in the
+  // queue forever), and amending would rewrite what the moderator ruled on.
+  it("keeps the row DISMISSED, with the reason and message the moderator ruled on, when the reporter reports again", async () => {
     const target = postTarget(await seedTargetPost());
     const reporter = await seedReporter();
     const moderator = await seedModerator();
 
-    await report(reporter, target, "SPAM");
+    await report(reporter, target, "SPAM", "first look");
     await dismiss(moderator, reporter, target);
+    const [ruledOn] = await reportRows(target);
 
     await expect(
       report(reporter, target, "HARASSMENT", "Please look again."),
@@ -376,26 +390,28 @@ describe("a repeat report after a moderator has dismissed it", () => {
       status: "DISMISSED",
       reviewedById: moderator.userId,
       reviewNote: "Looked at it; it stays up.",
-      // The reporter may still correct what they said.
-      reason: "HARASSMENT",
-      message: "Please look again.",
+      reason: "SPAM",
+      message: "first look",
+      dateModified: ruledOn?.dateModified,
     });
     expect(
       await prisma.communityReport.count({ where: { status: "OPEN" } }),
     ).toBe(0);
   });
 
-  it("keeps the row DISMISSED when the reporter re-reports eight times at once", async () => {
+  it("keeps the row DISMISSED, reason and message unchanged, when the reporter re-reports eight times at once", async () => {
     // Every racer collides with the existing row, so every one takes the
-    // update path at once. None of them may reopen it.
+    // update path at once. None of them may reopen it or rewrite it.
     const target = postTarget(await seedTargetPost());
     const reporter = await seedReporter();
     const moderator = await seedModerator();
-    await report(reporter, target);
+    await report(reporter, target, "SPAM", "first look");
     await dismiss(moderator, reporter, target);
 
     const { rejected } = await settle(
-      Array.from({ length: RACERS }, () => report(reporter, target, "SPAM")),
+      Array.from({ length: RACERS }, (_, i) =>
+        report(reporter, target, "HARASSMENT", `attempt ${i}`),
+      ),
     );
 
     expect(rejected).toEqual([]);
@@ -404,8 +420,59 @@ describe("a repeat report after a moderator has dismissed it", () => {
     expect(rows[0]).toMatchObject({
       status: "DISMISSED",
       reviewedById: moderator.userId,
+      reason: "SPAM",
+      message: "first look",
     });
   });
+});
+
+describe("the amend, one layer down", () => {
+  it.each(["DISMISSED", "REVIEWED"] as const)(
+    "leaves a %s report's reason, message and date_modified untouched, and still reports it as existing",
+    async (status) => {
+      // The repository is asked directly, so the visibility read cannot
+      // refuse first: a REVIEWED report's target is hidden, and through the
+      // service a re-report of it never reaches the repository. The guard
+      // must hold on its own anyway.
+      const post = await seedTargetPost();
+      const reporter = await seedReporter();
+      const moderator = await seedModerator();
+      const repository = reportRepository();
+      const input = {
+        reporterId: reporter.userId,
+        reportedUserId: post.authorId,
+        targetType: "POST" as const,
+        targetId: post.id,
+        contentSnapshot: `${post.title}\n\n${post.content}`,
+        dateCreated: new Date(),
+      };
+
+      await expect(
+        repository.upsert({ ...input, reason: "SPAM", message: "first look" }),
+      ).resolves.toBe("created");
+      const [filed] = await reportRows(postTarget(post));
+      if (!filed) throw new Error("the report was not filed");
+      await expect(
+        repository.resolve({
+          reportId: filed.id,
+          status,
+          reviewedById: moderator.userId,
+          reviewNote: "ruled on",
+        }),
+      ).resolves.toBe(true);
+      const [ruledOn] = await reportRows(postTarget(post));
+
+      await expect(
+        repository.upsert({
+          ...input,
+          reason: "HARASSMENT",
+          message: "look again",
+        }),
+      ).resolves.toBe("updated");
+
+      expect(await reportRows(postTarget(post))).toEqual([ruledOn]);
+    },
+  );
 });
 
 describe("auto-hide", () => {

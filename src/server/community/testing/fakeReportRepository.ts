@@ -44,10 +44,14 @@ export class FakeReportRepository implements ReportRepository {
     );
 
     if (existing) {
-      // Reason and message only. Status, snapshot and date are the first
-      // report's, and a repeat must not re-queue a reviewed one.
-      existing.reason = input.reason;
-      existing.message = input.message;
+      // Reason and message only, and only while OPEN: the in-memory shape of
+      // `UPDATE ... WHERE status = 'OPEN'`. Status, snapshot and date are the
+      // first report's, a repeat must not re-queue a reviewed one, and a
+      // resolved one keeps what the moderator ruled on (SCRUM-805).
+      if (existing.status === "OPEN") {
+        existing.reason = input.reason;
+        existing.message = input.message;
+      }
       return "updated";
     }
 
