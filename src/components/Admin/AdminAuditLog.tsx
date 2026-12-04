@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { format } from "date-fns";
 import { trpc } from "../../utils/trpc";
 import Spinner from "../Spinner";
@@ -8,15 +9,17 @@ import {
   toQueryState,
 } from "../../utils/queryState";
 import useIsHydrated from "../../utils/useIsHydrated";
+import type { AdminAuditAction } from "../../server/adminAuditLog";
 import {
+  AUDIT_ACTION_FILTERS,
   describeAuditAction,
   describeAuditDetails,
   describeAuditTarget,
 } from "../../utils/adminAuditLabels";
 
 /**
- * The audit log's list view — every `AdminAuditLog` row, most
- * recent first.
+ * The audit log's list view — `AdminAuditLog` rows, most recent first, a
+ * page at a time and optionally narrowed to one action.
  *
  * `getAuditLog` returns raw `actorId`/`targetId` rather than denormalized
  * emails; this component resolves them through `getAllUsers`, the same query
@@ -59,10 +62,23 @@ const AdminAuditLog = () => {
    * code. This flag is also the only thing that can show another admin's
    * actions, which no invalidation on this client could ever do.
    */
-  const auditLogQuery = trpc.user.admin.getAuditLog.useQuery(undefined, {
-    enabled: isHydrated,
-    refetchOnMount: "always",
-  });
+  const [action, setAction] = useState<AdminAuditAction | undefined>(undefined);
+
+  /*
+   * Paged and filterable (SCRUM-807) because Community moderation audits
+   * every queue page it loads, so its rows can outnumber everything else by
+   * far; see `getAuditLog`. With `refetchOnMount: "always"` an infinite query
+   * refetches every page already loaded, so a remount still shows the newest
+   * rows at the top.
+   */
+  const auditLogQuery = trpc.user.admin.getAuditLog.useInfiniteQuery(
+    { action },
+    {
+      enabled: isHydrated,
+      refetchOnMount: "always",
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+    },
+  );
   const usersQuery = trpc.user.admin.getAllUsers.useQuery(undefined, {
     enabled: isHydrated,
   });
@@ -70,6 +86,9 @@ const AdminAuditLog = () => {
   const state = isHydrated
     ? combineQueryStates(toQueryState(auditLogQuery), toQueryState(usersQuery))
     : HELD_QUERY_STATE;
+
+  const entries =
+    auditLogQuery.data?.pages.flatMap((page) => page.entries) ?? [];
 
   const emailById = new Map(
     (usersQuery.data ?? []).map((user) => [user.id, user.email]),
@@ -93,9 +112,33 @@ const AdminAuditLog = () => {
           <h1 className="font-montserrat mb-6 text-center text-3xl font-bold text-black">
             Admin Audit Log
           </h1>
-          {auditLogQuery.data.length === 0 ? (
+          <div className="font-lato mb-4 flex items-center justify-center gap-2">
+            <label htmlFor="audit-action-filter">Action</label>
+            <select
+              id="audit-action-filter"
+              value={action ?? ""}
+              onChange={(event) =>
+                setAction(
+                  event.target.value === ""
+                    ? undefined
+                    : (event.target.value as AdminAuditAction),
+                )
+              }
+              className="rounded border border-stone-300 px-2 py-1"
+            >
+              <option value="">All actions</option>
+              {AUDIT_ACTION_FILTERS.map((filter) => (
+                <option key={filter.action} value={filter.action}>
+                  {filter.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {entries.length === 0 ? (
             <p className="font-lato text-center">
-              No admin actions recorded yet.
+              {action === undefined
+                ? "No admin actions recorded yet."
+                : "No entries for this action."}
             </p>
           ) : (
             <table className="font-lato w-full text-left text-sm">
@@ -109,7 +152,7 @@ const AdminAuditLog = () => {
                 </tr>
               </thead>
               <tbody>
-                {auditLogQuery.data.map((entry) => {
+                {entries.map((entry) => {
                   const target = describeAuditTarget(entry, emailFor);
                   const details = describeAuditDetails(
                     entry.action,
@@ -139,6 +182,20 @@ const AdminAuditLog = () => {
                 })}
               </tbody>
             </table>
+          )}
+          {auditLogQuery.hasNextPage && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => void auditLogQuery.fetchNextPage()}
+                disabled={auditLogQuery.isFetchingNextPage}
+                className="font-lato hover:text-northeastern-red rounded-full px-4 py-1 text-sm text-stone-600 underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-60"
+              >
+                {auditLogQuery.isFetchingNextPage
+                  ? "Loading more…"
+                  : "Load more"}
+              </button>
+            </div>
           )}
         </div>
       )}

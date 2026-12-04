@@ -24,10 +24,44 @@ import { AdminAuditAction, writeAuditLog } from "../../adminAuditLog";
 import { parseConversationSnapshot } from "../../reportSnapshot";
 import { coopIsLiveSql } from "../../db/coopLiveness";
 
-/** How many rows the audit log's list view reads back. Static — there is no
- * client-supplied window here, unlike `dashboardWindow` above, so a fixed
- * ceiling is sufficient rather than a validated one. */
+/** How many rows one `getAuditLog` page carries. Static — there is no
+ * client-supplied `limit`, unlike `getReports`, because nothing needs a
+ * different size; "Load more" is how an admin reaches further back. */
 const AUDIT_LOG_PAGE_SIZE = 500;
+
+/**
+ * The input `getAuditLog` accepts. All optional, so the bare call reads the
+ * newest page of every action.
+ *
+ * **Why paging and a filter exist at all** (SCRUM-807): Community moderation
+ * audits every queue page a moderator loads, which spec §13.3 asks for —
+ * access is recorded, not merely allowed. A busy moderation day therefore
+ * writes far more rows than every other admin action put together, and with
+ * a single 500-row page an older permission change or report resolution
+ * dropped out of reach. Recording less was the other way out, and it was
+ * rejected: it would make the audit trail answer fewer questions in order to
+ * make one page easier to read.
+ *
+ * `action` is validated against `AdminAuditAction`, so a filter can only name
+ * an action this build writes. `direction` is declared for the reason
+ * `getReportsInput` gives: tRPC's `useInfiniteQuery` adds it to every page's
+ * input, and `.strict()` would otherwise reject the very first request.
+ */
+const getAuditLogInput = z
+  .object({
+    action: z
+      .enum(
+        Object.values(AdminAuditAction) as [
+          AdminAuditAction,
+          ...AdminAuditAction[],
+        ],
+      )
+      .optional(),
+    cursor: z.string().optional(),
+    direction: z.enum(["forward", "backward"]).optional(),
+  })
+  .strict()
+  .optional();
 
 /**
  * The default and maximum number of reports one `getReports` page carries.
@@ -727,9 +761,20 @@ export const adminDataRouter = router({
     }),
 
   /**
-   * The audit log's list view. Most recent first, and bounded rather than
-   * paginated — a simple list view is all that's needed here, and admin
-   * mutations are rare enough that a static ceiling is sufficient for now.
+   * The audit log's list view. Most recent first, cursor-paged, and
+   * optionally narrowed to one action; `getAuditLogInput` says why both are
+   * needed.
+   *
+   * Ordered by `(dateCreated, id)`, not `dateCreated` alone, for the reason
+   * `getReports` gives: rows written in one request can share a timestamp —
+   * a moderation `identify` writes two — and a cursor over a non-total order
+   * can skip or repeat a row across pages.
+   *
+   * **No index serves the action filter.** The table is indexed on `actorId`
+   * and `targetId` only, so a filtered page is a scan of `admin_audit_log`
+   * and a sort, as the unfiltered page already was. That is acceptable at an
+   * admin page's request rate and the table's size; an index on
+   * `(action, dateCreated)` is a schema change this ticket does not make.
    *
    * Returns raw ids; the client resolves them to emails through
    * `getAllUsers`, which it already fetches for `UserManagement`, rather than
@@ -748,44 +793,57 @@ export const adminDataRouter = router({
    * the page's report ids, so the query count does not grow with the number
    * of resolution rows.
    */
-  getAuditLog: adminRouter.query(async ({ ctx }) => {
-    const entries = await ctx.prisma.adminAuditLog.findMany({
-      orderBy: { dateCreated: "desc" },
-      take: AUDIT_LOG_PAGE_SIZE,
-    });
+  getAuditLog: adminRouter
+    .input(getAuditLogInput)
+    .query(async ({ ctx, input }) => {
+      // One extra row, to learn whether another page exists without a count.
+      const rows = await ctx.prisma.adminAuditLog.findMany({
+        where: input?.action ? { action: input.action } : undefined,
+        orderBy: [{ dateCreated: "desc" }, { id: "desc" }],
+        take: AUDIT_LOG_PAGE_SIZE + 1,
+        ...(input?.cursor
+          ? { cursor: { id: input.cursor }, skip: 1 }
+          : undefined),
+      });
 
-    const reportIds = [
-      ...new Set(
-        entries
-          .filter((entry) => entry.action === AdminAuditAction.RESOLVE_REPORT)
-          .map((entry) => entry.targetId),
-      ),
-    ];
+      const hasMore = rows.length > AUDIT_LOG_PAGE_SIZE;
+      const entries = hasMore ? rows.slice(0, AUDIT_LOG_PAGE_SIZE) : rows;
 
-    // `in: []` is a statement with no possible match, so a page with no
-    // resolution rows asks nothing.
-    const reportedUserByReport = new Map<string, string>(
-      reportIds.length === 0
-        ? []
-        : (
-            await ctx.prisma.report.findMany({
-              where: { id: { in: reportIds } },
-              select: { id: true, reportedUserId: true },
-            })
-          ).map((report) => [report.id, report.reportedUserId]),
-    );
+      const reportIds = [
+        ...new Set(
+          entries
+            .filter((entry) => entry.action === AdminAuditAction.RESOLVE_REPORT)
+            .map((entry) => entry.targetId),
+        ),
+      ];
 
-    return entries.map((entry) => ({
-      ...entry,
-      /*
-       * `null` for a row whose target is a user already — the client reads
-       * `targetId` for those — and for a report id with no surviving row,
-       * which the Target column renders differently from a user it cannot
-       * name.
-       */
-      targetUserId: reportedUserByReport.get(entry.targetId) ?? null,
-    }));
-  }),
+      // `in: []` is a statement with no possible match, so a page with no
+      // resolution rows asks nothing.
+      const reportedUserByReport = new Map<string, string>(
+        reportIds.length === 0
+          ? []
+          : (
+              await ctx.prisma.report.findMany({
+                where: { id: { in: reportIds } },
+                select: { id: true, reportedUserId: true },
+              })
+            ).map((report) => [report.id, report.reportedUserId]),
+      );
+
+      return {
+        entries: entries.map((entry) => ({
+          ...entry,
+          /*
+           * `null` for a row whose target is a user already — the client reads
+           * `targetId` for those — and for a report id with no surviving row,
+           * which the Target column renders differently from a user it cannot
+           * name.
+           */
+          targetUserId: reportedUserByReport.get(entry.targetId) ?? null,
+        })),
+        nextCursor: hasMore ? entries[entries.length - 1].id : null,
+      };
+    }),
 
   /**
    * The report queue. Most recent first, cursor-paged. Resolving a report is

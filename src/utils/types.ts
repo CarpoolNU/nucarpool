@@ -33,7 +33,7 @@ export type AdminUser = {
 
 /** One row of `AdminAuditLog`, as `getAuditLog` returns it. */
 export type AdminAuditLogEntry =
-  RouterOutput["user"]["admin"]["getAuditLog"][number];
+  RouterOutput["user"]["admin"]["getAuditLog"]["entries"][number];
 
 /** The narrow per-user projection `summariseUsers` reduces, one row per user. */
 export type AdminUserRow = {
