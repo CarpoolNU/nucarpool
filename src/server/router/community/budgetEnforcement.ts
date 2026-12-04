@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import type { BudgetClaim } from "../../community/budget/ports";
 import { DomainError, RateLimitedError } from "../../community/shared/errors";
+import { DOMAIN_ERROR_CODES } from "./errorMapping";
 
 /**
  * The charge/refund policy, extracted so it is tested as a pure function
@@ -16,10 +17,24 @@ import { DomainError, RateLimitedError } from "../../community/shared/errors";
  * cannot be probed, and refunding every probe would restore the enumeration
  * channel the error code was shaped to close.
  *
- * A Zod validation failure is the caller's doing and is therefore charged. The
- * cost of that is that a buggy client can spend a user's budget on malformed
- * requests; it is still the right trade, because a refunded validation error is
- * an unbounded free channel and a buggy client is a bug to fix.
+ * **A refusal on the shape of the input costs nothing (SCRUM-802).** The
+ * enumeration argument above is about refusals that answer a question about
+ * stored data — is this handle taken, is this post there. A refusal on input
+ * shape answers none: the rules are static and public, so probing them for
+ * free discloses nothing a caller could not read in the client. Charging for
+ * them only punished students for typos, and a student who fixed a typo and
+ * resubmitted found their hourly limit one short. Two halves, one rule:
+ *
+ *   - **Zod failures are never claimed.** The budgeted tiers take the input
+ *     schema and parse it before the claim — see `procedures.ts` — so a
+ *     malformed request never reaches the budget table at all.
+ *   - **The domain's own input refusals are refunded** ({@link isInputRefusal}).
+ *     `TEXT_EMPTY`, `TEXT_TOO_LONG` and `HANDLE_INVALID` are rules Zod does not
+ *     express, so they are thrown inside the handler, after the claim.
+ *
+ * The refund is safe only because every budgeted service runs those checks
+ * before any I/O — so a refunded refusal never follows a write. A service that
+ * validated after writing would turn this into a free write.
  */
 
 /**
@@ -29,8 +44,9 @@ import { DomainError, RateLimitedError } from "../../community/shared/errors";
  *
  *   - A `DomainError` is a refusal the caller earned. Kept.
  *   - A `TRPCError` is a server fault only at INTERNAL_SERVER_ERROR; every
- *     client code — BAD_REQUEST, NOT_FOUND, CONFLICT, FORBIDDEN — is a refusal
- *     and keeps its charge.
+ *     client code — BAD_REQUEST, NOT_FOUND, CONFLICT, FORBIDDEN — is a refusal.
+ *     (BAD_REQUEST is a refusal that is nonetheless refunded, by the separate
+ *     {@link isInputRefusal}; this predicate answers only whose fault it was.)
  *   - **A `TRPCError` whose `cause` is a `DomainError` is a refusal too**, at
  *     any code. Spec §5 keeps an explicit `DomainError` arm as belt-and-braces
  *     for a future procedure that forgets `mapDomainErrors`, and that arm alone
@@ -54,8 +70,34 @@ export const isServerFault = (error: unknown): boolean => {
 };
 
 /**
- * Runs `run` against a claim, refusing if it was not granted and refunding only
- * what the server broke.
+ * Whether this failure is a refusal on the shape of the input — the code it
+ * reaches the client with is BAD_REQUEST.
+ *
+ * The domain error decides when there is one, read off `cause` for the same
+ * reason {@link isServerFault} reads it: a procedure that forgot
+ * `mapDomainErrors` delivers its domain refusal wrapped as
+ * INTERNAL_SERVER_ERROR, and that wrapping is not the refusal's code.
+ *
+ * Every domain code that maps to BAD_REQUEST is an input-shape rule, and
+ * `errorMapping.test.ts` pins the list: mapping a new code to BAD_REQUEST makes
+ * it refundable, which is a decision to review rather than a side effect.
+ */
+export const isInputRefusal = (error: unknown): boolean => {
+  if (error instanceof DomainError) {
+    return DOMAIN_ERROR_CODES[error.code] === "BAD_REQUEST";
+  }
+  if (error instanceof TRPCError) {
+    if (error.cause instanceof DomainError) {
+      return isInputRefusal(error.cause);
+    }
+    return error.code === "BAD_REQUEST";
+  }
+  return false;
+};
+
+/**
+ * Runs `run` against a claim, refusing if it was not granted and refunding
+ * what the server broke and what the input's shape refused.
  *
  * It throws `RateLimitedError` — a domain error — rather than a `TRPCError`, so
  * this file stays free of transport policy and testable without tRPC. The
@@ -79,7 +121,7 @@ export const runWithClaim = async <T>(
   try {
     return await run();
   } catch (error) {
-    if (isServerFault(error)) {
+    if (isServerFault(error) || isInputRefusal(error)) {
       await claim.refund();
     }
     throw error;

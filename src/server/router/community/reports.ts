@@ -22,23 +22,22 @@ import { budgetedMember, mapDomainErrors } from "./procedures";
  * reviewed — is the service's rule, and this layer returns it unchanged.
  */
 export const reportsRouter = router({
-  create: budgetedMember("REPORT_CREATE")
-    .input(
-      z.object({
-        targetType: z.enum(["POST", "COMMENT"]),
-        targetId: z.string().min(1).max(64),
-        reason: z.enum([
-          "HARASSMENT",
-          "SPAM",
-          "MISINFORMATION",
-          "OFF_TOPIC",
-          "SAFETY_CONCERN",
-          "OTHER",
-        ]),
-        message: z.string().max(REPORT_MESSAGE_MAX_LENGTH).optional(),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.reports.create(ctx.actor, input)),
-    ),
+  create: budgetedMember(
+    "REPORT_CREATE",
+    z.object({
+      targetType: z.enum(["POST", "COMMENT"]),
+      targetId: z.string().min(1).max(64),
+      reason: z.enum([
+        "HARASSMENT",
+        "SPAM",
+        "MISINFORMATION",
+        "OFF_TOPIC",
+        "SAFETY_CONCERN",
+        "OTHER",
+      ]),
+      message: z.string().max(REPORT_MESSAGE_MAX_LENGTH).optional(),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.reports.create(ctx.actor, input)),
+  ),
 });

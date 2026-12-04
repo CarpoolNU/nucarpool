@@ -32,19 +32,13 @@ import {
 const postIdInput = z.object({ postId: z.string().min(1).max(64) });
 
 export const savedRouter = router({
-  save: budgetedMember("SAVE")
-    .input(postIdInput)
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.saved.save(ctx.actor, input.postId)),
-    ),
+  save: budgetedMember("SAVE", postIdInput).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.saved.save(ctx.actor, input.postId)),
+  ),
 
-  unsave: budgetedMember("SAVE")
-    .input(postIdInput)
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() =>
-        ctx.community.saved.unsave(ctx.actor, input.postId),
-      ),
-    ),
+  unsave: budgetedMember("SAVE", postIdInput).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.saved.unsave(ctx.actor, input.postId)),
+  ),
 
   list: communityMemberProcedure
     .input(

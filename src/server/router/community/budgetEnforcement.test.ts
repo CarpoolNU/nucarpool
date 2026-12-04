@@ -1,16 +1,27 @@
 import { TRPCError, type TRPC_ERROR_CODE_KEY } from "@trpc/server";
+import { z } from "zod";
 import { BudgetService } from "../../community/budget/service";
 import type { BudgetClaim } from "../../community/budget/ports";
 import { FakeCommunityHost } from "../../community/host/fakeHost";
 import { FakeBudgetRepository } from "../../community/testing/fakeBudgetRepository";
 import {
+  CategoryUnknownError,
   ContentUnavailableError,
+  DuplicateContentError,
+  HandleInvalidError,
   HandleTakenError,
+  NotAuthorError,
   RateLimitedError,
+  TextEmptyError,
+  TextTooLongError,
 } from "../../community/shared/errors";
 import { router } from "../createRouter";
 import type { Context } from "../context";
-import { isServerFault, runWithClaim } from "./budgetEnforcement";
+import {
+  isInputRefusal,
+  isServerFault,
+  runWithClaim,
+} from "./budgetEnforcement";
 import { budgetedMember } from "./procedures";
 import { formatRateLimited } from "./rateLimitLog";
 
@@ -67,6 +78,60 @@ describe("isServerFault", () => {
   });
 });
 
+describe("isInputRefusal", () => {
+  // SCRUM-802. Input-shape rules are static and public, so a refusal on them
+  // reveals nothing about anyone else's data and is refunded.
+  it.each([
+    ["TEXT_EMPTY", new TextEmptyError("Post can't be empty.")],
+    ["TEXT_TOO_LONG", new TextTooLongError("Comment is too long.")],
+    ["HANDLE_INVALID", new HandleInvalidError("Enter a handle.")],
+  ])("is true for the domain's %s, raw or mapped", (_code, error) => {
+    expect(isInputRefusal(error)).toBe(true);
+    expect(
+      isInputRefusal(new TRPCError({ code: "BAD_REQUEST", cause: error })),
+    ).toBe(true);
+  });
+
+  it("is true for a BAD_REQUEST with no domain cause", () => {
+    expect(isInputRefusal(new TRPCError({ code: "BAD_REQUEST" }))).toBe(true);
+  });
+
+  it("is true for an input refusal a procedure forgot to map", () => {
+    // tRPC wraps the raw domain error as INTERNAL_SERVER_ERROR and hangs it off
+    // `cause`, as for `isServerFault` above. The code on the wire is not the
+    // refusal's; the cause is.
+    const wrapped = new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      cause: new TextEmptyError("Post can't be empty."),
+    });
+    expect(isInputRefusal(wrapped)).toBe(true);
+  });
+
+  it.each([
+    ["HANDLE_TAKEN", new HandleTakenError()],
+    ["CONTENT_UNAVAILABLE", new ContentUnavailableError()],
+    ["CATEGORY_UNKNOWN", new CategoryUnknownError("nope")],
+    ["NOT_AUTHOR", new NotAuthorError()],
+    ["DUPLICATE_CONTENT", new DuplicateContentError("post")],
+  ])(
+    "is false for %s, which answers a question about stored data",
+    (_code, error) => {
+      expect(isInputRefusal(error)).toBe(false);
+      expect(
+        isInputRefusal(new TRPCError({ code: "NOT_FOUND", cause: error })),
+      ).toBe(false);
+    },
+  );
+
+  it("is false for a server fault", () => {
+    expect(
+      isInputRefusal(new TRPCError({ code: "INTERNAL_SERVER_ERROR" })),
+    ).toBe(false);
+    expect(isInputRefusal(new Error("boom"))).toBe(false);
+    expect(isInputRefusal(undefined)).toBe(false);
+  });
+});
+
 describe("runWithClaim", () => {
   it("throws RateLimitedError and never runs the body on a refused claim", async () => {
     const run = jest.fn();
@@ -119,6 +184,20 @@ describe("runWithClaim", () => {
     expect(claim.refund).toHaveBeenCalledTimes(1);
   });
 
+  it("refunds when the body refuses the input, and rethrows it", async () => {
+    const claim = granted();
+    const refusal = new TRPCError({
+      code: "BAD_REQUEST",
+      cause: new TextEmptyError("Post can't be empty."),
+    });
+    await expect(
+      runWithClaim(claim, async () => {
+        throw refusal;
+      }),
+    ).rejects.toBe(refusal);
+    expect(claim.refund).toHaveBeenCalledTimes(1);
+  });
+
   it("refunds a non-Error throw", async () => {
     const claim = granted();
     await expect(
@@ -152,13 +231,19 @@ describe("a claim that fails", () => {
  * and never refunds anything.
  */
 describe("budgetedMember over a real procedure", () => {
+  // The shape of `posts.create`'s category field, which is the refusal
+  // SCRUM-802 was observed with live: an empty slug fails `min(1)`.
+  const input = z.object({ categorySlug: z.string().min(1).max(32) });
+  const VALID = { categorySlug: "commute" };
+  const MALFORMED = { categorySlug: "" };
+
   const build = (handler: () => Promise<unknown>) => {
     const repository = new FakeBudgetRepository();
     const host = new FakeCommunityHost();
     const budgets = new BudgetService(repository, host);
 
     const appRouter = router({
-      act: budgetedMember("POST_CREATE").mutation(() => handler()),
+      act: budgetedMember("POST_CREATE", input).mutation(() => handler()),
     });
 
     const ctx = {
@@ -179,7 +264,7 @@ describe("budgetedMember over a real procedure", () => {
   it("charges a successful write", async () => {
     const { caller, repository } = build(async () => "written");
 
-    await expect(caller.act()).resolves.toBe("written");
+    await expect(caller.act(VALID)).resolves.toBe("written");
 
     expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(1);
   });
@@ -187,12 +272,12 @@ describe("budgetedMember over a real procedure", () => {
   it("refuses with TOO_MANY_REQUESTS once the budget is spent", async () => {
     const { caller } = build(async () => "written");
     for (let i = 0; i < 10; i++) {
-      await caller.act();
+      await caller.act(VALID);
     }
 
     // Not INTERNAL_SERVER_ERROR: a domain error thrown out of middleware is
     // wrapped as a server fault unless the middleware maps it first.
-    await expect(caller.act()).rejects.toMatchObject({
+    await expect(caller.act(VALID)).rejects.toMatchObject({
       code: "TOO_MANY_REQUESTS",
     });
   });
@@ -201,11 +286,11 @@ describe("budgetedMember over a real procedure", () => {
     const handler = jest.fn(async () => "written");
     const { caller } = build(handler);
     for (let i = 0; i < 10; i++) {
-      await caller.act();
+      await caller.act(VALID);
     }
     handler.mockClear();
 
-    await expect(caller.act()).rejects.toMatchObject({
+    await expect(caller.act(VALID)).rejects.toMatchObject({
       code: "TOO_MANY_REQUESTS",
     });
     expect(handler).not.toHaveBeenCalled();
@@ -216,7 +301,7 @@ describe("budgetedMember over a real procedure", () => {
       throw new Error("Invalid `prisma.communityPost.create()` invocation");
     });
 
-    await expect(caller.act()).rejects.toThrow();
+    await expect(caller.act(VALID)).rejects.toThrow();
 
     expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(0);
   });
@@ -229,9 +314,74 @@ describe("budgetedMember over a real procedure", () => {
       });
     });
 
-    await expect(caller.act()).rejects.toThrow();
+    await expect(caller.act(VALID)).rejects.toThrow();
 
     expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(1);
+  });
+
+  describe("a call the input schema refuses (SCRUM-802)", () => {
+    it("is refused as BAD_REQUEST without touching the budget", async () => {
+      const handler = jest.fn(async () => "written");
+      const { caller, repository, budgets } = build(handler);
+      const claim = jest.spyOn(budgets, "claim");
+
+      await expect(caller.act(MALFORMED)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+
+      // Not claimed and refunded: never claimed. Malformed input costs no
+      // statement against the budget table at all.
+      expect(claim).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+      expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(0);
+    });
+
+    it("leaves the whole budget for the corrected submission and the rest", async () => {
+      // The live reproduction: one refused composer submission, then the
+      // limit's worth of posts. Before the fix the tenth was refused with 429.
+      const { caller } = build(async () => "written");
+
+      await expect(caller.act(MALFORMED)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      for (let i = 0; i < 10; i++) {
+        await expect(caller.act(VALID)).resolves.toBe("written");
+      }
+      await expect(caller.act(VALID)).rejects.toMatchObject({
+        code: "TOO_MANY_REQUESTS",
+      });
+    });
+
+    it("still says BAD_REQUEST once the budget is spent", async () => {
+      // The input is wrong whatever the budget says, and only one of the two
+      // answers tells the user something they can fix.
+      const { caller } = build(async () => "written");
+      for (let i = 0; i < 10; i++) {
+        await caller.act(VALID);
+      }
+
+      await expect(caller.act(MALFORMED)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    });
+  });
+
+  it("refunds the charge when the handler refuses the input", async () => {
+    // A domain rule Zod does not express — here, text that is only
+    // whitespace — arrives as BAD_REQUEST from inside the handler, after the
+    // claim. It is refunded, so the count is as if the call never happened.
+    const { caller, repository } = build(async () => {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        cause: new TextEmptyError("Post can't be empty."),
+      });
+    });
+
+    await expect(caller.act(VALID)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+
+    expect(repository.countFor(USER, "POST_CREATE", windowStart())).toBe(0);
   });
 
   describe("the rate-limit log line", () => {
@@ -241,9 +391,11 @@ describe("budgetedMember over a real procedure", () => {
     });
     afterEach(() => warn.mockRestore());
 
-    const spend = async (caller: { act: () => Promise<unknown> }) => {
+    const spend = async (caller: {
+      act: (input: typeof VALID) => Promise<unknown>;
+    }) => {
       for (let i = 0; i < 10; i++) {
-        await caller.act();
+        await caller.act(VALID);
       }
     };
 
@@ -259,7 +411,7 @@ describe("budgetedMember over a real procedure", () => {
       const { caller } = build(async () => "written");
       await spend(caller);
 
-      await expect(caller.act()).rejects.toMatchObject({
+      await expect(caller.act(VALID)).rejects.toMatchObject({
         code: "TOO_MANY_REQUESTS",
       });
 
@@ -272,7 +424,7 @@ describe("budgetedMember over a real procedure", () => {
       const { caller } = build(async () => "written");
       await spend(caller);
 
-      await expect(caller.act()).rejects.toThrow();
+      await expect(caller.act(VALID)).rejects.toThrow();
 
       const line = String(warn.mock.calls[0][0]);
       expect(line).toBe(
@@ -296,7 +448,7 @@ describe("budgetedMember over a real procedure", () => {
         });
       });
 
-      await expect(caller.act()).rejects.toThrow();
+      await expect(caller.act(VALID)).rejects.toThrow();
 
       expect(warn).not.toHaveBeenCalled();
     });
@@ -307,7 +459,7 @@ describe("budgetedMember over a real procedure", () => {
     const { caller, repository } = build(handler);
     repository.failNextClaim(new Error("connection pool exhausted"));
 
-    await expect(caller.act()).rejects.toThrow();
+    await expect(caller.act(VALID)).rejects.toThrow();
 
     // The write did not happen. Admitting it would buy availability that is not
     // real: it targets the database that just refused the claim (spec §6).

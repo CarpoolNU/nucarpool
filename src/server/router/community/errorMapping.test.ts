@@ -60,6 +60,24 @@ describe("toTRPCError", () => {
     );
   });
 
+  it("maps only input-shape rules to BAD_REQUEST", () => {
+    // `isInputRefusal` refunds every BAD_REQUEST (SCRUM-802), on the grounds
+    // that these rules are static and public, so a free probe of them
+    // discloses nothing. Mapping a code here that answers a question about
+    // stored data — whether a handle is taken, whether a post is there — would
+    // make probing it free, the channel `HANDLE_CLAIM`'s limit exists to bound.
+    // Adding a code to this list is that decision; make it on purpose.
+    const badRequest = Object.entries(DOMAIN_ERROR_CODES)
+      .filter(([, code]) => code === "BAD_REQUEST")
+      .map(([domainCode]) => domainCode)
+      .sort();
+    expect(badRequest).toEqual([
+      "HANDLE_INVALID",
+      "TEXT_EMPTY",
+      "TEXT_TOO_LONG",
+    ]);
+  });
+
   it("maps a rate-limited refusal to TOO_MANY_REQUESTS", () => {
     expect(() => toTRPCError(new RateLimitedError())).toThrow(
       expect.objectContaining({ code: "TOO_MANY_REQUESTS" }),

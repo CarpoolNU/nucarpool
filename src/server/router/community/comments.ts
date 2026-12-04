@@ -36,20 +36,19 @@ export const commentsRouter = router({
       mapDomainErrors(() => ctx.community.comments.list(ctx.actor, input)),
     ),
 
-  create: budgetedMember("COMMENT_CREATE")
-    .input(
-      z.object({
-        postId: z.string().min(1).max(64),
-        // Matches `community_comment.content`'s VARCHAR(2000). The cap has to
-        // match the column: MySQL runs in strict mode, so an oversized value
-        // throws rather than truncates, and a mismatched cap would let the
-        // composer clear the user's text before the write failed.
-        content: z.string().max(COMMENT_CONTENT_MAX_LENGTH),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.comments.create(ctx.actor, input)),
-    ),
+  create: budgetedMember(
+    "COMMENT_CREATE",
+    z.object({
+      postId: z.string().min(1).max(64),
+      // Matches `community_comment.content`'s VARCHAR(2000). The cap has to
+      // match the column: MySQL runs in strict mode, so an oversized value
+      // throws rather than truncates, and a mismatched cap would let the
+      // composer clear the user's text before the write failed.
+      content: z.string().max(COMMENT_CONTENT_MAX_LENGTH),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.comments.create(ctx.actor, input)),
+  ),
 
   /**
    * **`commentId`, and no `postId`** (spec §10). The parent is a property of
@@ -57,25 +56,25 @@ export const commentsRouter = router({
    * server has to verify anyway — and a mismatched pair would be a third thing
    * to decide how to refuse.
    */
-  edit: budgetedMember("CONTENT_EDIT")
-    .input(
-      z.object({
-        commentId: z.string().min(1).max(64),
-        content: z.string().max(COMMENT_CONTENT_MAX_LENGTH),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.comments.edit(ctx.actor, input)),
-    ),
+  edit: budgetedMember(
+    "CONTENT_EDIT",
+    z.object({
+      commentId: z.string().min(1).max(64),
+      content: z.string().max(COMMENT_CONTENT_MAX_LENGTH),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.comments.edit(ctx.actor, input)),
+  ),
 
   /**
    * The author's own soft delete. As with `posts.delete`, there is no
    * moderator branch: a moderator hides through `moderation.review`, which
    * writes `hiddenAt` and leaves an audit entry.
    */
-  delete: budgetedMember("CONTENT_DELETE")
-    .input(z.object({ commentId: z.string().min(1).max(64) }))
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.comments.delete(ctx.actor, input)),
-    ),
+  delete: budgetedMember(
+    "CONTENT_DELETE",
+    z.object({ commentId: z.string().min(1).max(64) }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.comments.delete(ctx.actor, input)),
+  ),
 });
