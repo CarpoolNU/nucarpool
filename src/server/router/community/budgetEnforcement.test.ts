@@ -251,6 +251,9 @@ describe("budgetedMember over a real procedure", () => {
       community: {
         profiles: {
           profileRef: async () => ({ id: "p1", handle: "HuskyCommuter" }),
+          // In good standing: the member tier re-reads it (SCRUM-803), and
+          // these tests are about the budget behind it.
+          requireStanding: async () => undefined,
         },
         budgets,
       },
