@@ -185,7 +185,7 @@ describe("ProfileService.byHandle", () => {
 
   it.each([
     ["a handle with a space in it", "no spaces"],
-    ["a reserved handle", "admin"],
+    ["a reserved handle nobody holds", "admin"],
     ["a handle past the column width", "x".repeat(25)],
   ])("refuses %s as absent rather than as invalid", async (_label, handle) => {
     const { service } = build();
@@ -196,6 +196,23 @@ describe("ProfileService.byHandle", () => {
     await expect(service.byHandle(VIEWER, handle)).rejects.toThrow(
       ContentUnavailableError,
     );
+  });
+
+  it("still resolves a handle claimed before its word was reserved", async () => {
+    const { service, profiles } = build();
+    // Straight into the repository: `create` would now refuse this handle,
+    // which is the point. It stands for a row stored before SCRUM-799.
+    await profiles.insert({
+      userId: "user-1",
+      handle: "Moderator1",
+      handleNormalized: "moderator1",
+      dateCreated: new Date("2026-10-01T00:00:00Z"),
+    });
+
+    expect(await service.byHandle(VIEWER, "moderator1")).toEqual({
+      handle: "Moderator1",
+      memberSince: "2026-10",
+    });
   });
 
   it("refuses a handle the viewer has a block with, identically to an absent one", async () => {
