@@ -46,6 +46,37 @@ describe("cursor: the newest-first shape", () => {
   ])("returns null rather than throwing for %s", (_label, input) => {
     expect(decodeCursor(input, "new")).toBeNull();
   });
+
+  describe("dates outside what the column can hold", () => {
+    // `new Date()` parses years far past anything MySQL DATETIME stores, and
+    // Prisma throws on such a value rather than comparing against it — so a
+    // forged cursor would fail the request instead of restarting the list.
+    const dated = (iso: string) =>
+      Buffer.from(`new|${iso}|abc`).toString("base64url");
+
+    it.each([
+      [
+        "a six-digit year (SCRUM-800's forged cursor)",
+        "+200000-01-01T00:00:00.000Z",
+      ],
+      ["the first instant after year 9999", "+010000-01-01T00:00:00.000Z"],
+      ["the last instant before year 1000", "0999-12-31T23:59:59.999Z"],
+      ["year 1", "0001-01-01T00:00:00.000Z"],
+      ["a negative year", "-000001-01-01T00:00:00.000Z"],
+    ])("returns null for %s", (_label, iso) => {
+      expect(Number.isNaN(new Date(iso).getTime())).toBe(false);
+      expect(decodeCursor(dated(iso), "new")).toBeNull();
+    });
+
+    it.each([
+      ["the first instant of year 1000", "1000-01-01T00:00:00.000Z"],
+      ["the last instant of year 9999", "9999-12-31T23:59:59.999Z"],
+    ])("accepts %s", (_label, iso) => {
+      expect(decodeCursor(dated(iso), "new")?.dateCreated.toISOString()).toBe(
+        iso,
+      );
+    });
+  });
 });
 
 describe("cursor: the Top shape", () => {
