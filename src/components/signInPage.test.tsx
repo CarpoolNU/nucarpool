@@ -137,3 +137,129 @@ describe("the sign-in page", () => {
     });
   });
 });
+
+/**
+ * Campaign tags across the signed-in redirects (SCRUM-823).
+ *
+ * A signed-out visitor renders here, and Mixpanel reads the tags from this
+ * page's own URL, so only the two redirects need to carry them. They are
+ * appended to the validated `callbackUrl`: the hostile cases prove the tags
+ * cannot change where the visitor is sent, and that `safeReturnPath` still
+ * decides that alone.
+ */
+describe("sign-in getServerSideProps, carrying campaign tags", () => {
+  const TAGS = { utm_source: "flyer", utm_campaign: "s27" };
+
+  it("leaves the signed-out page's props alone", async () => {
+    readSession.mockResolvedValue(null);
+
+    await expect(
+      getServerSideProps(contextWithQuery({ callbackUrl: POST, ...TAGS })),
+    ).resolves.toEqual({ props: { callbackUrl: POST } });
+  });
+
+  it("adds the tags to the validated callbackUrl for an onboarded visitor", async () => {
+    readSession.mockResolvedValue(sessionFor(true));
+
+    await expect(
+      getServerSideProps(contextWithQuery({ callbackUrl: POST, ...TAGS })),
+    ).resolves.toEqual({
+      redirect: {
+        destination: `${POST}?utm_source=flyer&utm_campaign=s27`,
+        permanent: false,
+      },
+    });
+  });
+
+  it("adds them to / when there is no callbackUrl", async () => {
+    readSession.mockResolvedValue(sessionFor(true));
+
+    await expect(getServerSideProps(contextWithQuery(TAGS))).resolves.toEqual({
+      redirect: {
+        destination: "/?utm_source=flyer&utm_campaign=s27",
+        permanent: false,
+      },
+    });
+  });
+
+  it("adds the tags to setup for a visitor who is not onboarded", async () => {
+    readSession.mockResolvedValue(sessionFor(false));
+
+    await expect(
+      getServerSideProps(contextWithQuery({ callbackUrl: POST, ...TAGS })),
+    ).resolves.toEqual({
+      redirect: {
+        destination: "/profile/setup?utm_source=flyer&utm_campaign=s27",
+        permanent: false,
+      },
+    });
+  });
+
+  it("does not repeat a tag the callbackUrl already carries", async () => {
+    // A signed-in student opening a flyer's Community link: the guard put the
+    // tag inside `callbackUrl` and beside it.
+    readSession.mockResolvedValue(sessionFor(true));
+
+    await expect(
+      getServerSideProps(
+        contextWithQuery({
+          callbackUrl: `${POST}?utm_source=flyer`,
+          utm_source: "flyer",
+        }),
+      ),
+    ).resolves.toEqual({
+      redirect: { destination: `${POST}?utm_source=flyer`, permanent: false },
+    });
+  });
+
+  it("still sends a foreign callbackUrl to /, with the tags", async () => {
+    readSession.mockResolvedValue(sessionFor(true));
+
+    await expect(
+      getServerSideProps(
+        contextWithQuery({ callbackUrl: "https://evil.example", ...TAGS }),
+      ),
+    ).resolves.toEqual({
+      redirect: {
+        destination: "/?utm_source=flyer&utm_campaign=s27",
+        permanent: false,
+      },
+    });
+  });
+
+  it.each([
+    ["an absolute URL", { utm_source: "https://evil.example" }],
+    ["a protocol-relative URL", { utm_source: "//evil.example" }],
+    ["a repeated key", { utm_source: ["flyer", "qr"] }],
+    ["a CRLF", { utm_source: "flyer\r\nLocation: https://evil.example" }],
+    ["an over-length value", { utm_source: "a".repeat(101) }],
+    ["an empty value", { utm_source: "" }],
+    ["keys off the allow-list", { utm_id: "1", next: "//evil.example" }],
+  ])(
+    "drops %s and redirects exactly as without it",
+    async (_what, query: Record<string, string | string[]>) => {
+      readSession.mockResolvedValue(sessionFor(true));
+
+      await expect(
+        getServerSideProps(contextWithQuery({ callbackUrl: POST, ...query })),
+      ).resolves.toEqual({
+        redirect: { destination: POST, permanent: false },
+      });
+    },
+  );
+
+  it("cannot turn a refused callbackUrl into a foreign redirect", async () => {
+    readSession.mockResolvedValue(sessionFor(true));
+
+    const result = await getServerSideProps(
+      contextWithQuery({
+        callbackUrl: "//evil.example",
+        utm_source: "flyer",
+      }),
+    );
+
+    expect(result).toEqual({
+      redirect: { destination: "/?utm_source=flyer", permanent: false },
+    });
+  });
+});

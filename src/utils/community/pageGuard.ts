@@ -2,6 +2,7 @@ import type { GetServerSideProps } from "next";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../pages/api/auth/[...nextauth]";
 import { browserEnv } from "../env/browser";
+import { withCampaignParams } from "../campaignParams";
 import { signInPathFor } from "../signInReturnPath";
 
 /**
@@ -47,15 +48,37 @@ export const communityPageGuard: GetServerSideProps<
   const session = await getServerSession(context.req, context.res, authOptions);
 
   if (!session?.user) {
+    /*
+     * The campaign tags go on twice, deliberately (SCRUM-823). `resolvedUrl`
+     * is the whole requested URL, so `signInPathFor` encodes any `utm_*` into
+     * `callbackUrl` along with the path. That nested copy is kept: it is
+     * inside a return path `safeReturnPath` validates on the way back, it is
+     * invisible to Mixpanel on `/sign-in` (Mixpanel matches `[?&]utm_source=`
+     * on the raw URL, and there it is percent-encoded), and stripping it would
+     * mean `signInPathFor` no longer returns the page that was asked for. After
+     * SSO it simply lands the student on the post with the tag still on it.
+     *
+     * The top-level copy is the one that attributes the visit, because
+     * `/sign-in` is the page that records it. `withCampaignParams` adds only
+     * the allow-listed tags, beside `callbackUrl` rather than inside it.
+     */
     return {
       redirect: {
-        destination: signInPathFor(context.resolvedUrl),
+        destination: withCampaignParams(
+          signInPathFor(context.resolvedUrl),
+          context.query,
+        ),
         permanent: false,
       },
     };
   }
   if (!session.user.isOnboarded) {
-    return { redirect: { destination: "/profile/setup", permanent: false } };
+    return {
+      redirect: {
+        destination: withCampaignParams("/profile/setup", context.query),
+        permanent: false,
+      },
+    };
   }
 
   return { props: {} };

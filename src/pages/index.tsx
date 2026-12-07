@@ -18,6 +18,7 @@ import PageTitle from "../components/PageTitle";
 import { useSession } from "next-auth/react";
 import { getServerSession } from "next-auth";
 import { authOptions } from "./api/auth/[...nextauth]";
+import { withCampaignParams } from "../utils/campaignParams";
 import Spinner from "../components/Spinner";
 import WelcomeTutorial from "../components/WelcomeTutorial";
 import { UserContext } from "../utils/userContext";
@@ -85,13 +86,17 @@ mapboxgl.accessToken = browserEnv.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN;
 // `/api/auth/session`. `getSession` from `next-auth/react` is the
 // *client* helper and was being called here; `getServerSession` reads the cookie
 // and queries directly, as `server/router/context.ts` already did.
+//
+// Both redirects carry the request's campaign tags (SCRUM-823): `/` is where a
+// flyer link lands, and `/sign-in` is the first page that loads Mixpanel, so a
+// bare redirect would lose the campaign before anything could record it.
 export async function getServerSideProps(context: GetServerSidePropsContext) {
   const session = await getServerSession(context.req, context.res, authOptions);
 
   if (!session?.user) {
     return {
       redirect: {
-        destination: "/sign-in",
+        destination: withCampaignParams("/sign-in", context.query),
         permanent: false,
       },
     };
@@ -99,7 +104,7 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
   if (!session.user.isOnboarded) {
     return {
       redirect: {
-        destination: "/profile/setup",
+        destination: withCampaignParams("/profile/setup", context.query),
         permanent: false,
       },
     };

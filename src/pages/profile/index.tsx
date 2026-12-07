@@ -7,6 +7,7 @@ import { toast } from "react-toastify/unstyled";
 import { useSession } from "next-auth/react";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../api/auth/[...nextauth]";
+import { withCampaignParams } from "../../utils/campaignParams";
 import { trpc } from "../../utils/trpc";
 import { OnboardingFormInputs } from "../../utils/types";
 import {
@@ -75,13 +76,15 @@ import useIsMobile from "../../utils/useIsMobile";
 // `/api/auth/session`. `getSession` from `next-auth/react` is the
 // *client* helper and was being called here; `getServerSession` reads the cookie
 // and queries directly, as `server/router/context.ts` already did.
+//
+// Both redirects carry the request's campaign tags; see `utils/campaignParams`.
 export async function getServerSideProps(context: GetServerSidePropsContext) {
   const session = await getServerSession(context.req, context.res, authOptions);
 
   if (!session?.user) {
     return {
       redirect: {
-        destination: "/sign-in",
+        destination: withCampaignParams("/sign-in", context.query),
         permanent: false,
       },
     };
@@ -89,7 +92,7 @@ export async function getServerSideProps(context: GetServerSidePropsContext) {
   if (!session?.user.isOnboarded) {
     return {
       redirect: {
-        destination: "/profile/setup",
+        destination: withCampaignParams("/profile/setup", context.query),
         permanent: false,
       },
     };
