@@ -67,7 +67,7 @@ const build = async () => {
   const reportService = new ReportService(
     reports,
     contentTargets,
-    contentTargets,
+    new FakeReviewTransactions({ reports, posts, comments, host }),
     host,
   );
   /**

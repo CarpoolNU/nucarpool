@@ -50,8 +50,13 @@ export const LOCK_WAIT_DEADLINE_MS = 5_000;
  * project runs one suite at a time (`maxWorkers: 1`). The `REGEXP`s allow for
  * the leading and trailing whitespace a template literal sends, and anchor
  * `FOR UPDATE` at the end so a statement merely mentioning it does not count.
+ *
+ * Exported for the races `heldWriteRace` cannot stage, where the transaction
+ * that holds the row is opened by the code under test rather than by the test:
+ * `reportFiling.db.test.ts` starts a moderator's review from inside a filing's
+ * hide (SCRUM-808) and uses this to learn whether the review queued.
  */
-const untilAnUpdateIsWaiting = async (
+export const untilAnUpdateIsWaiting = async (
   prisma: PrismaClient,
   settled: () => boolean,
 ): Promise<void> => {

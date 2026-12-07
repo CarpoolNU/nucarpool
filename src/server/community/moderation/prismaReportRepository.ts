@@ -100,8 +100,9 @@ export class PrismaReportRepository implements ReportRepository {
    *
    * **The affected-row count is not read, so it does not tell an amend from a
    * refusal.** The P2002 proved the row exists, and "hide, never delete" is
-   * what keeps it there; that is all `"updated"` claims, and all the service
-   * reads. Reading the count would also bet on `CLIENT_FOUND_ROWS`: an OPEN
+   * what keeps it there; that is all `"updated"` claims. The service no longer
+   * reads the outcome at all, since it re-counts on every filing (SCRUM-808).
+   * Reading the count would also bet on `CLIENT_FOUND_ROWS`: an OPEN
    * report re-filed with the same reason and message matches the row without
    * changing it. A future delete path would turn this silent `"updated"` into
    * a lost report.
@@ -330,9 +331,10 @@ export class PrismaReportRepository implements ReportRepository {
    *
    * Served by `@@index([targetType, targetId])`. Under REPEATABLE READ the
    * scan takes next-key locks on that range, so a report being *filed* on the
-   * same target waits for the review to commit too. That is the right order —
-   * the filer's auto-hide count then sees the review's verdict — and the wait
-   * is one review long.
+   * same target waits for the review to commit too, and the wait is one review
+   * long. The insert is not what keeps the filer's count honest, though: a
+   * filer that inserted before the review began has to wait too, so its
+   * auto-hide takes this same lock before it counts (SCRUM-808).
    *
    * **Raw column names**, because raw SQL bypasses `@map`.
    */

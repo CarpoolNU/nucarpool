@@ -190,8 +190,14 @@ export interface ReportRepository {
    * no other review of the target can commit a `REVIEWED`, so it cannot be
    * overtaken between the read and the restore.
    *
+   * **A filing's auto-hide takes it too (SCRUM-808)**, first, before the count
+   * that decides the hide. A dismissal can then no longer land between that
+   * count and the hide, which used to leave the content hidden over a
+   * dismissed report. Filing and review take the same locks in the same order:
+   * the target's reports, then the target.
+   *
    * **Outside a transaction it locks nothing that outlives the statement**, so
-   * only {@link ReviewScope} has a reason to call it.
+   * only code running in a {@link ReviewScope} has a reason to call it.
    */
   lockTarget(targetType: TargetType, targetId: string): Promise<void>;
 
@@ -225,7 +231,9 @@ export type ReviewScope = {
 };
 
 /**
- * Runs one review as one transaction.
+ * Runs one review as one transaction, and one filing's auto-hide decision
+ * too (SCRUM-808), whose scope uses `reports` and `hider` and writes no audit
+ * entry.
  *
  * `run` commits when `work` resolves and rolls every write back when it
  * throws, so whatever `work` decides must be *returned* to be kept: a refusal

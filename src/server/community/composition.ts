@@ -175,13 +175,14 @@ export const createCommunityServices = (
   );
 
   // `moderation` reaches `content` through this one object: it reads a target
-  // as a report subject and hides it, and never sees a post or comment
-  // repository. `ReportService` takes it as the reader and the hider (the
-  // auto-hide). `ModerationService` takes it only as the read-only
-  // `ContentThreadLocator`, to link each queued report to its thread
-  // (SCRUM-796). A review hides through the `ContentTargetVisibility` its
-  // transaction builds, so the hide commits or rolls back with the report.
+  // as a report subject, and never sees a post or comment repository.
+  // `ReportService` takes it as the reader. `ModerationService` takes it only
+  // as the read-only `ContentThreadLocator`, to link each queued report to its
+  // thread (SCRUM-796). Neither hides through it: a review, and the auto-hide
+  // a filing triggers (SCRUM-808), hide through the `ContentTargetVisibility`
+  // their transaction builds, under the target's lock.
   const contentTargets = new ContentTargets(postRepository, commentRepository);
+  const reviewTransactions = prismaReviewTransactions(store, auditIn);
 
   return {
     profiles: new ProfileService(profileRepository, host),
@@ -207,7 +208,7 @@ export const createCommunityServices = (
     reports: new ReportService(
       reportRepository,
       contentTargets,
-      contentTargets,
+      reviewTransactions,
       host,
     ),
     // The queue resolves reporter handles through the read-only
@@ -218,7 +219,7 @@ export const createCommunityServices = (
       profileReader,
       contentTargets,
       host,
-      prismaReviewTransactions(store, auditIn),
+      reviewTransactions,
     ),
     budgets: new BudgetService(budgetRepository, host),
   };

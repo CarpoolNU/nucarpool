@@ -6,8 +6,9 @@ import type { FakePostRepository } from "./fakeContentRepositories";
 import type { FakeReportRepository } from "./fakeReportRepository";
 
 /**
- * In-memory `ReviewTransactions`: a moderator review over the fakes, with the
- * two properties the real transaction gives it (SCRUM-791).
+ * In-memory `ReviewTransactions`: a moderator review, or a filing's auto-hide
+ * (SCRUM-808), over the fakes, with the two properties the real transaction
+ * gives it (SCRUM-791).
  *
  * **It rolls back.** Every row a review can write — reports, posts, comments —
  * and the host's audit entries are snapshotted when `run` starts, and put back

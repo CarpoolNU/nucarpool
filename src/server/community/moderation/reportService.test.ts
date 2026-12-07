@@ -11,6 +11,7 @@ import { ContentUnavailableError, TextTooLongError } from "../shared/errors";
 import { FakeCommentRepository } from "../testing/fakeCommentRepository";
 import { FakePostRepository } from "../testing/fakeContentRepositories";
 import { FakeReportRepository } from "../testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../testing/fakeReviewTransactions";
 import type { ReportRepository, StoredReport } from "./ports";
 import { REPORT_MESSAGE_MAX_LENGTH } from "./domain/reportLimits";
 import { ReportService } from "./service";
@@ -143,8 +144,16 @@ const build = async () => {
   const contentTargets = new ContentTargets(posts, comments);
   const hider = new FlakyHider(contentTargets);
   const targets = new RacingTargetReader(contentTargets);
-  const reports = new CountingReportRepository(new FakeReportRepository());
+  const fakeReports = new FakeReportRepository();
+  const reports = new CountingReportRepository(fakeReports);
   const host = new FakeCommunityHost();
+  // The auto-hide runs in the review transaction (SCRUM-808). Its scope is
+  // given the counting repository and the flaky hider, so both see every call
+  // the service makes, and the rollback still covers the same fakes.
+  const transactions = new FakeReviewTransactions(
+    { reports: fakeReports, posts, comments, host },
+    (scope) => ({ ...scope, reports, hider }),
+  );
 
   const post = await posts.insert({
     authorId: AUTHOR.userId,
@@ -163,7 +172,7 @@ const build = async () => {
     hider,
     post,
     postId: post.id,
-    service: new ReportService(reports, targets, hider, host),
+    service: new ReportService(reports, targets, transactions, host),
   };
 };
 

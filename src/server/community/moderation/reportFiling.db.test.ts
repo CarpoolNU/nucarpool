@@ -6,10 +6,12 @@ import type {
 } from "@prisma/client";
 import { integrationPrisma } from "../../../testing/integrationDatabase";
 import {
+  auditInTransaction,
   communityServicesFor,
   NucarpoolHostAdapter,
 } from "../../communityHost";
 import type { Member, Moderator } from "../actor";
+import { prismaReviewTransactions, type ReviewStore } from "../composition";
 import {
   PrismaCommentRepository,
   PrismaPostRepository,
@@ -26,8 +28,10 @@ import {
   seedProfile,
   seedUser,
 } from "../testing/dbFixtures";
+import { untilAnUpdateIsWaiting, valueOf } from "../testing/heldWriteRace";
 import { COMMUNITY_AUTOHIDE_REPORTERS } from "./domain/autoHide";
-import type { ReportReason } from "./ports";
+import type { ReportReason, ReviewTransactions } from "./ports";
+import type { ReviewResult } from "./public";
 import {
   PrismaReportRepository,
   type ReportStore,
@@ -93,41 +97,55 @@ const servicesForRequest = () => communityServicesFor(prisma, true);
 const reportRepository = () =>
   new PrismaReportRepository(prisma as unknown as ReportStore);
 
-/**
- * `ContentTargets` exactly as `createCommunityServices` builds it, behind a
- * hider that records every `hide` result.
- *
- * Only the recording is added: each call still reaches the real
- * `PrismaPostRepository.hide` or `PrismaCommentRepository.hide`, and its
- * return value — whether the `hiddenAt: null` guard let a row move — is
- * passed back unchanged.
- */
+/** `ContentTargets` exactly as `createCommunityServices` builds it. */
 const contentTargets = () =>
   new ContentTargets(
     new PrismaPostRepository(prisma as unknown as PostStore),
     new PrismaCommentRepository(prisma as unknown as CommentStore),
   );
 
+/**
+ * `ReportService` as `createCommunityServices` builds it, with the auto-hide's
+ * hider recording every `hide` result.
+ *
+ * Only the recording (and, on request, a fault or an interleaved step) is
+ * added. The auto-hide runs in the production review transaction (SCRUM-808),
+ * and each call still reaches that transaction's own
+ * `PrismaPostVisibility.hide` or `PrismaCommentVisibility.hide`. Its return
+ * value, whether the `hiddenAt IS NULL` guard let a row move, is passed back
+ * unchanged.
+ */
 const recordingReportService = () => {
-  const targets = contentTargets();
   const hides: boolean[] = [];
   let failNext = false;
-  const hider: ContentTargetHider = {
+  let beforeNext: (() => Promise<void>) | null = null;
+  const recording = (inner: ContentTargetHider): ContentTargetHider => ({
     hide: async (type, id, hiddenAt) => {
       if (failNext) {
         failNext = false;
         throw new Error("injected: the hide failed after the report committed");
       }
-      const moved = await targets.hide(type, id, hiddenAt);
+      const before = beforeNext;
+      beforeNext = null;
+      await before?.();
+      const moved = await inner.hide(type, id, hiddenAt);
       hides.push(moved);
       return moved;
     },
-    restore: (type, id) => targets.restore(type, id),
+    restore: (type, id) => inner.restore(type, id),
+  });
+  const real = prismaReviewTransactions(
+    prisma as unknown as ReviewStore,
+    auditInTransaction,
+  );
+  const transactions: ReviewTransactions = {
+    run: (work) =>
+      real.run((scope) => work({ ...scope, hider: recording(scope.hider) })),
   };
   const service = new ReportService(
     reportRepository(),
-    targets,
-    hider,
+    contentTargets(),
+    transactions,
     new NucarpoolHostAdapter(prisma),
   );
   return {
@@ -137,6 +155,13 @@ const recordingReportService = () => {
     /** The next `hide` throws before writing (SCRUM-808); later ones are real. */
     failNextHide: () => {
       failNext = true;
+    },
+    /**
+     * Runs `step` inside the next `hide`, after the threshold was counted and
+     * before the row is written: the window SCRUM-808 is about.
+     */
+    beforeNextHide: (step: () => Promise<void>) => {
+      beforeNext = step;
     },
   };
 };
@@ -707,5 +732,56 @@ describe("a hide that fails after the threshold's report committed (SCRUM-808)",
     await service.create(last, { ...target, reason: "HARASSMENT" });
 
     expect(await hiddenAt(target)).toEqual(expect.any(Date));
+  });
+});
+
+describe("a dismissal racing the threshold's hide (SCRUM-808)", () => {
+  it("leaves the target visible when a moderator dismisses between the count and the hide", async () => {
+    // The threshold's report has been counted and the hide is about to run
+    // when a moderator dismisses one of the reports. The dismissal's restore
+    // finds nothing hidden, so if the hide then lands, the content stays down
+    // over a dismissed report and the veto never gets its say.
+    //
+    // The review is the real one, `lockTarget` first. It is started from
+    // inside the hide and the hide waits until it has either queued on a lock
+    // or finished, so whichever of those the filing allows is what happens.
+    const target = postTarget(await seedTargetPost());
+    const moderator = await seedModerator();
+    const reporters = await seedReporters(THRESHOLD);
+    const [first] = reporters;
+    const last = reporters[THRESHOLD - 1];
+    if (!first || !last) throw new Error("the threshold seeded no reporter");
+    const { service, beforeNextHide } = recordingReportService();
+
+    for (const reporter of reporters.slice(0, -1)) {
+      await service.create(reporter, { ...target, reason: "HARASSMENT" });
+    }
+
+    // A holder, because the hide assigns it from inside a closure.
+    const race: { dismissal?: Promise<PromiseSettledResult<ReviewResult>> } =
+      {};
+    beforeNextHide(async () => {
+      let settled = false;
+      race.dismissal = Promise.allSettled([
+        dismiss(moderator, first, target),
+      ]).then(([outcome]) => {
+        settled = true;
+        return outcome!;
+      });
+      await untilAnUpdateIsWaiting(prisma, () => settled);
+    });
+
+    await service.create(last, { ...target, reason: "HARASSMENT" });
+    if (race.dismissal === undefined)
+      throw new Error("the threshold never hid");
+
+    // The review queued behind the filing's lock, so the filing's hide went
+    // first and the review then found it hidden by the threshold, which is
+    // what a dismissal restores.
+    expect(valueOf(await race.dismissal)).toMatchObject({
+      status: "DISMISSED",
+      targetRestored: true,
+    });
+    expect(await hiddenAt(target)).toBeNull();
   });
 });
