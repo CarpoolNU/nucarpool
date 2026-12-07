@@ -107,17 +107,18 @@ npx ts-node scripts/expire-message-contacts.ts --apply    # delete it
 
 ## Read-only scripts
 
-These write nothing. Pointing them at production is safe, and several are only meaningful there — a local database holds too little data to say anything.
+These write nothing to any database. Pointing them at production is safe, and several are only meaningful there — a local database holds too little data to say anything.
 
-| Script                                                           | What it reports                                                                                   |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| [`check-self-requests.ts`](./check-self-requests.ts)             | `Request` rows whose two ends are the same user                                                   |
-| [`check-driverless-groups.ts`](./check-driverless-groups.ts)     | `CarpoolGroup` rows with no `DRIVER` member                                                       |
-| [`check-profile-coordinates.ts`](./check-profile-coordinates.ts) | Searches unmatchable via `(0, 0)` coordinates, or reversed co-op dates or implausible co-op years |
-| [`check-seat-counts.ts`](./check-seat-counts.ts)                 | `CarpoolSearch` rows with `seats_avail` outside `[0, 6]`                                          |
-| [`measure-candidate-rows.ts`](./measure-candidate-rows.ts)       | Rows read by the explore page's candidate query                                                   |
-| [`measure-requests-payload.ts`](./measure-requests-payload.ts)   | Rows and payload bytes for `user.requests.me`                                                     |
-| [`measure-unread-count.ts`](./measure-unread-count.ts)           | Query plan, generated SQL and timings for the unread badge                                        |
+| Script                                                             | What it reports                                                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| [`check-self-requests.ts`](./check-self-requests.ts)               | `Request` rows whose two ends are the same user                                                   |
+| [`check-driverless-groups.ts`](./check-driverless-groups.ts)       | `CarpoolGroup` rows with no `DRIVER` member                                                       |
+| [`check-profile-coordinates.ts`](./check-profile-coordinates.ts)   | Searches unmatchable via `(0, 0)` coordinates, or reversed co-op dates or implausible co-op years |
+| [`check-seat-counts.ts`](./check-seat-counts.ts)                   | `CarpoolSearch` rows with `seats_avail` outside `[0, 6]`                                          |
+| [`measure-candidate-rows.ts`](./measure-candidate-rows.ts)         | Rows read by the explore page's candidate query                                                   |
+| [`measure-requests-payload.ts`](./measure-requests-payload.ts)     | Rows and payload bytes for `user.requests.me`                                                     |
+| [`measure-unread-count.ts`](./measure-unread-count.ts)             | Query plan, generated SQL and timings for the unread badge                                        |
+| [`capture-analytics-baseline.ts`](./capture-analytics-baseline.ts) | One day's aggregate analytics baseline, written to a local file outside the repository            |
 
 The `check-*` scripts exit `0` when clean and `1` when not, so they can gate a follow-up.
 
@@ -130,6 +131,26 @@ Retaining them costs the match pool almost nothing, which is the part worth know
 **None of them has an `--apply`, and that is a decision.** For `check-profile-coordinates` there is no single correct repair, and only the affected user knows which they want. For the other three the repair exists in a sibling — `repair-seat-residue.ts` for both `check-seat-counts` and `check-driverless-groups`, and `cleanup-self-requests.ts` for `check-self-requests`. Keeping `check-*` uniformly read-only is what makes every one of them safe to point at production.
 
 `measure-unread-count.ts` is the odd one out: its useful output is the `EXPLAIN` plan, not its timings. Access types describe the shape of the work rather than its current size, so the plan is worth reading against a local database while the timings are not. For production numbers, PlanetScale Insights is the authority and needs no script.
+
+### Capturing the analytics baseline
+
+[`capture-analytics-baseline.ts`](./capture-analytics-baseline.ts) records the pre-campaign "before" (SCRUM-824): the state metrics that exist only as "now" — searches switched on and live by role, users in a carpool by role, two-way conversations, last-seen buckets, onboarded users — plus daily and Monday-week series of signups, surviving requests and surviving mixed-role groups. A day nobody captured is lost, because the rows behind those numbers change or vanish, so it is meant to run **every day** from now until launch and at least 14 days before it.
+
+```bash
+npx ts-node scripts/capture-analytics-baseline.ts --out-dir <private-dir>            # 28-day lookback
+npx ts-node scripts/capture-analytics-baseline.ts --out-dir <private-dir> --days 14
+```
+
+- **It writes nothing to any database.** It reads `user`, `session`, `carpool_search`, `group`, `request`, `conversation` and `message` through `count`, `findMany`, `groupBy` and parameterised `SELECT`s, in one read transaction so the numbers in a file agree with each other. It never reads the past-pairing or message-contact tables, not even to count them (SCRUM-636). [`capture-analytics-baseline.static.test.ts`](./capture-analytics-baseline.static.test.ts) fails the suite on any write method, raw execute, write statement or mention of either table in the script or in [`src/server/analytics/`](../src/server/analytics/).
+- **Its only write is one local file**, `<out-dir>/analytics-baseline-<YYYY-MM-DD>.json`, named for the Boston date, mode 0600, in a directory created 0700. **`--out-dir` must be outside every git working tree** — the script refuses one inside a repository, so a capture cannot be committed by accident. Keep the files in the team's private location for campaign data. They hold production aggregates, never in this repository and never attached to a ticket.
+- **Aggregates only.** Counts, Boston dates, version numbers and fixed labels, and the file is validated before it is written: a stray id, email or free-text string anywhere fails the run instead of reaching disk. The metadata names the target as `local`, `planetscale` or `other`, never the URL or host. As with `provision-community-categories`, `local` includes a `pscale connect` tunnel and `planetscale` cannot tell staging from production — say which you ran against when recording the run.
+- **Idempotent.** A second run on the same Boston date queries nothing, leaves the file byte-identical and prints `already captured at <capturedAt>`, exit 0. An existing file that does not parse or validate is reported and **never overwritten** (exit 1) — move it aside by hand after looking at it. The file is created with an atomic no-clobber link, so two racing runs cannot both write.
+- **Gaps are reported every run.** Every Boston date between the first capture in `--out-dir` and today with no valid file is printed and recorded in the new file's `missingCollectionDates`. A missed day cannot be recovered afterwards; the gap list is how a missed run gets noticed.
+- **What the numbers mean** is defined once in [`definitions.ts`](../src/server/analytics/definitions.ts), versioned by `DEFINITIONS_VERSION`, and days and weeks come from [`easternCalendar.ts`](../src/server/analytics/easternCalendar.ts), which the report digest shares. Staff (ADMIN, MANAGER) are excluded everywhere and `staffExcludedCount` says how many. The request and group series are **lower bounds**: a decline, withdrawal or dissolution deletes the row, so a past day can read lower in a later file. Today is partial and is in no series.
+
+**Run it at a fixed Boston hour.** The file is named for the Boston date of the run, so a run just after midnight and one just before it are a day apart. Pick an hour well clear of midnight — morning, say — and keep it, so consecutive files are about 24 hours apart. A UTC cron cannot hold a fixed Boston hour across DST (see [Scheduling the report digest](#scheduling-the-report-digest)); schedule it in `America/New_York` (for example `CRON_TZ=America/New_York` in a crontab that supports it), or run it by hand at the same local time. Nothing in this repository schedules it.
+
+**Record every run as a Jira comment on SCRUM-825**, the campaign-ops ticket: the date, the target (`staging` or `production`, which the file cannot tell you), the printed summary line counts, any missing dates, and who ran it. Never paste the file itself.
 
 ## Not operational scripts
 
