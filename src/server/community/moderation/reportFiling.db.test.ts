@@ -111,8 +111,13 @@ const contentTargets = () =>
 const recordingReportService = () => {
   const targets = contentTargets();
   const hides: boolean[] = [];
+  let failNext = false;
   const hider: ContentTargetHider = {
     hide: async (type, id, hiddenAt) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("injected: the hide failed after the report committed");
+      }
       const moved = await targets.hide(type, id, hiddenAt);
       hides.push(moved);
       return moved;
@@ -129,6 +134,10 @@ const recordingReportService = () => {
     service,
     /** How many `hide` calls moved a row. */
     rowsHidden: () => hides.filter(Boolean).length,
+    /** The next `hide` throws before writing (SCRUM-808); later ones are real. */
+    failNextHide: () => {
+      failNext = true;
+    },
   };
 };
 
@@ -671,5 +680,32 @@ describe("the dismissed-target veto", () => {
 
     expect(rejected).toEqual([]);
     expect(await hiddenAt(target)).toBeNull();
+  });
+});
+
+describe("a hide that fails after the threshold's report committed (SCRUM-808)", () => {
+  it("hides the target when the reporter retries", async () => {
+    // The insert is its own autocommit, so the third report survives a hide
+    // that throws. The reporter's retry is then an amend, and only a re-count
+    // on the amend can finish what the first attempt started.
+    const target = postTarget(await seedTargetPost());
+    const reporters = await seedReporters(THRESHOLD);
+    const last = reporters[THRESHOLD - 1];
+    if (!last) throw new Error("the threshold seeded no reporter");
+    const { service, failNextHide } = recordingReportService();
+
+    for (const reporter of reporters.slice(0, -1)) {
+      await service.create(reporter, { ...target, reason: "HARASSMENT" });
+    }
+    failNextHide();
+    await expect(
+      service.create(last, { ...target, reason: "HARASSMENT" }),
+    ).rejects.toThrow("injected");
+    expect(await reportRows(target)).toHaveLength(THRESHOLD);
+    expect(await hiddenAt(target)).toBeNull();
+
+    await service.create(last, { ...target, reason: "HARASSMENT" });
+
+    expect(await hiddenAt(target)).toEqual(expect.any(Date));
   });
 });

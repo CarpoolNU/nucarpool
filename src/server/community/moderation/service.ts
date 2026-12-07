@@ -93,7 +93,7 @@ export class ReportService {
       throw new ContentUnavailableError();
     }
 
-    const outcome = await this.reports.upsert({
+    await this.reports.upsert({
       reporterId: actor.userId,
       reportedUserId: target.authorId,
       targetType: input.targetType,
@@ -104,21 +104,12 @@ export class ReportService {
       dateCreated: this.host.now(),
     });
 
-    // Only a new report can move the count of distinct reporters. An update
-    // changes the reason and the message and nothing the threshold reads, so
-    // re-counting would be a query that can only return the same answer.
-    if (outcome === "created") {
-      const counts = await this.reports.countsFor(
-        input.targetType,
-        input.targetId,
-      );
-      if (shouldAutoHide(counts)) {
-        await this.hider.hide(
-          input.targetType,
-          input.targetId,
-          this.host.now(),
-        );
-      }
+    const counts = await this.reports.countsFor(
+      input.targetType,
+      input.targetId,
+    );
+    if (shouldAutoHide(counts)) {
+      await this.hider.hide(input.targetType, input.targetId, this.host.now());
     }
 
     return { acknowledged: true };
