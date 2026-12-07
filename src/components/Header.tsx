@@ -957,8 +957,10 @@ const Header = (props: HeaderProps) => {
               </div>
             )}
             {/* The way back to the map from Community, the same button the
-                profile page has. No guard to consult: Community has no edits
-                that a navigation could lose. */}
+                profile page has. No guard to consult: the post composer keeps
+                its draft in `sessionStorage`, so leaving it loses nothing
+                (SCRUM-811, `postDraft.ts`). A reply or an edit open on a
+                thread is still plain component state, and is lost. */}
             {props.community && (
               <button
                 type="button"
@@ -972,7 +974,8 @@ const Header = (props: HeaderProps) => {
             {!props.data && renderCommunityButton()}
             {/* The guard reaches the dropdown's Sign Out the same way it
                 reaches the Map button above: `undefined` everywhere except
-                `/profile`, which is the only page with edits to lose. */}
+                `/profile`, the only page that asks before discarding edits.
+                Community's post composer keeps its draft instead. */}
             {!props.signIn && (
               <DropDownMenu checkChanges={props.checkChanges} />
             )}

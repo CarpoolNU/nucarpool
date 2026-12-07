@@ -126,6 +126,10 @@ const SUBMISSION_SENTENCE =
   "That couldn't be sent as written. Check what you entered and try again.";
 
 beforeEach(() => {
+  // The post composer keeps its draft here (SCRUM-811), and jsdom keeps one
+  // `sessionStorage` for the whole file: without this, one case's typing
+  // would open the next case's composer.
+  window.sessionStorage.clear();
   for (const fn of Object.values(fns)) fn.mockReset();
   mockRouter.query = {};
   fns.me.mockResolvedValue(MEMBER);
@@ -254,6 +258,144 @@ describe("the post composer", () => {
     expect(
       await screen.findByText("You're posting faster than the limit allows."),
     ).toBeVisible();
+  });
+});
+
+/**
+ * SCRUM-811: the draft was plain `useState`, so a reload, the nav, Cancel or
+ * Back lost it, while the page's own header comment said it survived a
+ * reload. Unmounting and rendering the page afresh is every one of those exits
+ * as the composer sees them: the component is gone and comes back new.
+ */
+describe("the post composer's draft", () => {
+  const openComposer = async () => {
+    const view = renderPage(<NewPostPage />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Category")).toHaveValue("rides"),
+    );
+    return view;
+  };
+
+  const TWO_CATEGORIES = [
+    ...CATEGORIES,
+    { slug: "parking", name: "Parking", description: "Where to leave it." },
+  ];
+
+  it("is still there after leaving the composer and coming back", async () => {
+    fns.categories.mockResolvedValue(TWO_CATEGORIES);
+    const first = await openComposer();
+    fireEvent.change(screen.getByLabelText("Category"), {
+      target: { value: "parking" },
+    });
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    first.unmount();
+
+    renderPage(<NewPostPage />);
+
+    expect(await screen.findByLabelText("Title")).toHaveValue(
+      "Splitting a Zipcar",
+    );
+    expect(screen.getByLabelText("Body")).toHaveValue(
+      "Anyone heading to Waltham?",
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Category")).toHaveValue("parking"),
+    );
+    expect(screen.getByRole("button", { name: "Post" })).toBeEnabled();
+  });
+
+  it("is gone once the post has been created", async () => {
+    const first = await openComposer();
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await waitFor(() =>
+      expect(mockRouter.push).toHaveBeenCalledWith("/community/post-2"),
+    );
+    first.unmount();
+
+    await openComposer();
+
+    expect(screen.getByLabelText("Title")).toHaveValue("");
+    expect(screen.getByLabelText("Body")).toHaveValue("");
+  });
+
+  it("is kept when posting fails, so the student can try again", async () => {
+    fns.createPost.mockRejectedValue(
+      new Error("You're posting faster than the limit allows."),
+    );
+    const first = await openComposer();
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await screen.findByText("You're posting faster than the limit allows.");
+    first.unmount();
+
+    renderPage(<NewPostPage />);
+
+    expect(await screen.findByLabelText("Body")).toHaveValue(
+      "Anyone heading to Waltham?",
+    );
+  });
+
+  it("is discarded by emptying the title and the body", async () => {
+    const first = await openComposer();
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    type("Title", "");
+    type("Body", "");
+    first.unmount();
+
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("is not shown to someone else signed in on the same tab", async () => {
+    const first = await openComposer();
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    first.unmount();
+
+    fns.me.mockResolvedValue({ ...MEMBER, handle: "someone-else" });
+    await openComposer();
+
+    expect(screen.getByLabelText("Title")).toHaveValue("");
+    expect(screen.getByLabelText("Body")).toHaveValue("");
+  });
+
+  it("falls back to the first category when the saved one has gone", async () => {
+    fns.categories.mockResolvedValue(TWO_CATEGORIES);
+    const first = await openComposer();
+    fireEvent.change(screen.getByLabelText("Category"), {
+      target: { value: "parking" },
+    });
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    first.unmount();
+
+    fns.categories.mockResolvedValue(CATEGORIES);
+    await openComposer();
+
+    expect(screen.getByLabelText("Title")).toHaveValue("Splitting a Zipcar");
+    expect(screen.getByRole("button", { name: "Post" })).toBeEnabled();
+  });
+
+  it("does not make Post live when there are no categories to post to", async () => {
+    const first = await openComposer();
+    type("Title", "Splitting a Zipcar");
+    type("Body", "Anyone heading to Waltham?");
+    first.unmount();
+
+    fns.categories.mockResolvedValue([]);
+    renderPage(<NewPostPage />);
+
+    expect(
+      await screen.findByText("Posting isn't available right now."),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Body")).toHaveValue(
+      "Anyone heading to Waltham?",
+    );
+    expect(screen.getByRole("button", { name: "Post" })).toBeDisabled();
   });
 });
 
