@@ -2,6 +2,7 @@ import type { GetServerSideProps } from "next";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../pages/api/auth/[...nextauth]";
 import { browserEnv } from "../env/browser";
+import { signInPathFor } from "../signInReturnPath";
 
 /**
  * The `getServerSideProps` every Community page exports (SCRUM-760).
@@ -19,7 +20,11 @@ import { browserEnv } from "../env/browser";
  *
  * After the flag, the order and the destinations are the ones
  * `pages/profile/index.tsx` uses: signed out goes to `/sign-in`, signed in but
- * not onboarded goes to `/profile/setup`. **This guard routes people; it is not
+ * not onboarded goes to `/profile/setup`. The one difference is that the
+ * sign-in link carries the page that was asked for (SCRUM-812), because
+ * Community URLs are the ones students share: a `/community/<postId>` link sent
+ * to someone signed out should open that post once they have signed in, not
+ * the map. `signInReturnPath.ts` validates it on both ends. **This guard routes people; it is not
  * the policy.** The API enforces participation on its own terms: every write
  * and member-tier read re-checks onboarding and terms on each call, while the
  * student-tier reads deliberately do not (SCRUM-803; the reasons are on
@@ -42,7 +47,12 @@ export const communityPageGuard: GetServerSideProps<
   const session = await getServerSession(context.req, context.res, authOptions);
 
   if (!session?.user) {
-    return { redirect: { destination: "/sign-in", permanent: false } };
+    return {
+      redirect: {
+        destination: signInPathFor(context.resolvedUrl),
+        permanent: false,
+      },
+    };
   }
   if (!session.user.isOnboarded) {
     return { redirect: { destination: "/profile/setup", permanent: false } };

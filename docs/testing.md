@@ -140,15 +140,16 @@ What it covers beyond the harness's own self-test: `user.me`'s nested `include` 
 
 All of it lives in [`auth-redirect.e2e.ts`](../e2e/smoke/auth-redirect.e2e.ts), and every row runs at both viewports.
 
-| What is asserted                                             | Kind     |
-| ------------------------------------------------------------ | -------- |
-| Signed-out visitor at `/` lands on `/sign-in`, which renders | browser  |
-| The sign-in control's measured box is inside the viewport    | geometry |
-| The project runs at the viewport width it declares           | geometry |
-| Without a session cookie, `/` redirects to `/sign-in`        | guard    |
-| With one, `/` redirects by onboarding state instead          | guard    |
-| An onboarded user is sent off `/sign-in`                     | guard    |
-| `permission` and `role` reach the rows they are seeded into  | data     |
+| What is asserted                                                | Kind     |
+| --------------------------------------------------------------- | -------- |
+| Signed-out visitor at `/` lands on `/sign-in`, which renders    | browser  |
+| The sign-in control's measured box is inside the viewport       | geometry |
+| The project runs at the viewport width it declares              | geometry |
+| Without a session cookie, `/` redirects to `/sign-in`           | guard    |
+| With one, `/` redirects by onboarding state instead             | guard    |
+| An onboarded user is sent off `/sign-in`                        | guard    |
+| ...to a same-origin `callbackUrl`, and to `/` for a foreign one | guard    |
+| `permission` and `role` reach the rows they are seeded into     | data     |
 
 Desktop is 1280×800; mobile is `MOBILE_BREAKPOINT_PX - 1` wide, read from [`breakpoints.js`](../src/utils/breakpoints.js) so the suite and the app cannot drift apart. Why only the mobile width is pinned to the breakpoint is argued in [`e2e/support/environment.ts`](../e2e/support/environment.ts).
 
