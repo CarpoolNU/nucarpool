@@ -1,5 +1,6 @@
 /**
- * `communityPageGuard`'s four outcomes, and the order it reaches them in.
+ * `communityPageGuard`'s four outcomes, and the order it reaches them in, and
+ * that a signed-out visitor's sign-in link remembers the page (SCRUM-812).
  *
  * The flag and the session are both stubbed at the module boundary, so this
  * drives the exported guard itself, with no factory needed for testing.
@@ -33,10 +34,20 @@ jest.mock("next-auth", () => ({ getServerSession: jest.fn() }));
 
 const readSession = jest.mocked(getServerSession);
 
-const context = {
-  req: { marker: "req" },
-  res: { marker: "res" },
-} as unknown as GetServerSidePropsContext;
+/** The URL a shared link points at, as Next hands it to the guard. */
+const REQUESTED = "/community/clx123abc";
+
+const contextFor = (resolvedUrl: string) =>
+  ({
+    req: { marker: "req" },
+    res: { marker: "res" },
+    resolvedUrl,
+  }) as unknown as GetServerSidePropsContext;
+
+const context = contextFor(REQUESTED);
+
+/** `/sign-in`, carrying `REQUESTED` back as its return path (SCRUM-812). */
+const SIGN_IN_FOR_REQUESTED = `/sign-in?callbackUrl=${encodeURIComponent(REQUESTED)}`;
 
 const sessionFor = (isOnboarded: boolean): Session =>
   ({
@@ -82,11 +93,25 @@ describe("communityPageGuard while Community is on", () => {
     mockCommunityEnabled = true;
   });
 
-  it("sends a signed-out visitor to sign in", async () => {
+  it("sends a signed-out visitor to sign in, carrying the page they asked for", async () => {
     readSession.mockResolvedValue(SIGNED_OUT);
 
     await expect(communityPageGuard(context)).resolves.toEqual({
-      redirect: { destination: "/sign-in", permanent: false },
+      redirect: { destination: SIGN_IN_FOR_REQUESTED, permanent: false },
+    });
+  });
+
+  it("carries the requested page's own query too", async () => {
+    readSession.mockResolvedValue(SIGNED_OUT);
+
+    const requested = "/community/search?q=ride";
+    const result = await communityPageGuard(contextFor(requested));
+
+    expect(result).toEqual({
+      redirect: {
+        destination: `/sign-in?callbackUrl=${encodeURIComponent(requested)}`,
+        permanent: false,
+      },
     });
   });
 
@@ -96,9 +121,15 @@ describe("communityPageGuard while Community is on", () => {
     } as Session);
 
     await expect(communityPageGuard(context)).resolves.toEqual({
-      redirect: { destination: "/sign-in", permanent: false },
+      redirect: { destination: SIGN_IN_FOR_REQUESTED, permanent: false },
     });
   });
+
+  /*
+   * The onboarding redirect is deliberately not given a return path: setup is
+   * its own multi-step flow, and carrying a destination through it is a
+   * separate change from this one.
+   */
 
   it("sends a user who is not onboarded to finish setup", async () => {
     readSession.mockResolvedValue(NOT_ONBOARDED);
