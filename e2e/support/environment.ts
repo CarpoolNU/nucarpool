@@ -119,9 +119,22 @@ export const e2eDatabaseTarget = (): ApprovedTarget =>
   approvedIntegrationTarget();
 
 /**
+ * The Mixpanel project token the e2e build and server are given in place of
+ * `.env`'s real one (SCRUM-826). Not a Mixpanel token, so even a request that
+ * did reach Mixpanel would be refused rather than recorded against a project.
+ *
+ * `NEXT_PUBLIC_*` values are inlined at build time, and the build is part of
+ * the web server command, so setting it in {@link appServerEnv} covers both;
+ * Next's own `.env` loading never overrides a variable already set. It cannot
+ * cover a server Playwright reuses rather than builds, which is why
+ * `support/mixpanel.ts` also answers every Mixpanel request locally.
+ */
+export const E2E_MIXPANEL_TOKEN = "e2e-placeholder-not-a-mixpanel-token";
+
+/**
  * The environment the Next server is started with.
  *
- * Only the two values that must not be inherited are set. Everything else
+ * Only the three values that must not be inherited are set. Everything else
  * reaches the child through `process.env`, which is `.env` on a developer's
  * machine and the env contract's placeholders in CI — so this cannot drift
  * from `scripts/check-env-contract.js`, and no end-to-end-only copy of the
@@ -132,10 +145,14 @@ export const e2eDatabaseTarget = (): ApprovedTarget =>
  * because NextAuth derives the session cookie's name from the scheme, and
  * {@link SESSION_COOKIE_NAME} has to be right or every seeded session is
  * silently anonymous.
+ *
+ * `NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN` is pinned so that a developer's real
+ * token never reaches the build: see {@link E2E_MIXPANEL_TOKEN}.
  */
 export const appServerEnv = (
   target: ApprovedTarget,
 ): Record<string, string> => ({
   DATABASE_URL: target.url,
   NEXTAUTH_URL: E2E_BASE_URL,
+  NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN: E2E_MIXPANEL_TOKEN,
 });
