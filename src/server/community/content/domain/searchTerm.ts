@@ -21,6 +21,26 @@ import { TextTooLongError } from "../../shared/errors";
  */
 export const SEARCH_TERM_MAX_LENGTH = 100;
 
+/** The one definition of trimming, shared so the two readers below agree. */
+const trimSearchTerm = (raw: string | undefined): string => raw?.trim() ?? "";
+
+/**
+ * Whether a raw term asks for a search, without validating it.
+ *
+ * **The budget's question, kept next to the service's** (SCRUM-809). The
+ * router charges a `posts.list` call to `SEARCH` only when this is true, and
+ * the service runs the `LIKE` only when {@link normalizeSearchTerm} returns a
+ * term. Both trim with {@link trimSearchTerm}, so a call is charged exactly
+ * when it would scan.
+ *
+ * **It does not throw over the cap**, unlike `normalizeSearchTerm`. It runs in
+ * middleware, where a throw would reach the client as a 500. A term over the
+ * cap is still a search: it is charged here, then refused as TEXT_TOO_LONG,
+ * which `runWithClaim` refunds as an input refusal.
+ */
+export const isSearchTerm = (raw: string | undefined): boolean =>
+  trimSearchTerm(raw).length > 0;
+
 /**
  * Trims a search term, or reports that there is no search.
  *
@@ -35,7 +55,7 @@ export const SEARCH_TERM_MAX_LENGTH = 100;
  * ordinary path this throw is unreachable.
  */
 export const normalizeSearchTerm = (raw: string | undefined): string | null => {
-  const trimmed = raw?.trim() ?? "";
+  const trimmed = trimSearchTerm(raw);
 
   if (trimmed.length === 0) {
     return null;

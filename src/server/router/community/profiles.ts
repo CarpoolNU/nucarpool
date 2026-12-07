@@ -18,9 +18,10 @@ import {
  * normalization all live in `identity/domain/handle.ts`, so the client and the
  * server cannot drift apart about what a handle is.
  *
- * **`create` is the one budgeted procedure on the student tier**, and it has to
+ * **`create` is the one budgeted write on the student tier**, and it has to
  * be: a member is what claiming a handle *produces*, so budgeting this on the
  * member tier would gate it behind the thing it creates. See `procedures.ts`.
+ * (A search, on `posts.list`, is the student tier's one budgeted read.)
  *
  * **A `HANDLE_TAKEN` refusal keeps its charge.** The limit exists to bound
  * handle enumeration through *failed* claims (parent spec §8.2), so refunding a
@@ -44,7 +45,8 @@ import {
  * page rather than by a service that reaches across both. Both procedures
  * refuse through the same `requireVisibleProfile`, so the two cannot drift
  * into answering different questions about the same handle. Both are reads and
- * neither takes a budget, as no read in this module does.
+ * neither takes a budget. The only budgeted read in this module is a search
+ * (SCRUM-809), because no index can serve its leading wildcard.
  */
 export const profilesRouter = router({
   me: communityStudentProcedure.query(({ ctx }) =>

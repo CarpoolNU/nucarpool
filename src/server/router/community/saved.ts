@@ -27,7 +27,8 @@ import {
  * by alternating the two paths. The rate-limiting design left `SAVE` unwired on
  * the ground that saved posts did not exist; SCRUM-682 shipped them, so the cap
  * that design already specified now has a caller. The `list` read is
- * deliberately unbudgeted — it is a read, like every other read in the module.
+ * deliberately unbudgeted, like every read in the module except a search,
+ * which no index can serve (SCRUM-809).
  */
 const postIdInput = z.object({ postId: z.string().min(1).max(64) });
 

@@ -4,11 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import ProfilePage from "../../pages/community/u/[handle]";
 import ThreadPage from "../../pages/community/[postId]";
+import SearchPage from "../../pages/community/search";
 import type { PublicPost } from "../../server/community/content/public";
 
 /**
  * A thread or profile that fails to load says so, and only NOT_FOUND says the
- * content is gone (SCRUM-792).
+ * content is gone (SCRUM-792). A search refused by its budget says so at once,
+ * without retrying (SCRUM-809).
  *
  * **The risk.** Both pages rendered their "isn't available" refusal for *any*
  * error and switched retries off. The server sends NOT_FOUND for a post that
@@ -18,7 +20,8 @@ import type { PublicPost } from "../../server/community/content/public";
  *
  * **The client runs the app's own retry policy**, taken through
  * `requireActual` past this file's mock of the module, so "a 500 is retried
- * and NOT_FOUND is not" is the real rule rather than a test-local one. Only
+ * and NOT_FOUND and TOO_MANY_REQUESTS are not" is the real rule rather than a
+ * test-local one. Only
  * `retryDelay` is changed, so the three retries are not seven seconds of
  * backoff.
  */
@@ -29,6 +32,7 @@ const fns = {
   comments: jest.fn(),
   byHandle: jest.fn(),
   profilePosts: jest.fn(),
+  list: jest.fn(),
 };
 
 jest.mock("../../utils/trpc", () =>
@@ -38,8 +42,8 @@ jest.mock("../../utils/trpc", () =>
     "community.comments.list": { infiniteQuery: () => fns.comments() },
     "community.profiles.byHandle": { query: () => fns.byHandle() },
     "community.profiles.posts": { infiniteQuery: () => fns.profilePosts() },
-    // Rendered by the thread and the rows, never called here.
-    "community.posts.list": { inertQuery: true },
+    "community.posts.list": { infiniteQuery: () => fns.list() },
+    // Rendered by the thread, the search page and the rows, never called here.
     "community.posts.categories": { inertQuery: true },
     "community.posts.edit": { inertMutation: true },
     "community.posts.delete": { inertMutation: true },
@@ -200,4 +204,32 @@ describe("a profile that fails to load", () => {
       );
     },
   );
+});
+
+describe("a search refused by the budget", () => {
+  beforeEach(() => {
+    mockRouter.query = { q: "parking" };
+  });
+
+  // SCRUM-809. A search is the one budgeted *query*, and the retry policy was
+  // written when only mutations could be refused this way: TOO_MANY_REQUESTS
+  // was retried three times, each attempt refused again, before the reader was
+  // told anything.
+  it("says why at once, without retrying into the same refusal", async () => {
+    fns.list.mockRejectedValue(
+      trpcError(
+        "TOO_MANY_REQUESTS",
+        "You're doing that too often. Try again later.",
+      ),
+    );
+
+    renderPage(<SearchPage />);
+
+    expect(await screen.findByText("This search didn't run")).toBeVisible();
+    expect(
+      screen.getByText("You're doing that too often. Try again later."),
+    ).toBeVisible();
+    expect(screen.queryByText(/Nothing matches/)).toBeNull();
+    expect(fns.list).toHaveBeenCalledTimes(1);
+  });
 });

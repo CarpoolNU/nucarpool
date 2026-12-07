@@ -129,6 +129,31 @@ export const BUDGET_RULES: Record<CommunityBudgetAction, BudgetRule> = {
    * on the way in.
    */
   CONTENT_DELETE: { limit: 60, windowMs: HOUR_MS },
+
+  /**
+   * A `posts.list` call carrying a search term, one charge per page
+   * (SCRUM-809). The plain feed shares the procedure and draws nothing; see
+   * `posts.ts`.
+   *
+   * **The only budgeted read**, because it is the only read whose cost grows
+   * with the table rather than with the page. A search is `LIKE '%term%'` on
+   * title and body, and no index serves a leading wildcard, so with no
+   * category chosen every call reads every post. A term that matches nothing
+   * is the worst case, since it reads the whole table and stops at no limit.
+   *
+   * **The limit keeps no-match searches from being repeated freely; it does
+   * not make search cheap.** 120 an hour is two a minute held for an hour, far
+   * past a person reading results, so nobody honest meets it. What it bounds is
+   * load per account, not total load, which still grows with posts times
+   * searchers. The fix for that is a FULLTEXT index, and SCRUM-809 records the
+   * post count at which it is due.
+   *
+   * **A refused search keeps its charge** under `runWithClaim`'s rule, except
+   * for a server fault or an input refusal. So an unknown category still
+   * costs one. That matches every other action here, and it is cheap to
+   * accept: a search that turns out to be a typo costs one of 120.
+   */
+  SEARCH: { limit: 120, windowMs: HOUR_MS },
 };
 
 /**
