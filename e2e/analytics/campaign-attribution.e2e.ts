@@ -21,13 +21,11 @@
  *
  * ## Nothing reaches Mixpanel
  *
- * Every request to a Mixpanel host is answered here by `context.route` with
- * the response the library expects, and decoded into {@link MixpanelTraffic}.
- * The route is on the context rather than the page so it covers every page and
- * every request the context makes. A `request` listener beside it records
- * every Mixpanel request the browser issued at all, and the test ends by
- * requiring the two counts to match: a request that slipped past the route
- * (a transport the route did not see) fails the test instead of leaving.
+ * Every request to a Mixpanel host is answered locally by the automatic
+ * `mixpanel` fixture (`support/mixpanel.ts`, SCRUM-826), which every journey
+ * gets; this one names it to read the decoded events. The fixture also fails
+ * the test if the browser issued a Mixpanel request its route did not
+ * answer, so a request that slipped past the route fails rather than leaves.
  *
  * ## Waiting on batching, without sleeping
  *
@@ -46,9 +44,9 @@
  * scans this file. See the header of `e2e/support/environment.ts`.
  */
 
-import type { BrowserContext, Request, Route } from "@playwright/test";
 import { E2E_BASE_URL } from "../support/environment";
 import { expect, test } from "../support/fixtures";
+import { PAGEVIEW } from "../support/mixpanel";
 
 /** What `getServerSideProps` returns for `redirect: { permanent: false }`. */
 const TEMPORARY_REDIRECT = 307;
@@ -56,129 +54,8 @@ const TEMPORARY_REDIRECT = 307;
 /** The tags on the campaign link, and the query they should arrive as. */
 const CAMPAIGN_QUERY = "utm_source=verify&utm_campaign=e2e";
 
-/**
- * Comfortably more than one flush interval plus a page load. The poll returns
- * as soon as the event is there, so this is a ceiling, not a wait.
- */
-const FLUSH_TIMEOUT_MS = 20_000;
-
 /** `mixpanel-browser`'s anonymous ids, before anyone is identified. */
 const DEVICE_ID_PREFIX = "$device:";
-
-/** The library's API hosts and its CDN. */
-const isMixpanelHost = (url: URL): boolean =>
-  /(^|\.)(mixpanel\.com|mxpnl\.com)$/.test(url.hostname);
-
-type MixpanelEvent = {
-  event: string;
-  properties: Record<string, unknown>;
-};
-
-/**
- * Decodes one request body the way the library encodes it: a form field
- * `data`, base64 of a UTF-8 JSON array by default (`api_payload_format`), or
- * plain JSON if that default ever changes. For an XHR the field is in the POST
- * body; the GET fallback puts it in the query string.
- */
-const decodePayload = (request: Request): unknown[] => {
-  const body = request.postData();
-  const data =
-    (body === null ? null : new URLSearchParams(body).get("data")) ??
-    new URL(request.url()).searchParams.get("data");
-  if (data === null) return [];
-
-  const text = data.trimStart().startsWith("[")
-    ? data
-    : Buffer.from(data, "base64").toString("utf8");
-  const parsed: unknown = JSON.parse(text);
-  return Array.isArray(parsed) ? parsed : [parsed];
-};
-
-/**
- * Every Mixpanel request the context made, answered locally and decoded.
- */
-class MixpanelTraffic {
-  /** Tracked events, de-duplicated on `$insert_id`, in arrival order. */
-  readonly events: MixpanelEvent[] = [];
-  private readonly insertIds = new Set<string>();
-  /** Requests the route answered, and requests the browser issued at all. */
-  fulfilled = 0;
-  issued = 0;
-
-  async install(context: BrowserContext): Promise<void> {
-    context.on("request", (request) => {
-      if (isMixpanelHost(new URL(request.url()))) this.issued += 1;
-    });
-    await context.route(isMixpanelHost, (route) => this.answer(route));
-  }
-
-  private async answer(route: Route): Promise<void> {
-    const request = route.request();
-    this.fulfilled += 1;
-
-    if (new URL(request.url()).pathname.startsWith("/track")) {
-      for (const item of decodePayload(request)) {
-        this.record(item);
-      }
-    }
-
-    // The library sends with `withCredentials`, so a cross-origin answer has
-    // to name the page's origin and allow credentials or the browser hides it
-    // and the library retries. The body is what `verbose=1` expects: success.
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      headers: {
-        "access-control-allow-origin":
-          request.headers()["origin"] ?? E2E_BASE_URL,
-        "access-control-allow-credentials": "true",
-      },
-      body: JSON.stringify({ status: 1, error: null }),
-    });
-  }
-
-  private record(item: unknown): void {
-    if (typeof item !== "object" || item === null) return;
-    const { event, properties } = item as Partial<MixpanelEvent>;
-    if (typeof event !== "string" || typeof properties !== "object") return;
-
-    const insertId = properties["$insert_id"];
-    if (typeof insertId === "string") {
-      if (this.insertIds.has(insertId)) return;
-      this.insertIds.add(insertId);
-    }
-    this.events.push({ event, properties });
-  }
-
-  /** The first event matching `predicate`, or `undefined` while there is none. */
-  find(
-    predicate: (event: MixpanelEvent) => boolean,
-  ): MixpanelEvent | undefined {
-    return this.events.find(predicate);
-  }
-
-  /** Polls until an event matches, and returns it. */
-  async waitFor(
-    description: string,
-    predicate: (event: MixpanelEvent) => boolean,
-  ): Promise<MixpanelEvent> {
-    await expect
-      .poll(() => this.find(predicate) !== undefined, {
-        message: `Mixpanel never received ${description}; saw ${JSON.stringify(
-          this.events.map(({ event, properties }) => [
-            event,
-            properties["current_url_path"],
-            properties["distinct_id"],
-          ]),
-        )}`,
-        timeout: FLUSH_TIMEOUT_MS,
-      })
-      .toBe(true);
-    return this.find(predicate) as MixpanelEvent;
-  }
-}
-
-const PAGEVIEW = "$mp_web_page_view";
 
 test.describe("a campaign link, through sign-in, into Mixpanel", () => {
   // Three flush intervals at worst, plus a build-served page load per step.
@@ -197,12 +74,9 @@ test.describe("a campaign link, through sign-in, into Mixpanel", () => {
 
   test("attributes the visit, persists the tags, and merges the identity", async ({
     page,
-    context,
     signInAs,
+    mixpanel: traffic,
   }) => {
-    const traffic = new MixpanelTraffic();
-    await traffic.install(context);
-
     // 1. The flyer link, signed out.
     await page.goto(`/?${CAMPAIGN_QUERY}`);
     await expect(page).toHaveURL(`${E2E_BASE_URL}/sign-in?${CAMPAIGN_QUERY}`);
@@ -255,10 +129,8 @@ test.describe("a campaign link, through sign-in, into Mixpanel", () => {
       utm_campaign: "e2e",
     });
 
-    // Every Mixpanel request the browser made was one the route answered.
-    // Polled, because a flush can be in flight at this moment: counted as
-    // issued, not yet answered.
+    // The route answered real traffic. That none escaped it is checked by
+    // the fixture after every test, this one included.
     expect(traffic.fulfilled).toBeGreaterThan(0);
-    await expect.poll(() => traffic.issued - traffic.fulfilled).toBe(0);
   });
 });

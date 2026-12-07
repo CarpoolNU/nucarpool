@@ -1,13 +1,17 @@
 /**
  * The `test` object every end-to-end file imports, in place of Playwright's.
  *
- * Two things are added, and both exist so that a test never opens a database
- * connection itself:
+ * Three things are added. The first two exist so that a test never opens a
+ * database connection itself:
  *
  *   - `prisma`, worker-scoped, so one connection pool serves every test a
  *     worker runs rather than one per test;
  *   - `signInAs`, which seeds a user and leaves the browser context
- *     authenticated as them.
+ *     authenticated as them;
+ *   - `mixpanel`, which is **automatic**: every test's browser context has
+ *     its Mixpanel traffic answered locally, whether the test asks for the
+ *     fixture or not, and fails if any request escaped (SCRUM-826). A test
+ *     that wants to read the events names it; see `support/mixpanel.ts`.
  *
  * `expect` is re-exported from here as well, so a test file has one import and
  * cannot accidentally take Playwright's bare `test` — which would have no
@@ -17,6 +21,7 @@
 import { test as base, expect } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import { e2eDatabaseTarget } from "./environment";
+import { MixpanelTraffic } from "./mixpanel";
 import {
   attachSessionCookie,
   seedSessionUser,
@@ -30,6 +35,7 @@ type E2EWorkerFixtures = {
 
 type E2ETestFixtures = {
   signInAs: (options?: SeedSessionOptions) => Promise<SeededUser>;
+  mixpanel: MixpanelTraffic;
 };
 
 export const test = base.extend<E2ETestFixtures, E2EWorkerFixtures>({
@@ -59,6 +65,25 @@ export const test = base.extend<E2ETestFixtures, E2EWorkerFixtures>({
       return seeded;
     });
   },
+
+  mixpanel: [
+    // Depends on `page` as well as `context` for its teardown order, not its
+    // setup: a fixture is torn down before the fixtures it depends on, so the
+    // check below runs while the page is still open and every flush it sent
+    // can still be answered. The route itself is on the context and stays in
+    // place until the context closes, so a flush sent as the page unloads
+    // is intercepted too, after the check.
+    async ({ context, page }, use) => {
+      void page;
+      const traffic = new MixpanelTraffic();
+      await traffic.install(context);
+
+      await use(traffic);
+
+      await traffic.expectNothingEscaped();
+    },
+    { auto: true },
+  ],
 });
 
 export { expect };
