@@ -2,7 +2,6 @@ import { adminRouter, router } from "../createRouter";
 import { z } from "zod";
 import {
   Permission,
-  Prisma,
   ReportStatus,
   RequestStatus,
   Role,
@@ -23,6 +22,9 @@ import { AdminSupplyQueryRow, AdminUserRow } from "../../../utils/types";
 import { AdminAuditAction, writeAuditLog } from "../../adminAuditLog";
 import { parseConversationSnapshot } from "../../reportSnapshot";
 import { coopIsLiveSql } from "../../db/coopLiveness";
+// "A carpool" for dashboard purposes, shared with the analytics baseline so the
+// two cannot disagree about what one is (SCRUM-824).
+import { MIXED_ROLE_GROUP } from "../../analytics/definitions";
 
 /** How many rows one `getAuditLog` page carries. Static — there is no
  * client-supplied `limit`, unlike `getReports`, because nothing needs a
@@ -136,18 +138,6 @@ const getReportsInput = z
  * (`daysWorking` is a comma-separated bitmask string). Both run over projections
  * that are already narrow, and both emit O(weeks) or O(1) numbers on the wire.
  */
-
-/**
- * A "carpool" for dashboard purposes: a group with at least one driver and at
- * least one rider. Every such group necessarily has two or more members, which
- * is why `groupCount` can be a plain `count` rather than a filter over rows.
- */
-const MIXED_ROLE_GROUP: Prisma.CarpoolGroupWhereInput = {
-  AND: [
-    { carpoolSearches: { some: { role: Role.DRIVER } } },
-    { carpoolSearches: { some: { role: Role.RIDER } } },
-  ],
-};
 
 /** The code assumes one CarpoolSearch per user, as the rest of the app does. */
 const FIRST_SEARCH = { take: 1 } as const;
