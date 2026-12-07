@@ -125,8 +125,11 @@ export const readScrollTop = (
   return Number.isFinite(top) && top >= 0 ? top : null;
 };
 
-/** `window.sessionStorage`, or `null` where reading it throws. */
-const sessionStore = (): Storage | null => {
+/**
+ * `window.sessionStorage`, or `null` where reading it throws. Also used by
+ * `postDraft.ts`.
+ */
+export const sessionStore = (): Storage | null => {
   try {
     return window.sessionStorage;
   } catch {

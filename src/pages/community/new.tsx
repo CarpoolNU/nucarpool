@@ -1,10 +1,14 @@
 /**
  * The post composer.
  *
- * **A route of its own, not a modal on the feed.** A half-written post survives
- * a reload here, the URL is shareable ("start a post about parking"), and the
- * feed stays a reading surface rather than carrying a form it mostly does not
- * need.
+ * **A route of its own, not a modal on the feed.** The URL is shareable
+ * ("start a post about parking"), and the feed stays a reading surface rather
+ * than carrying a form it mostly does not need.
+ *
+ * **A half-written post survives a reload, Cancel and any navigation away**,
+ * because the draft is kept in `sessionStorage` for the tab and the handle.
+ * This comment said so from the start, but until SCRUM-811 the draft was plain
+ * `useState` and any of those lost it. See `postDraft.ts`.
  *
  * **Guarded on the server**, like the feed. `communityPageGuard` makes the
  * writer a signed-in, onboarded NUCarpool user. Membership, meaning a claimed
@@ -12,7 +16,7 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { trpc } from "../../utils/trpc";
 import {
   POST_CONTENT_MAX_LENGTH,
@@ -24,39 +28,14 @@ import {
   MembershipLoadFailed,
 } from "../../components/community/handleGate";
 import { newDraftState } from "../../components/community/editDraft";
+import { usePostDraft } from "../../components/community/postDraft";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 
 export const getServerSideProps = communityPageGuard;
 
 const NewPost = () => {
-  const router = useRouter();
-
   const me = trpc.community.profiles.me.useQuery();
-  const categories = trpc.community.posts.categories.useQuery();
-  const utils = trpc.useUtils();
-
-  const [categorySlug, setCategorySlug] = useState("");
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-
-  // Default to the first category once they load, rather than shipping an
-  // empty select that fails the router's `min(1)` on first submit.
-  const firstCategory = categories.data?.[0]?.slug;
-  useEffect(() => {
-    if (categorySlug === "" && firstCategory !== undefined) {
-      setCategorySlug(firstCategory);
-    }
-  }, [categorySlug, firstCategory]);
-
-  const create = trpc.community.posts.create.useMutation({
-    onSuccess: async (post) => {
-      await utils.community.posts.list.invalidate();
-      // Straight to the post, so the author sees what everyone else will see
-      // rather than a confirmation of something they cannot inspect.
-      await router.push(`/community/${post.id}`);
-    },
-  });
 
   // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
   // failed one is not a reason to ask a member for a handle (SCRUM-810).
@@ -80,12 +59,55 @@ const NewPost = () => {
     );
   }
 
+  return <Composer handle={me.data.handle} />;
+};
+
+/**
+ * The form itself, mounted only once the member's handle is known, because
+ * the draft is stored under it (see `postDraft.ts`).
+ */
+const Composer = ({ handle }: { handle: string }) => {
+  const router = useRouter();
+  const categories = trpc.community.posts.categories.useQuery();
+  const utils = trpc.useUtils();
+
+  const { draft, update, discard } = usePostDraft(handle);
+  const { categorySlug, title, content } = draft;
+
+  /**
+   * Default to the first category once they load, rather than shipping an
+   * empty select that fails the router's `min(1)` on first submit. A restored
+   * draft can name a category that has since gone, and the select would then
+   * show the first option while the state still held the old slug, so that
+   * is replaced too.
+   */
+  const firstCategory = categories.data?.[0]?.slug;
+  const categoryExists =
+    categories.data?.some((c) => c.slug === categorySlug) === true;
+  useEffect(() => {
+    if (!categoryExists && firstCategory !== undefined) {
+      update({ categorySlug: firstCategory });
+    }
+  }, [categoryExists, firstCategory, update]);
+
+  const create = trpc.community.posts.create.useMutation({
+    onSuccess: async (post) => {
+      // Before the push: the post exists now, and coming back to the composer
+      // should not offer it again.
+      discard();
+      await utils.community.posts.list.invalidate();
+      // Straight to the post, so the author sees what everyone else will see
+      // rather than a confirmation of something they cannot inspect.
+      await router.push(`/community/${post.id}`);
+    },
+  });
+
   const titleRemaining = POST_TITLE_MAX_LENGTH - title.length;
   const contentRemaining = POST_CONTENT_MAX_LENGTH - content.length;
 
   // The same rules the router and service apply, so the button goes dead on
   // exactly the drafts they would refuse — see `editDraft.ts`.
-  const draft = newDraftState([
+  const gate = newDraftState([
     { value: title, max: POST_TITLE_MAX_LENGTH },
     { value: content, max: POST_CONTENT_MAX_LENGTH },
   ]);
@@ -103,8 +125,10 @@ const NewPost = () => {
     categories.isError ||
     (categories.data !== undefined && categories.data.length === 0);
   // The draft's gate, without the request in flight: that half is
-  // `aria-disabled` on the button, for the focus reason it gives.
-  const canPost = draft.canSubmit && categorySlug !== "";
+  // `aria-disabled` on the button, for the focus reason it gives. The
+  // category has to be one that loaded, not merely non-empty: a restored
+  // draft's slug would otherwise keep Post live with no categories at all.
+  const canPost = gate.canSubmit && categoryExists;
 
   return (
     <CommunityShell>
@@ -114,7 +138,7 @@ const NewPost = () => {
 
       <h1 className="font-montserrat mt-4 text-xl font-bold">Write a post</h1>
       <p className="mt-1 text-sm text-gray-600">
-        Posting as <span className="font-bold">{me.data.handle}</span>.
+        Posting as <span className="font-bold">{handle}</span>.
       </p>
 
       <form
@@ -135,7 +159,7 @@ const NewPost = () => {
           <select
             id="category"
             value={categorySlug}
-            onChange={(event) => setCategorySlug(event.target.value)}
+            onChange={(event) => update({ categorySlug: event.target.value })}
             className="focus:border-northeastern-red mt-2 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none"
           >
             {(categories.data ?? []).map((category) => (
@@ -156,7 +180,7 @@ const NewPost = () => {
           <input
             id="title"
             value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => update({ title: event.target.value })}
             placeholder="What do you want to ask or share?"
             className="focus:border-northeastern-red mt-2 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none"
           />
@@ -181,7 +205,7 @@ const NewPost = () => {
           <textarea
             id="content"
             value={content}
-            onChange={(event) => setContent(event.target.value)}
+            onChange={(event) => update({ content: event.target.value })}
             rows={10}
             className="focus:border-northeastern-red mt-2 w-full rounded-md border border-gray-300 px-3 py-2 text-sm leading-relaxed focus:outline-none"
           />
