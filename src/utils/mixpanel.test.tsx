@@ -52,14 +52,56 @@ jest.mock("mixpanel-browser", () => ({
   },
 }));
 
-const { track, identify, reset } = (
+const { init, track, identify, reset } = (
   jest.requireMock("mixpanel-browser") as {
     default: Record<"init" | "track" | "identify" | "reset", jest.Mock>;
   }
 ).default;
 
+/*
+ * Copied before the first `beforeEach` clears it. `init` runs once, when
+ * `./mixpanel` is imported, which is before any test in this file starts.
+ */
+const initCalls = [...init.mock.calls];
+
 beforeEach(() => {
   jest.clearAllMocks();
+});
+
+/**
+ * The init config, pinned whole (SCRUM-823).
+ *
+ * `store_google: true` and `stop_utm_persistence: false` are the two options
+ * campaign attribution depends on: they are what makes `mixpanel-browser`
+ * keep a landing URL's `utm_*` as super properties on every later event. Both
+ * are library defaults the library marks deprecated, which is why they are
+ * set explicitly and why this asserts the exact object rather than
+ * `objectContaining`: an option added or dropped here is a change to the
+ * campaign instrumentation, and should have to come through this test.
+ *
+ * This proves what is handed to the library, not what the library does with
+ * it. That half is `e2e/analytics/campaign-attribution.e2e.ts`, through the
+ * real `mixpanel-browser` in a real browser.
+ */
+describe("mixpanel.init", () => {
+  it("runs once, at import, with the project token", () => {
+    expect(initCalls).toHaveLength(1);
+    expect(initCalls[0][0]).toBe(
+      process.env.NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN,
+    );
+  });
+
+  it("pins UTM persistence explicitly, beside the rest of the config", () => {
+    expect(initCalls[0][1]).toEqual({
+      // `NODE_ENV` is `test` under Jest, so this reads `true` here and
+      // `false` in the production build.
+      debug: true,
+      track_pageview: true,
+      persistence: "localStorage",
+      store_google: true,
+      stop_utm_persistence: false,
+    });
+  });
 });
 
 describe("identifyUser", () => {

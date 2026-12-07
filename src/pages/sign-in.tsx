@@ -12,6 +12,7 @@ import PageTitle from "../components/PageTitle";
 import { trackEvent } from "../utils/mixpanel";
 import { browserEnv } from "../utils/env/browser";
 import { RETURN_PATH_PARAM, safeReturnPath } from "../utils/signInReturnPath";
+import { withCampaignParams } from "../utils/campaignParams";
 
 type SignInProps = {
   /**
@@ -30,6 +31,13 @@ type SignInProps = {
 // one is dropped in favour of `/` rather than refused, so a tampered link
 // still signs the student in. A visitor who is already signed in goes straight
 // to it, which is what a shared link opened in a second tab should do.
+//
+// Both signed-in redirects carry the request's campaign tags (SCRUM-823), so a
+// student who is already signed in when they scan a flyer is still attributed
+// on the page they land on. They are added to the validated `callbackUrl`, not
+// read from it: `safeReturnPath` decides where the visitor goes, and
+// `withCampaignParams` only appends allow-listed tags to that path. A signed-out
+// visitor renders here, and Mixpanel reads the tags from this page's own URL.
 export async function getServerSideProps(
   context: GetServerSidePropsContext,
 ): Promise<GetServerSidePropsResult<SignInProps>> {
@@ -40,14 +48,14 @@ export async function getServerSideProps(
     if (session.user.isOnboarded) {
       return {
         redirect: {
-          destination: callbackUrl,
+          destination: withCampaignParams(callbackUrl, context.query),
           permanent: false,
         },
       };
     }
     return {
       redirect: {
-        destination: "/profile/setup",
+        destination: withCampaignParams("/profile/setup", context.query),
         permanent: false,
       },
     };

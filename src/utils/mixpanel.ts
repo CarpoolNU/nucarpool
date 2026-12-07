@@ -19,10 +19,33 @@ import { browserEnv } from "./env/browser";
  */
 const mixpanelToken = browserEnv.NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN;
 
+/**
+ * `store_google` and `stop_utm_persistence` restate `mixpanel-browser`'s own
+ * defaults, and are written out because campaign attribution rests on them
+ * (SCRUM-823).
+ *
+ * `track_pageview` puts the landing URL's `utm_*` on the first-touch pageview
+ * only. What carries them onto *later* events, such as `Profile Completed`
+ * after a flyer-driven sign-up, is the library registering them as persisted
+ * super properties at load, and in 2.86.0 it does that only while
+ * `store_google` is `true` and `stop_utm_persistence` is `false`. Both are
+ * defaults the library marks deprecated
+ * (`dist/mixpanel.cjs.js` ~31147-31148 for the defaults, ~31739-31740 for
+ * the `register` they gate), so a dependency bump that flipped one would switch
+ * attribution off with nothing failing. Pinned here, a flip has to come through
+ * this file, and `mixpanel.test.tsx` asserts the whole object.
+ *
+ * **Campaign instrumentation freeze.** From T0−14d to T0+30d of a campaign,
+ * this config, the event names and their properties, and the
+ * `mixpanel-browser` version do not change except to fix a defect: a change
+ * inside that window makes the campaign's before-and-after incomparable.
+ */
 mixpanel.init(mixpanelToken, {
   debug: process.env.NODE_ENV !== "production",
   track_pageview: true,
   persistence: "localStorage",
+  store_google: true,
+  stop_utm_persistence: false,
 });
 
 export const trackEvent = (
