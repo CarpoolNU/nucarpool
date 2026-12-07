@@ -1,12 +1,18 @@
 import fs from "fs";
 import path from "path";
+import {
+  READ_ONLY_ANALYTICS_SOURCES,
+  READ_ONLY_RULES,
+  taggedTemplates,
+} from "../src/testing/readOnlySourceRules";
 
 /**
  * The baseline capture is read-only by construction, and this is the
  * construction's check (SCRUM-824, acceptance criterion 1).
  *
- * It reads the source of the script and of the definitions and calendar
- * modules it builds on, and fails on anything that could write: a Prisma write
+ * It reads the source of the script, of the definitions, calendar and shared
+ * aggregation modules it builds on, and of the admin campaign export that
+ * shares them (SCRUM-829), and fails on anything that could write: a Prisma write
  * method, a raw execute, an unsafe raw query, or a write statement in SQL. It
  * also fails on any mention of the two tables SCRUM-636 keeps out of admin
  * reach. Static, because the property is about every path through the code,
@@ -19,106 +25,12 @@ import path from "path";
 
 const ROOT = path.resolve(__dirname, "..");
 
-const SOURCES = [
-  "scripts/capture-analytics-baseline.ts",
-  "src/server/analytics/definitions.ts",
-  "src/server/analytics/easternCalendar.ts",
-];
-
-const PRISMA_WRITE_METHODS = [
-  "create",
-  "createMany",
-  "update",
-  "updateMany",
-  "upsert",
-  "delete",
-  "deleteMany",
-];
-
-/** The only delegate methods a read-only caller may use. */
-const PRISMA_READ_METHODS = new Set([
-  "findMany",
-  "findFirst",
-  "findUnique",
-  "count",
-  "aggregate",
-  "groupBy",
-]);
-
-const SQL_WRITE_KEYWORDS = [
-  "INSERT",
-  "UPDATE",
-  "DELETE",
-  "REPLACE",
-  "ALTER",
-  "DROP",
-  "TRUNCATE",
-  "CREATE",
-];
-
-type Rule = { name: string; find: (source: string) => string[] };
-
-const matches = (source: string, pattern: RegExp): string[] =>
-  [...source.matchAll(pattern)].map((match) => match[0]);
-
-/** The text of every tagged template literal: `$queryRaw\`...\``, `Prisma.sql\`...\``. */
-const taggedTemplates = (source: string): string[] =>
-  [
-    ...source.matchAll(
-      /(?:\$queryRaw|Prisma\.sql)\s*(?:<[^`]*?>)?\s*`([^`]*)`/g,
-    ),
-  ].map((match) => match[1]);
-
-const RULES: Rule[] = [
-  {
-    name: "a Prisma write method",
-    find: (source) =>
-      matches(
-        source,
-        new RegExp(`\\.\\s*(?:${PRISMA_WRITE_METHODS.join("|")})\\s*\\(`, "g"),
-      ),
-  },
-  {
-    name: "a delegate method outside the read allow-list",
-    // `prisma.<model>.<method>(` and the transaction client's `tx.<model>.`.
-    find: (source) =>
-      [...source.matchAll(/\b(?:prisma|tx)\.(\w+)\.(\w+)\s*\(/g)]
-        .filter((match) => !PRISMA_READ_METHODS.has(match[2]))
-        .map((match) => match[0]),
-  },
-  {
-    name: "a raw execute",
-    find: (source) => matches(source, /\$executeRaw\w*/g),
-  },
-  {
-    name: "an unsafe raw query",
-    find: (source) => matches(source, /\$queryRawUnsafe|Prisma\.raw\s*\(\s*`/g),
-  },
-  {
-    name: "a write statement anywhere in the file",
-    // Upper case, as every statement in this repository is written. Lower
-    // case would match ordinary prose ("update", "create").
-    find: (source) =>
-      matches(
-        source,
-        new RegExp(`\\b(?:${SQL_WRITE_KEYWORDS.join("|")})\\b`, "g"),
-      ),
-  },
-  {
-    name: "a write statement inside a SQL template, in any case",
-    find: (source) =>
-      taggedTemplates(source).flatMap((sql) =>
-        matches(
-          sql,
-          new RegExp(`\\b(?:${SQL_WRITE_KEYWORDS.join("|")})\\b`, "gi"),
-        ),
-      ),
-  },
-  {
-    name: "a table SCRUM-636 keeps out of admin reach",
-    find: (source) => matches(source, /carpool_?pairing|message_?contact/gi),
-  },
-];
+// The rules and the file list are shared with nothing else, but live in
+// `src/testing/readOnlySourceRules.ts` so the list of read-only files is one
+// array a reviewer can find (SCRUM-829 added the shared aggregation module
+// and the campaign export to it).
+const SOURCES = READ_ONLY_ANALYTICS_SOURCES;
+const RULES = READ_ONLY_RULES;
 
 describe("the read-only rules fire on what they forbid", () => {
   it.each([
@@ -155,12 +67,16 @@ describe("the read-only rules fire on what they forbid", () => {
     expect(rule.find(sample)).not.toEqual([]);
   });
 
-  it("finds the SQL templates the script actually uses", () => {
-    // Without this, a change to how the script spells its queries could make
-    // the in-template rule scan nothing and pass vacuously.
-    const script = fs.readFileSync(path.join(ROOT, SOURCES[0]), "utf8");
-    expect(taggedTemplates(script).length).toBeGreaterThanOrEqual(4);
-    expect(taggedTemplates(script).join("\n")).toMatch(/\bSELECT\b/);
+  it("finds the SQL templates the analytics reads actually use", () => {
+    // Without this, a change to how the queries are spelled could make the
+    // in-template rule scan nothing and pass vacuously. The script's own
+    // queries moved to `aggregates.ts` (SCRUM-829), so that is where to look.
+    const shared = fs.readFileSync(
+      path.join(ROOT, "src/server/analytics/aggregates.ts"),
+      "utf8",
+    );
+    expect(taggedTemplates(shared).length).toBeGreaterThanOrEqual(8);
+    expect(taggedTemplates(shared).join("\n")).toMatch(/\bSELECT\b/);
   });
 });
 

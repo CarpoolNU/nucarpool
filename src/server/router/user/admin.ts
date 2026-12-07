@@ -25,6 +25,11 @@ import { coopIsLiveSql } from "../../db/coopLiveness";
 // "A carpool" for dashboard purposes, shared with the analytics baseline so the
 // two cannot disagree about what one is (SCRUM-824).
 import { MIXED_ROLE_GROUP } from "../../analytics/definitions";
+import {
+  campaignRangeProblem,
+  collectCampaignExport,
+  collectCampaignSeries,
+} from "../../analytics/campaign";
 
 /** How many rows one `getAuditLog` page carries. Static — there is no
  * client-supplied `limit`, unlike `getReports`, because nothing needs a
@@ -230,6 +235,31 @@ const dashboardWindow = z
     }
   });
 
+/**
+ * The range `getCampaignSeries` and `getCampaignExport` accept: two Boston
+ * calendar dates, both inclusive (SCRUM-829).
+ *
+ * Plain `YYYY-MM-DD` strings rather than `Date`s, because the range *is* a
+ * pair of Boston days and an instant would make the client choose a zone.
+ * Bounded here, before any query, for the reason `dashboardWindow` gives:
+ * the span decides how much the handler allocates, so it cannot be left to
+ * the client. At most `MAX_LOOKBACK_DAYS` days, in order, and ending no
+ * later than today in America/New_York.
+ */
+const campaignRange = z
+  .object({ startDate: z.string(), endDate: z.string() })
+  .strict()
+  .superRefine((data, ctx) => {
+    const problem = campaignRangeProblem(data, new Date());
+    if (problem !== null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endDate"],
+        message: problem,
+      });
+    }
+  });
+
 export const adminDataRouter = router({
   /**
    * The user list behind `UserManagement`. Deliberately only what that screen
@@ -365,6 +395,40 @@ export const adminDataRouter = router({
         ),
       };
     }),
+
+  /**
+   * The growth chart's series on the shared campaign definitions
+   * (SCRUM-829): staff excluded, Monday-start weeks in America/New_York, and
+   * cumulative totals that count from the beginning rather than from the
+   * left edge of the range. Five series, daily and weekly, and nothing else.
+   *
+   * Read-only, through `src/server/analytics/campaign.ts`, which runs the
+   * same reads the daily baseline does. The server reads one timestamp per
+   * row it counts and no id, email or text; only counts reach the browser.
+   *
+   * `getDashboardSeries` above is kept, unchanged, for the legacy
+   * `line_chart` CSV in the export, so a spreadsheet built on that file keeps
+   * working.
+   */
+  getCampaignSeries: adminRouter
+    .input(campaignRange)
+    .query(({ ctx, input }) =>
+      collectCampaignSeries(ctx.prisma, input, new Date()),
+    ),
+
+  /**
+   * The campaign files in the dashboard export: the series above plus the
+   * current-state snapshot the daily baseline records, read in one
+   * transaction so every number in them is as of `metadata.capturedAt`.
+   *
+   * Aggregates only: counts, Boston dates, a version and an ISO timestamp.
+   * Never reads the past-pairing or message-contact records (SCRUM-636).
+   */
+  getCampaignExport: adminRouter
+    .input(campaignRange)
+    .query(({ ctx, input }) =>
+      collectCampaignExport(ctx.prisma, input, new Date()),
+    ),
 
   /**
    * The dashboard's date-independent aggregates: the user-counts matrix, the
