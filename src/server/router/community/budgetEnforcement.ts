@@ -1,4 +1,6 @@
+import type { CommunityBudgetAction } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
+import { BUDGET_RULES } from "../../community/budget/policy";
 import type { BudgetClaim } from "../../community/budget/ports";
 import { DomainError, RateLimitedError } from "../../community/shared/errors";
 import { DOMAIN_ERROR_CODES } from "./errorMapping";
@@ -112,10 +114,13 @@ export const isInputRefusal = (error: unknown): boolean => {
  */
 export const runWithClaim = async <T>(
   claim: BudgetClaim,
+  action: CommunityBudgetAction,
   run: () => Promise<T>,
 ): Promise<T> => {
   if (!claim.claimed) {
-    throw new RateLimitedError();
+    // The window comes from the same rule the claim was counted under, so the
+    // wait the refusal names cannot drift from the bucket that refused it.
+    throw new RateLimitedError(BUDGET_RULES[action].windowMs);
   }
 
   try {

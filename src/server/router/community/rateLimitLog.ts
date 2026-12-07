@@ -12,8 +12,8 @@ import type { CommunityBudgetAction } from "@prisma/client";
  * field; a fixed field set chosen here rather than by the caller; and the
  * *shape* of the event, never its contents. Attributable to a procedure and a
  * budget action, never to a person: no user id, handle, input or content.
- * Nor the limit or the window, which `RateLimitedError` keeps from the client
- * for the reason it states.
+ * Nor the limit, which `RateLimitedError` keeps from the client for the reason
+ * it states; the window is the action's, so naming the action already does.
  *
  * **No `requestId`, unlike `[trpc-error]`.** There the id is the one the
  * client was shown in a masked 500, which makes it findable. A 429 carries no

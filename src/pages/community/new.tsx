@@ -19,7 +19,10 @@ import {
   POST_TITLE_MAX_LENGTH,
 } from "../../server/community/content/domain/textLimits";
 import { CommunityShell, ErrorNote } from "../../components/community/shell";
-import { HandleGate } from "../../components/community/handleGate";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../components/community/handleGate";
 import { newDraftState } from "../../components/community/editDraft";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
@@ -55,15 +58,21 @@ const NewPost = () => {
     },
   });
 
-  if (me.isLoading) {
+  // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
+  // failed one is not a reason to ask a member for a handle (SCRUM-810).
+  if (me.data === undefined) {
     return (
       <CommunityShell>
-        <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        {me.isError ? (
+          <MembershipLoadFailed me={me} />
+        ) : (
+          <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        )}
       </CommunityShell>
     );
   }
 
-  if (!me.data) {
+  if (me.data === null) {
     return (
       <CommunityShell>
         <HandleGate reason="post" onClaimed={() => me.refetch()} />

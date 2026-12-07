@@ -39,7 +39,10 @@ import {
   CommentEditor,
   PostEditor,
 } from "../../components/community/authorEdit";
-import { HandleGate } from "../../components/community/handleGate";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../components/community/handleGate";
 import { HandleLink } from "../../components/community/handleLink";
 import { ReportControl } from "../../components/community/reportDialog";
 import { SaveButton } from "../../components/community/saveButton";
@@ -444,13 +447,20 @@ const PostDetail = () => {
           endNote="That's every reply."
         />
 
+        {/* Only `null` is "no handle". A failed `me` asks again here rather
+            than taking the thread down with it, and one still out draws
+            nothing, so the gate no longer flashes at members (SCRUM-810). */}
         {isMember ? (
           <CommentComposer postId={postId} onPosted={refresh} />
-        ) : (
+        ) : me.data === null ? (
           <div className="mt-6">
             <HandleGate reason="reply" onClaimed={refresh} />
           </div>
-        )}
+        ) : me.isError ? (
+          <div className="mt-6">
+            <MembershipLoadFailed me={me} />
+          </div>
+        ) : null}
       </section>
     </CommunityShell>
   );

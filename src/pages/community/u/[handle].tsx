@@ -40,7 +40,10 @@ import {
   isNotFound,
   readableError,
 } from "../../../components/community/readableError";
-import { HandleGate } from "../../../components/community/handleGate";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../../components/community/handleGate";
 import { PostRow } from "../../../components/community/postRow";
 import {
   memberSinceLabel,
@@ -86,15 +89,21 @@ const Profile = () => {
     return <CommunityShell />;
   }
 
-  if (me.isLoading) {
+  // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
+  // failed one is not a reason to ask a member for a handle (SCRUM-810).
+  if (me.data === undefined) {
     return (
       <CommunityShell>
-        <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        {me.isError ? (
+          <MembershipLoadFailed me={me} />
+        ) : (
+          <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        )}
       </CommunityShell>
     );
   }
 
-  if (!isMember) {
+  if (me.data === null) {
     return (
       <CommunityShell>
         <h1 className="font-montserrat text-lg font-bold">Profiles</h1>

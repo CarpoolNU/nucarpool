@@ -8,6 +8,8 @@
  * `src/server/router/community/errorMapping.ts`.
  */
 
+import { HOUR_MS } from "../budget/policy";
+
 export type DomainErrorCode =
   | "HANDLE_INVALID"
   | "HANDLE_TAKEN"
@@ -106,17 +108,41 @@ export class TextEmptyError extends DomainError {
  * disclosed is a limit designed around: telling a caller it may post ten times
  * an hour, or that the window turns over in eleven minutes, hands an abusive
  * client the two numbers it needs to pace itself to just under the cap forever.
- * A vague refusal costs a legitimate user nothing they can act on differently —
- * they wait and try again either way. See the rate-limiting spec, §9.2.
+ * See the rate-limiting spec, §9.2.
+ *
+ * **It does name the window's length (SCRUM-810), which §9.2 originally
+ * withheld too.** "Try again later" read as harmless on the reasoning that a
+ * legitimate user waits either way — but how long they wait is the thing they
+ * can act on, and for `HANDLE_CLAIM` the answer is a day: a student refused at
+ * the gate retried every few minutes into a refusal that could not change. The
+ * length is no help to an abusive client, who learns it by probing within one
+ * window; the count and the reset instant are what pacing needs, and neither is
+ * said.
+ *
+ * **The wait it names is an upper bound, never the reset.** Budgets are fixed
+ * buckets (`budget/policy.ts`), so the real reset is the next boundary, which
+ * is often sooner — a daily bucket turns over at midnight UTC, the evening in
+ * Boston. Waiting one whole window always lands past it, and the window is
+ * rounded *up* to whole hours so the sentence stays true. "Tomorrow" was the
+ * friendlier word for a day and is wrong both ways: refused at 9pm Eastern, a
+ * student who tries at 9am is refused again, and refused at 9am, they could
+ * have tried at 7pm the same day.
  *
  * Transport maps this to TOO_MANY_REQUESTS.
  */
 export class RateLimitedError extends DomainError {
   readonly code = "RATE_LIMITED" as const;
-  constructor() {
-    super("You're doing that too often. Try again later.");
+  /** @param windowMs The spent budget's window, from its `BudgetRule`. */
+  constructor(windowMs: number) {
+    super(`You're doing that too often. Try again in ${waitFor(windowMs)}.`);
   }
 }
+
+/** A window as the wait a person reads, in whole hours rounded up. */
+const waitFor = (windowMs: number): string => {
+  const hours = Math.max(1, Math.ceil(windowMs / HOUR_MS));
+  return hours === 1 ? "an hour" : `${hours} hours`;
+};
 
 /**
  * A moderation action attempted by someone who is not a moderator.
