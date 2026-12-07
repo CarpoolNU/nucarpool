@@ -51,7 +51,7 @@
     "@trpc/react-query": "^11.29.7",
     "@trpc/server": "^11.29.7",
     "antd": "6.7.2",
-    "chart.js": "4.6.1",
+    "chart.js": "4.6.2",
     "chartjs-adapter-date-fns": "^3.0.0",
     "date-fns": "^4.4.0",
     "dayjs": "1.11.23",
