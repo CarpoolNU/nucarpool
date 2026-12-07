@@ -472,3 +472,62 @@ describe("AdminData's Download Data button", () => {
     );
   });
 });
+
+/**
+ * SCRUM-813: the date-range slider is the one block on `/admin` that cancels
+ * the mousedown default, and with it text selection. Everything else stays
+ * copyable.
+ *
+ * jsdom has no selection model, so this asserts `defaultPrevented`, the
+ * browser-facing signal that stops a drag from starting a selection. That the
+ * signal does stop one in Safari was measured in Chromium and WebKit against
+ * the real slider, and recorded on the ticket. So were the handle's focus and
+ * arrow keys afterwards, which jsdom cannot show: the slider's own refocus does
+ * not run here even without the handler.
+ *
+ * The handle and the track are the real antd elements, and that is the point.
+ * Each one stops propagation on its own mousedown, so a handler that listened
+ * in the bubble phase would never see either.
+ */
+describe("AdminData's date-range slider and text selection", () => {
+  const mouseDownPrevented = (target: Element) => {
+    const event = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
+    // The slider sets drag state on mousedown.
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  };
+
+  it("cancels the mousedown default on a handle, so dragging it cannot select text", async () => {
+    renderDashboard();
+
+    const [start] = await screen.findAllByRole("slider");
+    expect(mouseDownPrevented(start!)).toBe(true);
+  });
+
+  it("cancels the mousedown default on the draggable track too", async () => {
+    const { container } = renderDashboard();
+
+    await screen.findAllByRole("slider");
+    const track = container.querySelector(".ant-slider-track");
+    expect(track).not.toBeNull();
+    expect(mouseDownPrevented(track!)).toBe(true);
+  });
+
+  /**
+   * The mutation test for the two above: a handler on the page root, or one
+   * that cancelled every mousedown, would pass them and fail this.
+   */
+  it("control: a mousedown elsewhere on the dashboard keeps its default", async () => {
+    renderDashboard();
+
+    const button = await screen.findByRole("button", {
+      name: "Download Data",
+    });
+    expect(mouseDownPrevented(button)).toBe(false);
+  });
+});

@@ -139,8 +139,15 @@ const Admin: NextPage<AdminProps> = ({ userPermission }) => {
    */
   const showMobileNotice = isHydrated && (isMobile || isTooShort);
 
+  /*
+   * The root leaves text selectable. This console is where a moderator copies
+   * an identified email, a report snapshot or an audit entry into a referral
+   * (SCRUM-813). It used to suppress selection for the whole page. Only one
+   * control needed that, the date-range slider, and `AdminData` now handles it
+   * on the slider's own wrapper.
+   */
   return (
-    <div className="relative h-full select-none">
+    <div className="relative h-full">
       <PageTitle page="Admin" />
       {isHydrated && <Header admin={true} />}
       {!userPermission ? (

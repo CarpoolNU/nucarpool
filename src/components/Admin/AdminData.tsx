@@ -298,7 +298,29 @@ function AdminData() {
           riderRequestCount={riderRequestCount}
           weekLabels={weekLabels}
         />
-        <div className="w-full">
+        {/*
+         * The one place on `/admin` that suppresses text selection, so the rest
+         * of the console stays copyable (SCRUM-813; it used to be the page root).
+         *
+         * A drag on a handle or on the track never reaches the slider's own
+         * mousedown `preventDefault`, because both stop propagation first. In
+         * WebKit (Safari), a drag that then strays off the track highlights the
+         * dates below and the text after them. Chromium happens not to.
+         * Cancelling the default here, in the capture phase, stops that
+         * selection before it starts in both engines. A non-selectable class
+         * on this wrapper is not enough: in WebKit a selection begun inside it
+         * still extends to the text after it.
+         *
+         * It costs the handle no focus. The slider focuses the moved handle
+         * itself when the drag ends, and after a drag or a click the arrow keys
+         * still move it. All of this was measured in Chromium and WebKit
+         * against the real slider; see SCRUM-813. jsdom can show only the
+         * cancelled default, which `AdminData.test.tsx` pins.
+         */}
+        <div
+          className="w-full"
+          onMouseDownCapture={(event) => event.preventDefault()}
+        >
           <ConfigProvider
             theme={{
               token: {
