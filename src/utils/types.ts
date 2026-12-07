@@ -149,6 +149,10 @@ export type AdminDashboardStats =
   RouterOutput["user"]["admin"]["getDashboardStats"];
 export type AdminDashboardSeries =
   RouterOutput["user"]["admin"]["getDashboardSeries"];
+export type AdminCampaignSeries =
+  RouterOutput["user"]["admin"]["getCampaignSeries"];
+export type AdminCampaignExport =
+  RouterOutput["user"]["admin"]["getCampaignExport"];
 
 export type OnboardingFormInputs = {
   role: Role;

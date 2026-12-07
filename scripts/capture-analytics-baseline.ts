@@ -57,25 +57,30 @@ import {
   zoneMidnight,
 } from "../src/server/analytics/easternCalendar";
 import {
-  COUNTED_MIXED_ROLE_GROUP,
-  COUNTED_USER,
-  conversationHasRequestSql,
-  countedRequestSql,
-  countedUserSql,
   DEFINITIONS_VERSION,
-  IN_A_CARPOOL,
   LAST_SEEN_BUCKETS,
-  lastSeenClass,
-  liveSearchSql,
-  ONBOARDED_USER,
-  SEARCH_ON,
-  STAFF_USER,
-  TWO_WAY_MIN_DISTINCT_SENDERS,
-  type LastSeenClass,
 } from "../src/server/analytics/definitions";
+import {
+  assembleCurrentState,
+  bucketSeries,
+  type CurrentState,
+  currentStateQueries,
+  instantsFrom,
+  type LastSeenCounts,
+  MAX_LOOKBACK_DAYS,
+  readInOneTransaction,
+  seriesInstantQueries,
+} from "../src/server/analytics/aggregates";
 import { IMPORTED_SIGNUP_DATE_NOTE } from "../src/utils/adminDashboardLabels";
 import { LOCAL_HOSTNAMES, normalizeHostname } from "../src/utils/seedGuard";
 import { SCHEDULE_TIMEZONE } from "../src/utils/scheduleTime";
+
+// The shared reads and bucketing live in `src/server/analytics/aggregates.ts`
+// (SCRUM-829), so the admin dashboard's campaign export runs these very
+// queries. Re-exported under their old names so this script's callers and
+// tests did not change.
+export { bucketSeries, MAX_LOOKBACK_DAYS };
+export type { LastSeenCounts };
 
 // ---------------------------------------------------------------------------
 // Constants and arguments
@@ -90,9 +95,6 @@ export const SCHEMA_VERSION = 1;
 
 /** Four weeks: enough for a weekly series to show a trend, at a glance. */
 export const DEFAULT_LOOKBACK_DAYS = 28;
-
-/** A year and a day. The series is a lookback, not an export of history. */
-export const MAX_LOOKBACK_DAYS = 366;
 
 export const CAPTURE_FILE_PREFIX = "analytics-baseline-";
 
@@ -182,8 +184,6 @@ export const classifyTarget = (
 // The output shape
 // ---------------------------------------------------------------------------
 
-type RoleCounts = { DRIVER: number; RIDER: number; VIEWER: number };
-
 type SeriesCounts = {
   signups: number;
   requestsCreated: number;
@@ -192,10 +192,6 @@ type SeriesCounts = {
 
 export type DailyPoint = { date: string } & SeriesCounts;
 export type WeeklyPoint = { weekStart: string } & SeriesCounts;
-
-export type LastSeenCounts = Record<LastSeenClass, number> & {
-  noSession: number;
-};
 
 export type Baseline = {
   metadata: {
@@ -211,15 +207,7 @@ export type Baseline = {
     missingCollectionDates: string[];
   };
   series: { daily: DailyPoint[]; weekly: WeeklyPoint[] };
-  current: {
-    countedUsers: number;
-    onboardedUsers: number;
-    searchOn: RoleCounts;
-    liveSearch: RoleCounts;
-    inCarpool: RoleCounts;
-    conversations: { withMessages: number; twoWay: number };
-    lastSeen: LastSeenCounts;
-  };
+  current: CurrentState;
   notes: Partial<Record<NoteKey, string>>;
 };
 
@@ -472,48 +460,6 @@ export const lookbackPeriods = (collectionDate: string, days: number) => {
   };
 };
 
-/** Buckets instants into the given Boston days and Monday weeks. */
-export const bucketSeries = (
-  dailyDates: readonly string[],
-  weekStarts: readonly string[],
-  instants: Record<keyof SeriesCounts, readonly Date[]>,
-): { daily: DailyPoint[]; weekly: WeeklyPoint[] } => {
-  const zero = (): SeriesCounts => ({
-    signups: 0,
-    requestsCreated: 0,
-    mixedRoleGroupsCreated: 0,
-  });
-  const byDay = new Map(dailyDates.map((date) => [date, zero()]));
-  const byWeek = new Map(weekStarts.map((date) => [date, zero()]));
-
-  for (const metric of Object.keys(instants) as (keyof SeriesCounts)[]) {
-    for (const instant of instants[metric]) {
-      const day = byDay.get(easternDateOf(instant));
-      if (day) day[metric] += 1;
-      const week = byWeek.get(easternWeekStartOf(instant));
-      if (week) week[metric] += 1;
-    }
-  }
-
-  return {
-    daily: dailyDates.map((date) => ({ date, ...byDay.get(date)! })),
-    weekly: weekStarts.map((weekStart) => ({
-      weekStart,
-      ...byWeek.get(weekStart)!,
-    })),
-  };
-};
-
-const byRole = (
-  rows: readonly { role: Role; count: number | bigint }[],
-): RoleCounts => {
-  const counts: RoleCounts = { DRIVER: 0, RIDER: 0, VIEWER: 0 };
-  for (const row of rows) {
-    counts[row.role] += Number(row.count);
-  }
-  return counts;
-};
-
 export type CollectOptions = {
   lookbackDays: number;
   target: TargetClass;
@@ -544,104 +490,18 @@ export const collectBaseline = async (
     options.lookbackDays,
   );
 
-  const [
-    countedUsers,
-    staffExcludedCount,
-    onboardedUsers,
-    signupRows,
-    groupRows,
-    requestRows,
-    searchOnRows,
-    liveSearchRows,
-    inCarpoolRows,
-    conversationRows,
-    sessionRows,
-  ] = await prisma.$transaction([
-    prisma.user.count({ where: COUNTED_USER }),
-    prisma.user.count({ where: STAFF_USER }),
-    prisma.user.count({ where: ONBOARDED_USER }),
-    prisma.user.findMany({
-      where: { AND: [COUNTED_USER, { dateCreated: range }] },
-      select: { dateCreated: true },
-    }),
-    prisma.carpoolGroup.findMany({
-      where: { AND: [COUNTED_MIXED_ROLE_GROUP, { dateCreated: range }] },
-      select: { dateCreated: true },
-    }),
-    prisma.$queryRaw<{ dateCreated: Date }[]>`
-      SELECT r.dateCreated AS dateCreated
-      FROM request r
-      INNER JOIN user f ON f.id = r.fromUserId
-      INNER JOIN user t ON t.id = r.toUserId
-      WHERE ${countedRequestSql("r", "f", "t")}
-        AND r.dateCreated >= ${range.gte}
-        AND r.dateCreated < ${range.lt}
-    `,
-    prisma.carpoolSearch.groupBy({
-      by: ["role"],
-      where: SEARCH_ON,
-      _count: { _all: true },
-      orderBy: { role: "asc" },
-    }),
-    prisma.$queryRaw<{ role: Role; count: bigint }[]>`
-      SELECT cs.role AS role, CAST(COUNT(*) AS SIGNED) AS count
-      FROM carpool_search cs
-      INNER JOIN user u ON u.id = cs.userId
-      WHERE ${countedUserSql("u")} AND ${liveSearchSql("cs", now)}
-      GROUP BY cs.role
-    `,
-    prisma.carpoolSearch.groupBy({
-      by: ["role"],
-      where: IN_A_CARPOOL,
-      _count: { _all: true },
-      orderBy: { role: "asc" },
-    }),
-    // One row per conversation of a counted request with a message from a
-    // counted user, reduced in MySQL to two numbers. The request filter keeps
-    // a self-request's or a staff test request's thread out, the same
-    // population the request series counts. `COUNT(DISTINCT m.userId)` is the
-    // sender count; the ids never leave the subquery.
-    prisma.$queryRaw<{ withMessages: bigint; twoWay: bigint }[]>`
-      SELECT
-        CAST(COUNT(*) AS SIGNED) AS withMessages,
-        CAST(COALESCE(SUM(senders >= ${TWO_WAY_MIN_DISTINCT_SENDERS}), 0) AS SIGNED) AS twoWay
-      FROM (
-        SELECT m.conversationId, COUNT(DISTINCT m.userId) AS senders
-        FROM message m
-        INNER JOIN user u ON u.id = m.userId
-        INNER JOIN conversation c ON c.id = m.conversationId
-        INNER JOIN request r ON ${conversationHasRequestSql("c", "r")}
-        INNER JOIN user rf ON rf.id = r.fromUserId
-        INNER JOIN user rt ON rt.id = r.toUserId
-        WHERE ${countedUserSql("u")}
-          AND ${countedRequestSql("r", "rf", "rt")}
-        GROUP BY m.conversationId
-      ) per_conversation
-    `,
-    // One row per counted user with a session: `MAX` is what makes a user
-    // with two devices count once, by their newest. Grouped by the user
-    // column, which is not selected.
-    prisma.$queryRaw<{ newestExpires: Date }[]>`
-      SELECT MAX(s.expires) AS newestExpires
-      FROM session s
-      INNER JOIN user u ON u.id = s.userId
-      WHERE ${countedUserSql("u")}
-      GROUP BY s.userId
-    `,
-  ]);
-
-  const lastSeen: LastSeenCounts = {
-    under1Day: 0,
-    days1To7: 0,
-    days7To14: 0,
-    days14To30: 0,
-    lapsed: 0,
-    beyondMaxAge: 0,
-    noSession: countedUsers - sessionRows.length,
-  };
-  for (const row of sessionRows) {
-    lastSeen[lastSeenClass(new Date(row.newestExpires), now)] += 1;
-  }
+  // One batched transaction, so every number in the file comes from one
+  // snapshot. The reads are the shared ones the admin export runs too; this
+  // capture takes three of the five series and the whole current state.
+  const series = seriesInstantQueries(prisma, range);
+  const { current, instants } = await readInOneTransaction(prisma, {
+    current: currentStateQueries(prisma, now),
+    instants: {
+      signups: series.signups,
+      requestsCreated: series.requestsCreated,
+      mixedRoleGroupsCreated: series.mixedRoleGroupsCreated,
+    },
+  });
 
   const notes: Baseline["notes"] = {
     population: NOTES.population,
@@ -656,8 +516,6 @@ export const collectBaseline = async (
     notes.importedSignups = NOTES.importedSignups;
   }
 
-  const conversations = conversationRows[0];
-
   return {
     metadata: {
       schemaVersion: SCHEMA_VERSION,
@@ -668,33 +526,11 @@ export const collectBaseline = async (
       weekStartsOn: "monday",
       lookbackDays: options.lookbackDays,
       target: options.target,
-      staffExcludedCount,
+      staffExcludedCount: current.staffExcludedCount,
       missingCollectionDates: [...options.missingCollectionDates],
     },
-    series: bucketSeries(dailyDates, weekStarts, {
-      signups: signupRows.map((row) => row.dateCreated),
-      requestsCreated: requestRows.map((row) => new Date(row.dateCreated)),
-      mixedRoleGroupsCreated: groupRows.map((row) => row.dateCreated),
-    }),
-    current: {
-      countedUsers,
-      onboardedUsers,
-      searchOn: byRole(
-        searchOnRows.map((row) => ({ role: row.role, count: row._count._all })),
-      ),
-      liveSearch: byRole(liveSearchRows),
-      inCarpool: byRole(
-        inCarpoolRows.map((row) => ({
-          role: row.role,
-          count: row._count._all,
-        })),
-      ),
-      conversations: {
-        withMessages: Number(conversations?.withMessages ?? 0),
-        twoWay: Number(conversations?.twoWay ?? 0),
-      },
-      lastSeen,
-    },
+    series: bucketSeries(dailyDates, weekStarts, instantsFrom(instants)),
+    current: assembleCurrentState(current, now),
     notes,
   };
 };
@@ -883,7 +719,7 @@ export type RunResult = {
 
 const summarise = (baseline: Baseline, log: (line: string) => void) => {
   const { metadata, current, series } = baseline;
-  const roles = (counts: RoleCounts) =>
+  const roles = (counts: CurrentState["searchOn"]) =>
     `driver ${counts.DRIVER}, rider ${counts.RIDER}, viewer ${counts.VIEWER}`;
   const total = (metric: keyof SeriesCounts) =>
     series.daily.reduce((sum, point) => sum + point[metric], 0);

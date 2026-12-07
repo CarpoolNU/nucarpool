@@ -118,6 +118,10 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "user.admin.getAllUsers": "admin",
   "user.admin.getDateRange": "admin",
   "user.admin.getDashboardSeries": "admin",
+  // SCRUM-829: aggregate campaign series and export. Admin-only, like the
+  // dashboard they feed; a student must not read platform-wide counts.
+  "user.admin.getCampaignSeries": "admin",
+  "user.admin.getCampaignExport": "admin",
   "user.admin.getDashboardStats": "admin",
   "user.admin.updateUserPermission": "admin",
   // `admin` is the class, but the resolver additionally requires MANAGER —

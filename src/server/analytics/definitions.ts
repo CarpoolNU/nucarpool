@@ -115,6 +115,34 @@ export const ONBOARDED_USER: Prisma.UserWhereInput = {
 };
 
 // ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/**
+ * "Profile created": a counted user's `carpool_search`, dated by its
+ * `date_created` (SCRUM-829).
+ *
+ * The onboarding form's first save is what creates the row, so its creation
+ * date is the closest stored fact to "this person filled in a profile". Three
+ * limits, which the export states beside the number:
+ *
+ * - **Complete today, but only by circumstance.** No code path removes a
+ *   `carpool_search` row; one would go only with its user, by cascade, and
+ *   nothing removes a user. So the export labels this a historical series,
+ *   and that label must change if account deletion is ever built.
+ * - **One row per user** (a unique index on `userId`), so this counts people
+ *   who created a profile, not saves. Editing a profile never moves the date.
+ * - **The table is younger than the product.** `carpool_search` arrived in
+ *   November 2025 (`20251114072826_add_carpool_search_table`). A profile that
+ *   existed before then carries the date its row was written into the new
+ *   table, not the date it was first saved. Series that reach back past that
+ *   migration must not be read as growth.
+ */
+export const COUNTED_PROFILE: Prisma.CarpoolSearchWhereInput = {
+  user: COUNTED_USER,
+};
+
+// ---------------------------------------------------------------------------
 // Searches
 // ---------------------------------------------------------------------------
 
@@ -225,6 +253,17 @@ export const countedRequestSql = (
   return Prisma.sql`(${request}.fromUserId <> ${request}.toUserId AND ${countedUserSql(fromAlias)} AND ${countedUserSql(toAlias)})`;
 };
 
+/**
+ * Every counted request, as a `FROM … WHERE …` over a `request` aliased `r`,
+ * so a reader can select a date per row or a single `COUNT(*)` and the
+ * population is spelled once. The caller may append `AND r.<column> …`.
+ */
+export const COUNTED_REQUESTS_FROM_SQL: Prisma.Sql = Prisma.sql`
+  FROM request r
+  INNER JOIN user f ON f.id = r.fromUserId
+  INNER JOIN user t ON t.id = r.toUserId
+  WHERE ${countedRequestSql("r", "f", "t")}`;
+
 // ---------------------------------------------------------------------------
 // Conversations
 // ---------------------------------------------------------------------------
@@ -254,6 +293,47 @@ export const conversationHasRequestSql = (
   requestAlias: string,
 ): Prisma.Sql =>
   Prisma.sql`${Prisma.raw(requestAlias)}.id = ${Prisma.raw(conversationAlias)}.requestId`;
+
+/**
+ * A counted message: one sent by a counted user, in the conversation of a
+ * surviving counted request. A `FROM … WHERE …` over a `message` aliased `m`.
+ *
+ * This is the population both the two-way conversation count and the
+ * "messages sent" series read (SCRUM-829), so a thread the first counts as
+ * two-way is made of exactly the messages the second counts. The joins keep
+ * out a self-request's thread, a staff test thread, a staff account's reply
+ * and the retained orphan conversations ({@link conversationHasRequestSql}).
+ *
+ * **Surviving rows only.** `requests.delete` takes the conversation and every
+ * message with it, on decline and on withdrawal, so a day's count is a lower
+ * bound on what was sent that day and can fall in a later export. The opening
+ * message `requests.create` writes is counted: it is a message the sender
+ * wrote.
+ *
+ * The only column a reader may take from `m` is `m.dateCreated`, or a
+ * `COUNT`. No sender, conversation or body leaves the query.
+ *
+ * **`STRAIGHT_JOIN`, deliberately** (SCRUM-829). It is an inner join with the
+ * same rows; it only fixes the order. Left to itself MySQL drives from the
+ * users through requests and conversations, then makes one secondary-index
+ * lookup into `message` per conversation to fetch `dateCreated` and `userId`
+ * - a random read each, and the whole cost of the query. Measured on
+ * 600,000 synthetic messages, that plan took 4.7 s; scanning `message` once
+ * in order and joining outward by primary key took 2.5 s, and the date
+ * filter then applies before any join rather than after. No index can fix
+ * the first plan without a migration, so the join order is the lever.
+ * Results are identical, which `campaign.db.test.ts` and the baseline's
+ * database suite both check.
+ */
+export const COUNTED_MESSAGES_FROM_SQL: Prisma.Sql = Prisma.sql`
+  FROM message m
+  STRAIGHT_JOIN user u ON u.id = m.userId
+  STRAIGHT_JOIN conversation c ON c.id = m.conversationId
+  STRAIGHT_JOIN request r ON ${conversationHasRequestSql("c", "r")}
+  STRAIGHT_JOIN user rf ON rf.id = r.fromUserId
+  STRAIGHT_JOIN user rt ON rt.id = r.toUserId
+  WHERE ${countedUserSql("u")}
+    AND ${countedRequestSql("r", "rf", "rt")}`;
 
 // ---------------------------------------------------------------------------
 // Last seen
