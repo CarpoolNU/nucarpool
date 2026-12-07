@@ -135,22 +135,38 @@ describe("isInputRefusal", () => {
 describe("runWithClaim", () => {
   it("throws RateLimitedError and never runs the body on a refused claim", async () => {
     const run = jest.fn();
-    await expect(runWithClaim(refused(), run)).rejects.toBeInstanceOf(
-      RateLimitedError,
-    );
+    await expect(
+      runWithClaim(refused(), "POST_CREATE", run),
+    ).rejects.toBeInstanceOf(RateLimitedError);
     expect(run).not.toHaveBeenCalled();
   });
 
+  it.each([
+    // A handle claim is budgeted by the day, and a student refused one was
+    // told only "later" — the SCRUM-810 case.
+    ["HANDLE_CLAIM", "Try again in 24 hours."],
+    ["POST_CREATE", "Try again in an hour."],
+  ] as const)(
+    "tells a refused %s how long to wait, from its rule",
+    async (action, wait) => {
+      await expect(runWithClaim(refused(), action, jest.fn())).rejects.toThrow(
+        `You're doing that too often. ${wait}`,
+      );
+    },
+  );
+
   it("returns the body's value and keeps the charge on success", async () => {
     const claim = granted();
-    await expect(runWithClaim(claim, async () => "ok")).resolves.toBe("ok");
+    await expect(
+      runWithClaim(claim, "POST_CREATE", async () => "ok"),
+    ).resolves.toBe("ok");
     expect(claim.refund).not.toHaveBeenCalled();
   });
 
   it("keeps the charge when the body throws a domain refusal", async () => {
     const claim = granted();
     await expect(
-      runWithClaim(claim, async () => {
+      runWithClaim(claim, "POST_CREATE", async () => {
         throw new HandleTakenError();
       }),
     ).rejects.toBeInstanceOf(HandleTakenError);
@@ -163,7 +179,7 @@ describe("runWithClaim", () => {
     // every failed probe would hand that channel back.
     const claim = granted();
     await expect(
-      runWithClaim(claim, async () => {
+      runWithClaim(claim, "POST_CREATE", async () => {
         throw new TRPCError({
           code: "NOT_FOUND",
           cause: new ContentUnavailableError(),
@@ -177,7 +193,7 @@ describe("runWithClaim", () => {
     const claim = granted();
     const fault = new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
     await expect(
-      runWithClaim(claim, async () => {
+      runWithClaim(claim, "POST_CREATE", async () => {
         throw fault;
       }),
     ).rejects.toBe(fault);
@@ -191,7 +207,7 @@ describe("runWithClaim", () => {
       cause: new TextEmptyError("Post can't be empty."),
     });
     await expect(
-      runWithClaim(claim, async () => {
+      runWithClaim(claim, "POST_CREATE", async () => {
         throw refusal;
       }),
     ).rejects.toBe(refusal);
@@ -201,7 +217,7 @@ describe("runWithClaim", () => {
   it("refunds a non-Error throw", async () => {
     const claim = granted();
     await expect(
-      runWithClaim(claim, async () => {
+      runWithClaim(claim, "POST_CREATE", async () => {
         throw "boom";
       }),
     ).rejects.toBe("boom");

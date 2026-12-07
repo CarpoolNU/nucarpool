@@ -57,6 +57,32 @@ describe("readableError", () => {
     expect(readableError("{handle} is taken.")).toBe("{handle} is taken.");
   });
 
+  describe("a request that never reached the server", () => {
+    // The browser's own `TypeError` text, which tRPC passes through as the
+    // client error's message: Chromium, WebKit and Gecko in that order. None
+    // of them tells a student what happened or what to do (SCRUM-810).
+    it.each([
+      "Failed to fetch",
+      "Load failed",
+      "NetworkError when attempting to fetch resource.",
+    ])("replaces %p with a sentence about the connection", (message) => {
+      expect(readableError(message)).toBe(
+        "Couldn't reach CarpoolNU — check your connection and try again.",
+      );
+      // A form's failure is the same failure: the person did nothing wrong.
+      expect(readableError(message, "submission")).toBe(
+        "Couldn't reach CarpoolNU — check your connection and try again.",
+      );
+    });
+
+    it("leaves a service's sentence that merely mentions fetching alone", () => {
+      // Matched whole, so a refusal a service wrote is never mistaken for one.
+      expect(readableError("Failed to fetch the category list.")).toBe(
+        "Failed to fetch the category list.",
+      );
+    });
+  });
+
   describe("for a submission", () => {
     /**
      * What `posts.create` answered on 2026-12-02 with no category rows: the

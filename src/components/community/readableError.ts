@@ -31,6 +31,32 @@ const FALLBACK = {
 export type ErrorSource = keyof typeof FALLBACK;
 
 /**
+ * A request that never reached the server, whichever kind of request it was.
+ *
+ * **One sentence for both sources**, because neither fallback above is true
+ * of it: the link was fine and so was what the person entered.
+ */
+const UNREACHABLE =
+  "Couldn't reach CarpoolNU — check your connection and try again.";
+
+/**
+ * What each engine's `fetch` rejects with when the request does not get out —
+ * Chromium, WebKit, Gecko. tRPC's client error takes its message from that
+ * `TypeError` unchanged, so this is what a dropped connection put on screen
+ * (SCRUM-810).
+ *
+ * **Matched whole rather than by substring**, so a sentence a service wrote is
+ * never mistaken for one of these. The cost is that an engine rewording its
+ * message falls through to showing the browser's text again — the behaviour
+ * before this existed, rather than a wrong sentence.
+ */
+const NETWORK_FAILURE_MESSAGES: ReadonlySet<string> = new Set([
+  "Failed to fetch",
+  "Load failed",
+  "NetworkError when attempting to fetch resource.",
+]);
+
+/**
  * Whether a message is serialized JSON rather than prose.
  *
  * **Any JSON array or object counts, not only a list of Zod issues.** The bar
@@ -70,5 +96,6 @@ export const readableError = (
   source: ErrorSource = "request",
 ): string | null => {
   if (message === null || message === undefined) return null;
+  if (NETWORK_FAILURE_MESSAGES.has(message.trim())) return UNREACHABLE;
   return isSerialized(message) ? FALLBACK[source] : message;
 };

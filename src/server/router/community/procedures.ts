@@ -194,7 +194,7 @@ const enforceBudget = async <TResult extends NextResult>(
     logRateLimited({ path: procedure.path, type: procedure.type, action });
   }
   try {
-    return await runWithClaim(claim, async () => {
+    return await runWithClaim(claim, action, async () => {
       const result = await next();
       if (!result.ok) {
         throw result.error;

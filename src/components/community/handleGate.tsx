@@ -30,7 +30,8 @@ import { useState } from "react";
 import { parseHandle } from "../../server/community/identity/domain/handle";
 import { DomainError } from "../../server/community/shared/errors";
 import { trpc } from "../../utils/trpc";
-import { ErrorNote } from "./shell";
+import { readableError } from "./readableError";
+import { ErrorNote, LoadFailed } from "./shell";
 
 export const HandleGate = ({
   reason,
@@ -121,3 +122,35 @@ export const HandleGate = ({
     </section>
   );
 };
+
+/**
+ * What a page draws where the gate would go, when `profiles.me` failed.
+ *
+ * **The gate is for `null`, and only `null`** (SCRUM-810). `profiles.me`
+ * answers `null` for a student with no handle; `undefined` means the answer has
+ * not arrived — still loading, paused offline, or failed. The pages used to
+ * draw the gate on `!me.data`, which reads all four the same way, so a member
+ * whose request dropped was asked to choose the handle they already have, with
+ * no way to ask again short of a reload. This is the failed case's own state:
+ * it says the check failed, and retries it.
+ *
+ * **A failure with data in hand is not this.** React Query keeps the last
+ * answer when a refetch fails, so a page that holds a profile goes on using it;
+ * callers reach this only through `me.data === undefined`.
+ */
+export const MembershipLoadFailed = ({
+  me,
+}: {
+  me: {
+    error: { message: string } | null;
+    isFetching: boolean;
+    refetch: () => Promise<unknown>;
+  };
+}) => (
+  <LoadFailed
+    heading="Couldn't check your handle"
+    message={readableError(me.error?.message)}
+    busy={me.isFetching}
+    onRetry={() => void me.refetch()}
+  />
+);
