@@ -44,7 +44,7 @@
  * reason.
  */
 
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AdminData from "./AdminData";
 import { trpcSpies, resetTrpcSpies } from "../../testing/trpcHarness";
@@ -58,10 +58,26 @@ import {
   buildUserCountsCSV,
 } from "../../utils/adminDashboardCsv";
 import { averagePerGroup, percentOf } from "../../utils/adminQuickStats";
-import type { AdminSupplyRow } from "../../utils/types";
+import {
+  buildCampaignCurrentStateCSV,
+  buildCampaignDailyCSV,
+  buildCampaignWeeklyCSV,
+  buildMetricDefinitionsCSV,
+} from "../../utils/campaignExportCsv";
+import {
+  defaultSelection,
+  rangeForSelection,
+  weekAxis,
+} from "../../utils/campaignWeekRange";
+import { zoneMidnight } from "../../server/analytics/easternCalendar";
+import type {
+  AdminCampaignExport,
+  AdminCampaignSeries,
+  AdminSupplyRow,
+} from "../../utils/types";
 
 /** Set per test, one entry per procedure. */
-let behaviour: Record<string, () => Promise<unknown>>;
+let behaviour: Record<string, (input?: unknown) => Promise<unknown>>;
 
 /**
  * The three procedure paths, named once so a count assertion and the mock spec
@@ -69,7 +85,12 @@ let behaviour: Record<string, () => Promise<unknown>>;
  */
 const DATE_RANGE_PATH = "user.admin.getDateRange";
 const STATS_PATH = "user.admin.getDashboardStats";
-const SERIES_PATH = "user.admin.getDashboardSeries";
+/** The growth chart's query (SCRUM-829). */
+const SERIES_PATH = "user.admin.getCampaignSeries";
+/** Fetched only by Download Data, for the legacy `line_chart` CSV. */
+const LEGACY_SERIES_PATH = "user.admin.getDashboardSeries";
+/** Fetched only by Download Data, for the campaign files. */
+const EXPORT_PATH = "user.admin.getCampaignExport";
 
 /** Fetches the client actually ran, counted from inside it. */
 const callCount = (path: string) => trpcSpies(path).queryFn.mock.calls.length;
@@ -99,7 +120,15 @@ jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.admin.getDateRange": { query: () => behaviour.dateRange() },
     "user.admin.getDashboardStats": { query: () => behaviour.stats() },
-    "user.admin.getDashboardSeries": { query: () => behaviour.series() },
+    "user.admin.getCampaignSeries": {
+      query: (input: unknown) => behaviour.series(input),
+    },
+    "user.admin.getDashboardSeries": {
+      query: (input: unknown) => behaviour.legacySeries(input),
+    },
+    "user.admin.getCampaignExport": {
+      query: (input: unknown) => behaviour.campaignExport(input),
+    },
   }),
 );
 
@@ -240,7 +269,8 @@ const STATS = {
   },
 };
 
-const SERIES = {
+/** The legacy series, which now feeds only the `line_chart` CSV. */
+const LEGACY_SERIES = {
   weekLabels: [MIN_DATE, MAX_DATE],
   signupCount: [1, 3],
   groupCounts: [1, 2],
@@ -249,11 +279,80 @@ const SERIES = {
   riderRequestCount: [0, 1],
 };
 
+const counts = (base: number) => ({
+  signups: base,
+  profilesCreated: base + 1,
+  requestsCreated: base + 2,
+  mixedRoleGroupsCreated: base + 3,
+  messagesSent: base + 4,
+});
+
+const CAMPAIGN_SERIES: AdminCampaignSeries = {
+  daily: [
+    {
+      date: "2026-01-05",
+      complete: true,
+      counts: counts(1),
+      cumulative: counts(11),
+    },
+  ],
+  weekly: [
+    {
+      weekStart: "2026-01-05",
+      weekEnd: "2026-01-11",
+      daysInRange: 7,
+      complete: true,
+      counts: counts(1),
+      cumulative: counts(11),
+    },
+  ],
+};
+
+const CAMPAIGN_EXPORT: AdminCampaignExport = {
+  metadata: {
+    capturedAt: "2026-02-03T15:00:00.000Z",
+    collectionDate: "2026-02-03",
+    timezone: "America/New_York",
+    weekStartsOn: "monday",
+    definitionsVersion: 1,
+    startDate: "2026-01-05",
+    endDate: "2026-02-03",
+    staffExcludedCount: 2,
+  },
+  series: CAMPAIGN_SERIES,
+  current: {
+    countedUsers: 9,
+    onboardedUsers: 7,
+    searchOn: { DRIVER: 3, RIDER: 4, VIEWER: 1 },
+    liveSearch: { DRIVER: 2, RIDER: 3, VIEWER: 0 },
+    inCarpool: { DRIVER: 1, RIDER: 2, VIEWER: 0 },
+    conversations: { withMessages: 5, twoWay: 2 },
+    lastSeen: {
+      under1Day: 1,
+      days1To7: 1,
+      days7To14: 1,
+      days14To30: 1,
+      lapsed: 2,
+      beyondMaxAge: 0,
+      noSession: 3,
+    },
+  },
+};
+
 const resolving = () => ({
   dateRange: async () => ({ minDate: MIN_DATE, maxDate: MAX_DATE }),
   stats: async () => STATS,
-  series: async () => SERIES,
+  series: async () => CAMPAIGN_SERIES,
+  legacySeries: async () => LEGACY_SERIES,
+  campaignExport: async () => CAMPAIGN_EXPORT,
 });
+
+/** The range the dashboard asks for on load: the latest 52 weeks it can show. */
+const expectedInitialRange = () => {
+  const now = new Date();
+  const axis = weekAxis(MIN_DATE, now);
+  return rangeForSelection(axis, defaultSelection(axis), now);
+};
 
 const renderDashboard = () =>
   render(
@@ -391,29 +490,35 @@ describe("AdminData when a dashboard query fails", () => {
 });
 
 /**
- * The "Download Data" button zips seven CSVs - `buildLineChartCSV`,
+ * The "Download Data" button zips the seven legacy CSVs - `buildLineChartCSV`,
  * `buildUserCountsCSV`, `buildDaysFrequencyCSV`, `buildQuickStatsCSV`,
- * `buildSupplyByCityCSV`, `buildRequestFunnelCSV` and `buildDaysByWeekdayCSV`
- * - all built in `../../utils/adminDashboardCsv`, which keeps them
- * unit-testable on their own (see `adminDashboardCsv.test.ts`). This renders
- * the real component against mocked queries (same harness as
- * `AdminData.queryError.test.tsx`), clicks the button, and checks each
- * `zip.file(...)` call against the same builder functions called directly on
- * the fixture — proving the wiring, not the formatting logic, which is
- * already covered elsewhere.
+ * `buildSupplyByCityCSV`, `buildRequestFunnelCSV` and `buildDaysByWeekdayCSV`,
+ * under their old names, from the builders `adminDashboardCsv.test.ts` pins -
+ * and, since SCRUM-829, five files beside them: the campaign weekly, daily
+ * and current-state files, `metric_definitions.csv` and `export_manifest.csv`.
+ * This renders the real component against mocked queries, clicks the button,
+ * and checks each `zip.file(...)` call against the same builder called
+ * directly on the fixture: the wiring, not the formatting.
  */
 describe("AdminData's Download Data button", () => {
-  it("zips the seven CSVs the extracted builders produce for the rendered stats/series", async () => {
+  const download = async () => {
     renderDashboard();
-
     const button = await screen.findByRole("button", {
       name: "Download Data",
     });
-
     await act(async () => {
       button.click();
     });
+  };
 
+  const fileNamed = (pattern: RegExp): string => {
+    const call = mockZipFile.mock.calls.find(([name]) => pattern.test(name));
+    if (!call) throw new Error(`no zip file matching ${pattern}`);
+    return call[1];
+  };
+
+  it("zips the seven legacy CSVs exactly as the legacy builders write them", async () => {
+    await download();
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
     const expectedQuickStatsCSV = buildQuickStatsCSV({
@@ -438,7 +543,7 @@ describe("AdminData's Download Data button", () => {
 
     expect(mockZipFile).toHaveBeenCalledWith(
       expect.stringMatching(/^line_chart_.*\.csv$/),
-      buildLineChartCSV(SERIES),
+      buildLineChartCSV(LEGACY_SERIES),
     );
     expect(mockZipFile).toHaveBeenCalledWith(
       expect.stringMatching(/^user_counts_.*\.csv$/),
@@ -464,12 +569,183 @@ describe("AdminData's Download Data button", () => {
       expect.stringMatching(/^days_by_weekday_.*\.csv$/),
       buildDaysByWeekdayCSV(STATS.daysByWeekday),
     );
-    expect(mockZipFile).toHaveBeenCalledTimes(7);
+
+    // Each legacy name is still `<stem>_<date>.csv`, unchanged.
+    const legacyNames = mockZipFile.mock.calls
+      .map(([name]) => name as string)
+      .filter((name) => !/^(campaign_|metric_|export_)/.test(name));
+    expect(legacyNames).toHaveLength(7);
+    for (const name of legacyNames) {
+      expect(name).toMatch(/^[a-z_]+_\d+_\d+_\d+\.csv$/);
+    }
 
     expect(mockSaveAs).toHaveBeenCalledWith(
       "zip-blob-content",
-      expect.stringMatching(/^all_data_.*\.zip$/),
+      expect.stringMatching(/^all_data_.*_\d{6}\.zip$/),
     );
+  });
+
+  it("adds the campaign files, the definitions and the manifest beside them", async () => {
+    await download();
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+
+    expect(fileNamed(/^campaign_weekly_series\.csv$/)).toBe(
+      buildCampaignWeeklyCSV(CAMPAIGN_EXPORT.series),
+    );
+    expect(fileNamed(/^campaign_daily_series\.csv$/)).toBe(
+      buildCampaignDailyCSV(CAMPAIGN_EXPORT.series),
+    );
+    expect(fileNamed(/^campaign_current_state\.csv$/)).toBe(
+      buildCampaignCurrentStateCSV(CAMPAIGN_EXPORT),
+    );
+    expect(fileNamed(/^metric_definitions\.csv$/)).toBe(
+      buildMetricDefinitionsCSV(),
+    );
+    expect(mockZipFile).toHaveBeenCalledTimes(12);
+  });
+
+  it("records every file's definitions and collection time in the manifest", async () => {
+    await download();
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+
+    const manifest = fileNamed(/^export_manifest\.csv$/).split("\n");
+    const zipped = mockZipFile.mock.calls
+      .map(([name]) => name as string)
+      .filter((name) => name !== "export_manifest.csv");
+    // A row per other file, keyed by its exact name in the zip.
+    expect(
+      manifest
+        .slice(1)
+        .map((row) => row.split(",")[0])
+        .sort(),
+    ).toEqual(zipped.sort());
+
+    const row = (pattern: RegExp) =>
+      manifest.find((line) => pattern.test(line.split(",")[0]))!.split(",");
+    // The campaign files: shared definitions, the server's capture time, the range.
+    expect(row(/^campaign_weekly_series/)).toEqual(
+      expect.arrayContaining([
+        "shared",
+        "1",
+        CAMPAIGN_EXPORT.metadata.capturedAt,
+        "2026-01-05 to 2026-02-03",
+      ]),
+    );
+    // A legacy snapshot: legacy definitions, read when the dashboard loaded,
+    // and no date range, because none applies to it.
+    const userCounts = row(/^user_counts_/);
+    expect(userCounts[2]).toBe("legacy");
+    expect(userCounts[4]).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+    expect(userCounts[6]).toBe("not applicable");
+  });
+
+  it("reads every file fresh at the click, and nothing for the export before it", async () => {
+    renderDashboard();
+    await screen.findByRole("button", { name: "Download Data" });
+
+    // Nothing in the export is fetched until the button is pressed.
+    expect(callCount(LEGACY_SERIES_PATH)).toBe(0);
+    expect(callCount(EXPORT_PATH)).toBe(0);
+    const statsReadsOnLoad = callCount(STATS_PATH);
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Download Data" }).click();
+    });
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+
+    const range = expectedInitialRange();
+    expect(trpcSpies(EXPORT_PATH).queryFn).toHaveBeenCalledWith(
+      range,
+      expect.anything(),
+    );
+    // The legacy file covers the same weeks, as the instants its own
+    // procedure takes.
+    expect(trpcSpies(LEGACY_SERIES_PATH).queryFn).toHaveBeenCalledWith(
+      {
+        start: zoneMidnight(range.startDate),
+        end: zoneMidnight(range.endDate),
+      },
+      expect.anything(),
+    );
+
+    // The legacy snapshot files are read again at the click, not taken
+    // from the page-load cache.
+    expect(callCount(STATS_PATH)).toBe(statsReadsOnLoad + 1);
+
+    // A second export goes back to the server rather than the cache.
+    await act(async () => {
+      screen.getByRole("button", { name: "Download Data" }).click();
+    });
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(2));
+    expect(callCount(EXPORT_PATH)).toBe(2);
+  });
+
+  it("says so and saves nothing when the export cannot be read", async () => {
+    behaviour.campaignExport = async () => {
+      throw new Error("UNAUTHORIZED");
+    };
+
+    await download();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The export could not be prepared.",
+    );
+    expect(mockSaveAs).not.toHaveBeenCalled();
+    // The dashboard itself is still there.
+    expect(
+      screen.getByRole("button", { name: "Download Data" }),
+    ).toBeInTheDocument();
+  });
+});
+
+/**
+ * SCRUM-829: the range must not look as though it filters the snapshots.
+ * The slider sits inside the historical panel with the chart, and the
+ * snapshots sit under their own heading that says the range does not touch
+ * them and when they were read.
+ */
+describe("AdminData's historical and current-state sections", () => {
+  it("asks the chart for the latest 52 weeks on load", async () => {
+    renderDashboard();
+    await screen.findByText("line chart");
+
+    expect(trpcSpies(SERIES_PATH).queryFn).toHaveBeenCalledWith(
+      expectedInitialRange(),
+      expect.anything(),
+    );
+  });
+
+  it("keeps the slider and the chart together, in the historical panel", async () => {
+    renderDashboard();
+    const historical = await screen.findByRole("region", {
+      name: "Historical: growth over time",
+    });
+
+    expect(within(historical).getAllByRole("slider")).toHaveLength(2);
+    expect(within(historical).getByText("line chart")).toBeInTheDocument();
+    expect(historical).toHaveTextContent(
+      /date range applies only to this chart/,
+    );
+  });
+
+  it("puts every snapshot under a heading that says the range does not affect it", async () => {
+    renderDashboard();
+    const current = await screen.findByRole("region", {
+      name: "Current snapshot",
+    });
+
+    expect(current).toHaveTextContent(/not affected by the date range/);
+    expect(current).toHaveTextContent(/legacy definitions/);
+    expect(current).toHaveTextContent(/^Current snapshotAs of /);
+    for (const text of [
+      "user counts chart",
+      "days chart",
+      "weekday table with 7 days",
+      "supply chart with 2 rows",
+    ]) {
+      expect(within(current).getByText(text)).toBeInTheDocument();
+    }
+    expect(within(current).queryAllByRole("slider")).toHaveLength(0);
   });
 });
 
