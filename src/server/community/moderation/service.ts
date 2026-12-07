@@ -1,6 +1,5 @@
 import { requireModerator, type CommunityActor, type Member } from "../actor";
 import type {
-  ContentTargetHider,
   ContentTargetReader,
   ContentThreadLocator,
   TargetType,
@@ -59,12 +58,38 @@ import {
  * insert does not depend on the target still being visible, and the unique
  * `(reporterId, targetType, targetId)` triple — not a prior read — decides
  * whether the report is new.
+ *
+ * **The threshold is evaluated on every filing, an amend included**
+ * (SCRUM-808). The insert commits on its own, before the hide, so a hide that
+ * fails leaves the threshold's report stored over a visible target. The
+ * reporter's retry is then an amend, and if only a new report counted, nothing
+ * would hide the target until another distinct reporter arrived. A re-count
+ * that finds the target already past the threshold and already hidden moves
+ * no row, because the hide is guarded on `hiddenAt IS NULL`.
+ *
+ * **The count and the hide run in one transaction, after `lockTarget`, the
+ * way a moderator's review does** (SCRUM-808). As two autocommits, a
+ * moderator could dismiss one of the reports between them: the dismissal's
+ * restore found nothing hidden, the hide landed afterwards, and the content
+ * stayed down over a dismissed report the veto never saw. Under the lock the
+ * filing and the review take turns. If the review goes first, the count
+ * sees its `DISMISSED` and the veto holds. If the filing goes first, the
+ * review finds the target hidden by the threshold and restores it. The insert
+ * stays outside, for the reason above: the report must land whatever happens
+ * to the hide.
+ *
+ * A conditional hide (`... AND NOT EXISTS` a dismissed report) was the other
+ * way to close the race, and it was not taken. That `UPDATE` can lock the
+ * target's row and then wait on the report rows, which is the opposite order
+ * to a review's, so the two could deadlock. It would also put report SQL
+ * inside `content`.
  */
 export class ReportService {
   constructor(
     private readonly reports: ReportRepository,
     private readonly targets: ContentTargetReader,
-    private readonly hider: ContentTargetHider,
+    /** The auto-hide's transaction; the same one a review runs in. */
+    private readonly transactions: ReviewTransactions,
     private readonly host: CommunityHostPort,
   ) {}
 
@@ -93,7 +118,7 @@ export class ReportService {
       throw new ContentUnavailableError();
     }
 
-    const outcome = await this.reports.upsert({
+    await this.reports.upsert({
       reporterId: actor.userId,
       reportedUserId: target.authorId,
       targetType: input.targetType,
@@ -104,22 +129,16 @@ export class ReportService {
       dateCreated: this.host.now(),
     });
 
-    // Only a new report can move the count of distinct reporters. An update
-    // changes the reason and the message and nothing the threshold reads, so
-    // re-counting would be a query that can only return the same answer.
-    if (outcome === "created") {
-      const counts = await this.reports.countsFor(
-        input.targetType,
-        input.targetId,
-      );
+    await this.transactions.run(async ({ reports, hider }) => {
+      // First, so the count below waits for any review of this target to
+      // commit. The count is the transaction's first plain `SELECT`, so its
+      // REPEATABLE READ snapshot is taken after the lock was granted.
+      await reports.lockTarget(input.targetType, input.targetId);
+      const counts = await reports.countsFor(input.targetType, input.targetId);
       if (shouldAutoHide(counts)) {
-        await this.hider.hide(
-          input.targetType,
-          input.targetId,
-          this.host.now(),
-        );
+        await hider.hide(input.targetType, input.targetId, this.host.now());
       }
-    }
+    });
 
     return { acknowledged: true };
   }

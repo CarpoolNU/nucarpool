@@ -137,10 +137,12 @@ const build = async () => {
 
   // Filed through the service, so the stored row is the one a real report
   // produces rather than one the test shaped.
-  await new ReportService(reports, contentTargets, contentTargets, host).create(
-    REPORTER,
-    { targetType: "POST", targetId: post.id, reason: "SPAM" },
-  );
+  await new ReportService(
+    reports,
+    contentTargets,
+    new FakeReviewTransactions({ reports, posts, comments, host }),
+    host,
+  ).create(REPORTER, { targetType: "POST", targetId: post.id, reason: "SPAM" });
 
   const community: Pick<CommunityServices, "profiles" | "moderation"> = {
     profiles: new ProfileService(profileRepo, host),
