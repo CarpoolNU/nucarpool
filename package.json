@@ -10,7 +10,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint \"src/**/*.{ts,tsx,js,jsx}\" --max-warnings=0",
+    "lint": "eslint \"src/**/*.{ts,tsx,js,jsx}\" \"e2e/**/*.{ts,tsx,js,jsx}\" \"scripts/**/*.{ts,tsx,js,jsx}\" --max-warnings=0",
     "check:env": "node scripts/check-env-contract.js",
     "check:amplify": "node scripts/check-env-contract.js --amplify",
     "check:format": "prettier --check .",

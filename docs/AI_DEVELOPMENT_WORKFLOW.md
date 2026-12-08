@@ -229,7 +229,7 @@ Step 14 of the lifecycle is "inspect CI", and what there is to inspect is not un
 
 | Check           | Trigger                                  | What it runs                                                          |
 | --------------- | ---------------------------------------- | --------------------------------------------------------------------- |
-| `lint`          | PR + push to `main`                      | `eslint --max-warnings=0` over `src/`                                 |
+| `lint`          | PR + push to `main`                      | `eslint --max-warnings=0` over `src/`, `e2e/` and `scripts/`          |
 | `tsc`           | PR + push to `main`                      | Type check                                                            |
 | `test`          | PR + push to `main`                      | Jest, mocks only, in three timezones                                  |
 | `test-db`       | PR + push to `main`                      | The database suite against a disposable MySQL, in three timezones     |
