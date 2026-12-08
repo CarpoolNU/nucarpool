@@ -1,27 +1,10 @@
 import { adminRouter, router } from "../createRouter";
 import { z } from "zod";
-import {
-  Permission,
-  ReportStatus,
-  RequestStatus,
-  Role,
-  Status,
-} from "@prisma/client";
+import { Permission, ReportStatus, Role } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
-import { addWeeks, startOfWeek } from "date-fns";
-import {
-  buildLineChartData,
-  generateWeekLabels,
-  MAX_DASHBOARD_WEEKS,
-  summariseConversations,
-  summariseSupplyByCity,
-  summariseUsers,
-  weeksSpanned,
-} from "../../adminDataUtils";
-import { AdminSupplyQueryRow, AdminUserRow } from "../../../utils/types";
+import { MAX_DASHBOARD_WEEKS, weeksSpanned } from "../../adminDataUtils";
 import { AdminAuditAction, writeAuditLog } from "../../adminAuditLog";
 import { parseConversationSnapshot } from "../../reportSnapshot";
-import { coopIsLiveSql } from "../../db/coopLiveness";
 // "A carpool" for dashboard purposes, shared with the analytics baseline so the
 // two cannot disagree about what one is (SCRUM-824).
 import { MIXED_ROLE_GROUP } from "../../analytics/definitions";
@@ -30,6 +13,14 @@ import {
   collectCampaignExport,
   collectCampaignSeries,
 } from "../../analytics/campaign";
+import {
+  assembleDashboardSeries,
+  assembleDashboardStats,
+  dashboardSeriesQueries,
+  dashboardStatsQueries,
+  readConcurrently,
+} from "../../analytics/dashboardLegacy";
+import { collectReportDataset } from "../../analytics/reportDataset";
 
 /** How many rows one `getAuditLog` page carries. Static — there is no
  * client-supplied `limit`, unlike `getReports`, because nothing needs a
@@ -347,53 +338,12 @@ export const adminDataRouter = router({
   getDashboardSeries: adminRouter
     .input(dashboardWindow)
     .query(async ({ ctx, input }) => {
-      const weekLabels = generateWeekLabels([input.start, input.end]);
-      const dateCreated = {
-        gte: startOfWeek(input.start),
-        lt: addWeeks(startOfWeek(input.end), 1),
-      };
-
-      const [users, groups, requests] = await Promise.all([
-        ctx.prisma.user.findMany({
-          where: { email: { not: null }, dateCreated },
-          select: { dateCreated: true },
-        }),
-        ctx.prisma.carpoolGroup.findMany({
-          where: { ...MIXED_ROLE_GROUP, dateCreated },
-          select: { dateCreated: true },
-        }),
-        ctx.prisma.request.findMany({
-          where: { dateCreated },
-          select: {
-            dateCreated: true,
-            fromUser: {
-              select: {
-                carpoolSearches: { select: { role: true }, ...FIRST_SEARCH },
-              },
-            },
-          },
-        }),
-      ]);
-
-      // The sender's role *today*: a Request row does not record the role it
-      // was sent under. See `buildLineChartData`.
-      const requestsByRole = (role: Role) =>
-        requests.filter(
-          (request) =>
-            (request.fromUser.carpoolSearches[0]?.role ?? Role.VIEWER) === role,
-        );
-
-      return {
-        weekLabels,
-        ...buildLineChartData(
-          users,
-          groups,
-          requests,
-          requestsByRole(Role.DRIVER),
-          requestsByRole(Role.RIDER),
-          weekLabels,
-        ),
-      };
+      // The reads live in `analytics/dashboardLegacy.ts` (SCRUM-832), so the
+      // report export can run the very same queries inside one transaction.
+      const rows = await readConcurrently(
+        dashboardSeriesQueries(ctx.prisma, input),
+      );
+      return assembleDashboardSeries(rows, input);
     }),
 
   /**
@@ -431,6 +381,33 @@ export const adminDataRouter = router({
     ),
 
   /**
+   * Everything one Data-tab export holds, read in **one** transaction
+   * (SCRUM-832): the campaign export above, the legacy snapshot
+   * `getDashboardStats` returns and, when asked for, the legacy series
+   * `getDashboardSeries` returns for the same range. The PDF report and
+   * every CSV in a download are built from one call, so a number in the PDF
+   * cannot differ from its CSV cell.
+   *
+   * `legacySeries: false` is the empty-database case: the dashboard then has
+   * no slider, and the legacy `line_chart` CSV has always been its header
+   * row alone.
+   *
+   * Aggregates only, read-only, through `analytics/reportDataset.ts`.
+   */
+  getReportDataset: adminRouter
+    .input(
+      z.object({ range: campaignRange, legacySeries: z.boolean() }).strict(),
+    )
+    .query(({ ctx, input }) =>
+      collectReportDataset(
+        ctx.prisma,
+        input.range,
+        input.legacySeries,
+        new Date(),
+      ),
+    ),
+
+  /**
    * The dashboard's date-independent aggregates: the user-counts matrix, the
    * days-working frequency, the drivers and riders available on each weekday,
    * carpool membership, conversation statistics and the
@@ -448,155 +425,11 @@ export const adminDataRouter = router({
    * whose driver has no request of their own; see `RequestFunnel`.
    */
   getDashboardStats: adminRouter.query(async ({ ctx }) => {
-    const [
-      users,
-      groupCount,
-      totalConversationCount,
-      messageCounts,
-      requestsSent,
-      requestsAccepted,
-      ridersInGroup,
-      supplyByCity,
-    ] = await Promise.all([
-      ctx.prisma.user.findMany({
-        where: { email: { not: null } },
-        select: {
-          isOnboarded: true,
-          carpoolSearches: {
-            select: {
-              role: true,
-              status: true,
-              daysWorking: true,
-              carpoolId: true,
-            },
-            ...FIRST_SEARCH,
-          },
-        },
-      }),
-      ctx.prisma.carpoolGroup.count({ where: MIXED_ROLE_GROUP }),
-      ctx.prisma.conversation.count(),
-      // Aggregated in MySQL: one row per conversation that has messages, and
-      // no message row or body crosses the client boundary.
-      ctx.prisma.message.groupBy({
-        by: ["conversationId"],
-        _count: { _all: true },
-      }),
-      ctx.prisma.request.count(),
-      ctx.prisma.request.count({
-        where: { status: RequestStatus.ACCEPTED },
-      }),
-      // One `CarpoolSearch` per user, so this counts distinct users.
-      ctx.prisma.carpoolSearch.count({
-        where: { role: Role.RIDER, carpoolId: { not: null } },
-      }),
-      // Grouped in MySQL, one row per distinct city, because Prisma's
-      // `groupBy` cannot group by a column on a related table.
-      //
-      // The population is a user with an email whose search is ACTIVE, whose
-      // role is DRIVER or RIDER, and **whose co-op is live**. VIEWERs are
-      // about a third of production and are not demand. `LEFT JOIN location`
-      // and `COALESCE` keep a search whose home location is missing or has no
-      // city in the totals as `Unknown` rather than dropping it.
-      //
-      // `coopIsLiveSql` is the same predicate `buildCandidateWhere` applies,
-      // shared so this chart and the match pool cannot disagree about who is
-      // live (SCRUM-631, extended by SCRUM-699 to reject an `end_date` beyond
-      // `coopYearBounds`). It is the reason the rows no longer sum to
-      // `summariseUsers`' `driverAO + driverANO` and
-      // `riderAO + riderANO`: those quadrants are an *onboarding* breakdown
-      // of stored `status` and deliberately keep counting ended co-ops, since
-      // "how many accounts are switched on" is a different question from
-      // "who could be matched today". This chart answers the second, which is
-      // what it is read for — it tells ops where drivers are short, and a
-      // city whose riders graduated in 2024 is not a shortage.
-      //
-      // On production (2026-10-27) this query's own population went from
-      // 1,597 rows to 466. That is not the same pair as the candidate-pool
-      // figures in `coopLiveness.ts` and `CANDIDATE_LIMIT`, and the gap is
-      // the join above: this one takes any user with an email, where the
-      // candidate query takes `user.isOnboarded`. Quoting one as the other is
-      // the mistake the `staging`-for-production note on `candidateLimit-
-      // Warning` records in its own form.
-      //
-      // SCRUM-633 moved it again, and this chart is where that change is most
-      // visible: excluding a dateless `end_date` takes the population from
-      // **467 rows to 325** and open seats from **65 to 58** (measured
-      // 2026-10-29). The 142 rows that leave are 138 riders and 4 drivers, and
-      // **not one of them has signed in within 120 days** — the most recent
-      // sign-in in that cohort is about nine months old. They were counted as
-      // demand in whichever city they sit, which is exactly the "a city whose
-      // riders graduated in 2024 is not a shortage" failure this chart's
-      // liveness rule exists to prevent; they were escaping it only because a
-      // null cannot be compared. Expect the chart to read lower after this
-      // ships, and note that the drop is removed noise rather than lost data.
-      //
-      // `seats_avail` is what is left of the driver's seats - `reserveSeat`
-      // decrements it - so the sum is open seats already, and `> 0` only
-      // guards against a negative value pulling a city's total down. The
-      // counts are cast to SIGNED because MySQL returns COUNT as a BigInt and
-      // SUM as a Decimal, neither of which is a plain number.
-      //
-      // Raw SQL bypasses Prisma's field mapping: `seats_avail` is mapped,
-      // `userId`, `homeLocationId`, `role` and `status` are not.
-      ctx.prisma.$queryRaw<
-        {
-          city: string;
-          drivers: bigint;
-          riders: bigint;
-          openSeats: bigint;
-        }[]
-      >`
-          SELECT
-            LOWER(TRIM(COALESCE(l.city, ''))) AS city,
-            CAST(SUM(cs.role = ${Role.DRIVER}) AS SIGNED) AS drivers,
-            CAST(SUM(cs.role = ${Role.RIDER}) AS SIGNED) AS riders,
-            CAST(
-              SUM(CASE WHEN cs.role = ${Role.DRIVER} AND cs.seats_avail > 0
-                THEN cs.seats_avail ELSE 0 END) AS SIGNED
-            ) AS openSeats
-          FROM carpool_search cs
-          INNER JOIN user u ON u.id = cs.userId AND u.email IS NOT NULL
-          LEFT JOIN location l ON l.id = cs.homeLocationId
-          WHERE cs.status = ${Status.ACTIVE}
-            AND cs.role IN (${Role.DRIVER}, ${Role.RIDER})
-            AND ${coopIsLiveSql("cs")}
-          GROUP BY LOWER(TRIM(COALESCE(l.city, '')))
-        `,
-    ]);
-
-    const rows: AdminUserRow[] = users.map((user) => {
-      const search = user.carpoolSearches[0];
-      return {
-        isOnboarded: user.isOnboarded,
-        role: search?.role ?? Role.VIEWER,
-        status: search?.status ?? Status.INACTIVE,
-        daysWorking: search?.daysWorking ?? "",
-        carpoolId: search?.carpoolId ?? null,
-      };
-    });
-
-    const { userCounts, daysFrequency, daysByWeekday, membership } =
-      summariseUsers(rows);
-
-    const supplyRows: AdminSupplyQueryRow[] = supplyByCity.map((row) => ({
-      city: row.city,
-      drivers: Number(row.drivers),
-      riders: Number(row.riders),
-      openSeats: Number(row.openSeats),
-    }));
-
-    return {
-      userCounts,
-      daysFrequency,
-      daysByWeekday,
-      supplyByCity: summariseSupplyByCity(supplyRows),
-      groups: { groupCount, ...membership },
-      conversations: summariseConversations(
-        totalConversationCount,
-        messageCounts.map((group) => group._count._all),
-      ),
-      requestFunnel: { requestsSent, requestsAccepted, ridersInGroup },
-    };
+    // Concurrent and outside a transaction, as it has always been; the
+    // reads are in `analytics/dashboardLegacy.ts` (SCRUM-832), shared with
+    // the report export, which runs them in one transaction instead.
+    const rows = await readConcurrently(dashboardStatsQueries(ctx.prisma));
+    return assembleDashboardStats(rows);
   }),
 
   updateUserPermission: adminRouter

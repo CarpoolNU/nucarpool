@@ -19,6 +19,7 @@ import {
   instantsFrom,
   MAX_LOOKBACK_DAYS,
   readInOneTransaction,
+  type Resolved,
   SERIES_METRICS,
   type SeriesMetric,
   seriesCountQueries,
@@ -252,6 +253,12 @@ export const collectCampaignSeries = async (
   );
 };
 
+type CampaignExportRows = {
+  [K in keyof ReturnType<typeof campaignExportQueries>]: Resolved<
+    ReturnType<typeof campaignExportQueries>[K]
+  >;
+};
+
 export type CampaignExport = {
   metadata: {
     /** When the reads began, ISO UTC. Every number below is as of then. */
@@ -281,12 +288,34 @@ export const collectCampaignExport = async (
   now: Date,
 ): Promise<CampaignExport> => {
   const plan = campaignPlan(range, now);
-  const { instants, before, current } = await readInOneTransaction(prisma, {
-    instants: seriesInstantQueries(prisma, plan.instants),
-    before: seriesCountQueries(prisma, plan.before),
-    current: currentStateQueries(prisma, now),
-  });
+  const rows = await readInOneTransaction(
+    prisma,
+    campaignExportQueries(prisma, plan, now),
+  );
+  return assembleCampaignExport(rows, plan, range, now);
+};
 
+/**
+ * The export's reads as query groups, lazy, so a caller can run them in one
+ * transaction beside reads of its own: the admin report does (SCRUM-832).
+ */
+export const campaignExportQueries = (
+  prisma: PrismaClient,
+  plan: ReturnType<typeof campaignPlan>,
+  now: Date,
+) => ({
+  instants: seriesInstantQueries(prisma, plan.instants),
+  before: seriesCountQueries(prisma, plan.before),
+  current: currentStateQueries(prisma, now),
+});
+
+/** The resolved {@link campaignExportQueries}, as the export. */
+export const assembleCampaignExport = (
+  { instants, before, current }: CampaignExportRows,
+  plan: ReturnType<typeof campaignPlan>,
+  range: CampaignRange,
+  now: Date,
+): CampaignExport => {
   return {
     metadata: {
       capturedAt: now.toISOString(),

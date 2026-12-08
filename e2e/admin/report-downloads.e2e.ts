@@ -1,0 +1,193 @@
+/**
+ * SCRUM-832, through the real stack: an admin downloads the PDF report, the
+ * CSV data and "Download all" from `/admin` -> Data, in a production build,
+ * against a real MySQL, with Chart.js drawing on real canvases.
+ *
+ * The jest suites build the PDF with stubbed chart images and check its
+ * layout and numbers from the renderer's draw log. What only a browser can
+ * show is that the whole path works: the lazy chunk loads, the fonts are
+ * fetched and registered, the charts render, jsPDF produces a file, and the
+ * browser receives three downloads with the right names and contents, with
+ * no Content Security Policy violation on the way.
+ *
+ * Parsing the PDF's text with a PDF reader is SCRUM-833. Here the PDF is
+ * checked for its signature, its page count and its size.
+ *
+ * Desktop only: on a phone `/admin` shows a notice instead of the console.
+ */
+
+import fs from "fs";
+import JSZip from "jszip";
+import type { Download, Page } from "@playwright/test";
+import { Role } from "@prisma/client";
+import { CURRENT_TERMS_VERSION } from "../../src/utils/termsAcceptance";
+import { expect, test } from "../support/fixtures";
+import { seedSessionUser } from "../support/session";
+
+test.skip(
+  ({ isMobile }) => isMobile,
+  "/admin shows a notice on a phone, not the console",
+);
+
+const LEGACY_STEMS = [
+  "line_chart",
+  "user_counts",
+  "days_frequency",
+  "days_by_weekday",
+  "request_funnel",
+  "supply_by_city",
+  "quick_stats",
+];
+const CAMPAIGN_FILES = [
+  "campaign_weekly_series.csv",
+  "campaign_daily_series.csv",
+  "campaign_current_state.csv",
+  "metric_definitions.csv",
+  "export_manifest.csv",
+];
+
+const bytesOf = async (download: Download) =>
+  fs.promises.readFile((await download.path())!);
+
+/** Pages in a PDF, counted from its page objects. */
+const pageCount = (pdf: Buffer) =>
+  (pdf.toString("latin1").match(/\/Type\s*\/Page(?!s)/g) ?? []).length;
+
+const openDataTab = async (page: Page) => {
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+  await expect(page.getByRole("button", { name: "PDF report" })).toBeEnabled();
+};
+
+/** Every report-only CSP violation the page logs while the test runs. */
+const watchCsp = (page: Page) => {
+  const violations: string[] = [];
+  page.on("console", (message) => {
+    if (
+      /Content Security Policy|Content-Security-Policy/i.test(message.text())
+    ) {
+      violations.push(message.text());
+    }
+  });
+  return violations;
+};
+
+test.describe("admin report downloads", () => {
+  test.beforeEach(async ({ signInAs, prisma }) => {
+    const admin = await signInAs({ permission: "ADMIN", role: Role.DRIVER });
+    await prisma.user.update({
+      where: { id: admin.id },
+      data: {
+        licenseSigned: true,
+        licenseSignedAt: new Date(),
+        licenseVersion: CURRENT_TERMS_VERSION,
+      },
+    });
+    // A few counted users with profiles, so the charts have something to draw.
+    for (const role of [Role.DRIVER, Role.RIDER, Role.RIDER, Role.VIEWER]) {
+      await seedSessionUser(prisma, { role });
+    }
+  });
+
+  test("PDF report downloads a real, multi-page PDF", async ({ page }) => {
+    const csp = watchCsp(page);
+    await openDataTab(page);
+
+    const started = Date.now();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "PDF report" }).click(),
+    ]);
+    const elapsed = Date.now() - started;
+
+    expect(download.suggestedFilename()).toMatch(
+      /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+    );
+    const pdf = await bytesOf(download);
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(pageCount(pdf)).toBeGreaterThanOrEqual(5);
+    // Embedded fonts and five chart images, but well under the 5 MB target.
+    expect(pdf.length).toBeGreaterThan(100_000);
+    expect(pdf.length).toBeLessThan(5_000_000);
+    expect(csp).toEqual([]);
+    // Recorded for the PR, not asserted: a timing gate would flake.
+    console.log(
+      `[report] PDF ${pdf.length} bytes, ${pageCount(pdf)} pages, click to download ${elapsed} ms`,
+    );
+  });
+
+  test("CSV data downloads exactly the twelve CSVs", async ({ page }) => {
+    const csp = watchCsp(page);
+    await openDataTab(page);
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "CSV data" }).click(),
+    ]);
+
+    expect(download.suggestedFilename()).toMatch(
+      /^all_data_\d+_\d+_\d+_\d{6}\.zip$/,
+    );
+    const zip = await JSZip.loadAsync(await bytesOf(download));
+    const names = Object.keys(zip.files).sort();
+    expect(names).toHaveLength(12);
+    for (const stem of LEGACY_STEMS) {
+      expect(
+        names.some((name) =>
+          new RegExp(`^${stem}_\\d+_\\d+_\\d+\\.csv$`).test(name),
+        ),
+      ).toBe(true);
+    }
+    for (const file of CAMPAIGN_FILES) expect(names).toContain(file);
+    expect(csp).toEqual([]);
+  });
+
+  test("Download all holds the CSVs and the PDF, all from one read", async ({
+    page,
+  }) => {
+    const csp = watchCsp(page);
+    await openDataTab(page);
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Download all" }).click(),
+    ]);
+
+    expect(download.suggestedFilename()).toMatch(
+      /^nucarpool_analytics_\d{4}-\d{2}-\d{2}_\d{6}\.zip$/,
+    );
+    const zip = await JSZip.loadAsync(await bytesOf(download));
+    const names = Object.keys(zip.files);
+    expect(names).toHaveLength(13);
+    const pdfName = names.find((name) => name.endsWith(".pdf"))!;
+    const pdf = Buffer.from(await zip.file(pdfName)!.async("uint8array"));
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+
+    // One collection time for every file, and a row for the PDF.
+    const manifest = await zip.file("export_manifest.csv")!.async("string");
+    const rows = manifest
+      .split("\n")
+      .slice(1)
+      .map((row) => row.split(","));
+    expect(rows.map((row) => row[0])).toContain(pdfName);
+    expect(new Set(rows.map((row) => row[4])).size).toBe(1);
+    expect(csp).toEqual([]);
+  });
+});
+
+test("a USER is refused the report dataset", async ({ page, signInAs }) => {
+  await signInAs({ permission: "USER" });
+  const today = new Date().toISOString().slice(0, 10);
+  const input = encodeURIComponent(
+    JSON.stringify({
+      json: {
+        range: { startDate: today, endDate: today },
+        legacySeries: false,
+      },
+    }),
+  );
+  const response = await page.request.get(
+    `/api/trpc/user.admin.getReportDataset?input=${input}`,
+  );
+  expect(response.status()).toBe(401);
+});

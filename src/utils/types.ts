@@ -153,6 +153,9 @@ export type AdminCampaignSeries =
   RouterOutput["user"]["admin"]["getCampaignSeries"];
 export type AdminCampaignExport =
   RouterOutput["user"]["admin"]["getCampaignExport"];
+/** One Data-tab export's dataset: the PDF and every CSV are built from it (SCRUM-832). */
+export type AdminReportDataset =
+  RouterOutput["user"]["admin"]["getReportDataset"];
 
 export type OnboardingFormInputs = {
   role: Role;

@@ -68,16 +68,29 @@ const mondayLabel = (calendarDate: string): string => {
 
 const FONT = { family: "Montserrat", style: "normal" } as const;
 
-interface LineChartCountProps {
-  weekly: AdminCampaignSeries["weekly"];
-}
+/** One point of a growth chart: a day or a week, with its running totals. */
+type GrowthPoint = {
+  label: string;
+  tooltipTitle: string;
+  cumulative: Record<SeriesMetric, number>;
+};
 
-function LineChartCount({ weekly }: LineChartCountProps) {
-  const lineData: ChartData<"line"> = {
-    labels: weekly.map((week) => mondayLabel(week.weekStart)),
+type GrowthAxes = { x: string; y: string };
+
+/**
+ * The growth chart's Chart.js configuration, for any granularity. The
+ * dashboard draws weeks; the PDF report (SCRUM-832) draws days for a range of
+ * 30 days or fewer, with the same lines, colours, labels and title.
+ */
+const growthChartConfig = (
+  points: readonly GrowthPoint[],
+  axes: GrowthAxes,
+) => {
+  const data: ChartData<"line"> = {
+    labels: points.map((point) => point.label),
     datasets: SERIES_METRIC_ORDER.map((metric) => ({
       label: SERIES_COLUMNS[metric].chartLabel,
-      data: weekly.map((week) => week.cumulative[metric]),
+      data: points.map((point) => point.cumulative[metric]),
       fill: false,
       backgroundColor: COLOURS[metric],
       borderColor: COLOURS[metric],
@@ -88,7 +101,7 @@ function LineChartCount({ weekly }: LineChartCountProps) {
     })),
   };
 
-  const lineOptions: ChartOptions<"line"> = {
+  const options: ChartOptions<"line"> = {
     responsive: true,
     maintainAspectRatio: false,
     plugins: {
@@ -109,13 +122,8 @@ function LineChartCount({ weekly }: LineChartCountProps) {
         titleFont: { ...FONT, size: 16, weight: "normal" },
         bodyFont: { ...FONT, size: 16, weight: "normal" },
         callbacks: {
-          title: (items) => {
-            const week = weekly[items[0]?.dataIndex ?? 0];
-            if (!week) return "";
-            return `Week of ${mondayLabel(week.weekStart)}${
-              week.complete ? "" : " (in progress or cut by the range)"
-            }`;
-          },
+          title: (items) =>
+            points[items[0]?.dataIndex ?? 0]?.tooltipTitle ?? "",
         },
       },
     },
@@ -124,7 +132,7 @@ function LineChartCount({ weekly }: LineChartCountProps) {
         type: "category",
         title: {
           display: true,
-          text: "Week starting Monday (America/New_York)",
+          text: axes.x,
           font: { ...FONT, size: 16, weight: "bold" },
         },
         ticks: { font: { ...FONT, size: 12, weight: "normal" } },
@@ -133,7 +141,7 @@ function LineChartCount({ weekly }: LineChartCountProps) {
         beginAtZero: true,
         title: {
           display: true,
-          text: "Total since the beginning, to the end of the week",
+          text: axes.y,
           font: { ...FONT, size: 16, weight: "bold" },
         },
         ticks: {
@@ -143,6 +151,56 @@ function LineChartCount({ weekly }: LineChartCountProps) {
       },
     },
   };
+
+  return { type: "line" as const, data, options };
+};
+
+/** The dashboard's weekly growth chart, exactly as `LineChartCount` draws it. */
+export const buildLineChartCountConfig = ({ weekly }: LineChartCountProps) =>
+  growthChartConfig(
+    weekly.map((week) => ({
+      label: mondayLabel(week.weekStart),
+      tooltipTitle: `Week of ${mondayLabel(week.weekStart)}${
+        week.complete ? "" : " (in progress or cut by the range)"
+      }`,
+      cumulative: week.cumulative,
+    })),
+    {
+      x: "Week starting Monday (America/New_York)",
+      y: "Total since the beginning, to the end of the week",
+    },
+  );
+
+/** The same chart per Boston day, for the PDF report's short ranges. */
+export const buildDailyGrowthChartConfig = ({
+  daily,
+}: {
+  daily: AdminCampaignSeries["daily"];
+}) =>
+  growthChartConfig(
+    daily.map((day) => ({
+      label: mondayLabel(day.date),
+      tooltipTitle: `${mondayLabel(day.date)}${day.complete ? "" : " (in progress)"}`,
+      cumulative: day.cumulative,
+    })),
+    {
+      x: "Day (America/New_York)",
+      y: "Total since the beginning, to the end of the day",
+    },
+  );
+
+/** What the dashboard says, and the PDF report repeats, for an empty range. */
+export const GROWTH_CHART_EMPTY =
+  "No data available for the selected date range.";
+
+interface LineChartCountProps {
+  weekly: AdminCampaignSeries["weekly"];
+}
+
+function LineChartCount({ weekly }: LineChartCountProps) {
+  const { data: lineData, options: lineOptions } = buildLineChartCountConfig({
+    weekly,
+  });
 
   const last = weekly[weekly.length - 1];
 
@@ -168,7 +226,7 @@ function LineChartCount({ weekly }: LineChartCountProps) {
           <p className="text-sm">{IMPORTED_SIGNUP_DATE_NOTE}</p>
         </>
       ) : (
-        <div>No data available for the selected date range.</div>
+        <div>{GROWTH_CHART_EMPTY}</div>
       )}
     </div>
   );

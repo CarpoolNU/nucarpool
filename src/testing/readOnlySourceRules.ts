@@ -19,6 +19,10 @@ export const READ_ONLY_ANALYTICS_SOURCES = [
   "src/server/analytics/easternCalendar.ts",
   "src/server/analytics/aggregates.ts",
   "src/server/analytics/campaign.ts",
+  // The admin report export (SCRUM-832): the legacy dashboard reads it runs
+  // in one transaction with the campaign reads, and the collector itself.
+  "src/server/analytics/dashboardLegacy.ts",
+  "src/server/analytics/reportDataset.ts",
 ] as const;
 
 const PRISMA_WRITE_METHODS = [
