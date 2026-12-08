@@ -97,4 +97,36 @@ export const moderationRouter = router({
         ctx.community.moderation.identify(ctx.actor, input),
       ),
     ),
+
+  /**
+   * A reported thread with its hidden post and replies shown and marked
+   * (SCRUM-819) — what the queue's "View post" / "View thread" link opens.
+   *
+   * **A separate procedure, not a moderator branch in `posts.byId` or
+   * `comments.list`.** Those are the student reads, and hidden being
+   * indistinguishable from absent there is what stops id probing (spec §7.2).
+   * Keeping the wider view behind its own moderator-tier procedure leaves them
+   * exactly as they were.
+   *
+   * **A mutation although it only reads**, for the reason `identify` gives: it
+   * writes an audit row on every call. As a query it would be refetched on
+   * window focus and on remount, and the audit would fill with reads nobody
+   * chose to make. A "Load more replies" is a second call and a second row,
+   * which is right: it shows more of the thread.
+   *
+   * Unbudgeted, like its neighbours, for the reason the note at the top gives.
+   */
+  thread: communityModeratorProcedure
+    .input(
+      z.object({
+        postId: z.string().min(1).max(64),
+        cursor: z.string().max(256).optional(),
+        limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+      }),
+    )
+    .mutation(({ ctx, input }) =>
+      mapDomainErrors(() =>
+        ctx.community.moderatorThreads.read(ctx.actor, input),
+      ),
+    ),
 });

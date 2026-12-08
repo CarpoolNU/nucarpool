@@ -65,8 +65,12 @@ export type ModeratorAuditEntry = {
   action:
     | "community.moderation.queue"
     | "community.moderation.review"
-    | "community.moderation.identify";
-  /** The report acted on; for a page view, the status filter that produced it. */
+    | "community.moderation.identify"
+    | "community.moderation.thread";
+  /**
+   * The report acted on; for a queue page, the status filter that produced
+   * it; for a thread read, the post whose thread was shown.
+   */
   targetId: string;
   metadata?: Record<string, unknown>;
 };
@@ -119,7 +123,8 @@ export interface CommunityHostPort {
    * Appends to the platform's existing admin audit log.
    *
    * For the moderator actions that are not an identity resolution, which
-   * audits itself: viewing the queue and reviewing a report.
+   * audits itself: viewing the queue, reviewing a report, and reading a
+   * thread with its hidden content shown.
    */
   recordModeratorAction(entry: ModeratorAuditEntry): Promise<void>;
 

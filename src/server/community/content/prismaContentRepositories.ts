@@ -362,6 +362,17 @@ export class PrismaPostRepository implements PostRepository {
   }
 
   /**
+   * One post for the moderator view (SCRUM-819): only the author's own delete
+   * removes it. See the port for why `hiddenAt` and the block filter are not
+   * in the predicate, and for why no student-tier read reaches this.
+   */
+  async findForModeratorById(postId: string): Promise<StoredPost | null> {
+    return this.store.communityPost.findFirst({
+      where: { id: postId, deletedAt: null },
+    });
+  }
+
+  /**
    * The same filter as {@link findVisibleById}, over a set of ids.
    *
    * **One query for a page of saves, not one per row.** The saved list holds
@@ -710,16 +721,42 @@ export class PrismaCommentRepository implements CommentRepository {
    * `@@index([postId, dateCreated, id])`.
    */
   async list(query: ListCommentsQuery): Promise<readonly StoredComment[]> {
+    return this.page(query, {
+      hiddenAt: null,
+      ...(query.excludeAuthorIds.length > 0
+        ? { authorId: { notIn: [...query.excludeAuthorIds] } }
+        : {}),
+    });
+  }
+
+  /**
+   * One page of a thread for the moderator view (SCRUM-819): hidden replies
+   * in, author-deleted ones out, no block filter. The keyset and ordering are
+   * {@link list}'s, through the same helper, so the two cannot drift apart in
+   * how they page — only in which rows they admit. See the port.
+   */
+  async listForModerator(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+  ): Promise<readonly StoredComment[]> {
+    return this.page(query, {});
+  }
+
+  /**
+   * One keyset page of a thread: `deletedAt IS NULL` always, plus whatever
+   * `visibility` adds. The caller decides which rows are admitted; this
+   * decides how they page.
+   */
+  private async page(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+    visibility: Record<string, unknown>,
+  ): Promise<readonly StoredComment[]> {
     const after = query.after;
 
     return this.store.communityComment.findMany({
       where: {
+        ...visibility,
         postId: query.postId,
         deletedAt: null,
-        hiddenAt: null,
-        ...(query.excludeAuthorIds.length > 0
-          ? { authorId: { notIn: [...query.excludeAuthorIds] } }
-          : {}),
         ...(after
           ? {
               OR: [

@@ -63,6 +63,7 @@ describe("route titles", () => {
       "admin.tsx",
       "community/[postId].tsx",
       "community/index.tsx",
+      "community/moderate/[postId].tsx",
       "community/new.tsx",
       "community/saved.tsx",
       "community/search.tsx",

@@ -62,10 +62,30 @@ export class FakeCommentRepository implements CommentRepository {
   }
 
   async list(query: ListCommentsQuery): Promise<readonly StoredComment[]> {
+    return this.page(
+      query,
+      (row) =>
+        row.deletedAt === null &&
+        row.hiddenAt === null &&
+        !query.excludeAuthorIds.includes(row.authorId),
+    );
+  }
+
+  /** Hidden rows in, deleted rows out, no block filter — see the port. */
+  async listForModerator(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+  ): Promise<readonly StoredComment[]> {
+    return this.page(query, (row) => row.deletedAt === null);
+  }
+
+  /** One keyset page of a thread, over the rows `keep` admits. */
+  private page(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+    keep: (row: StoredComment) => boolean,
+  ): readonly StoredComment[] {
     const ordered = this.rows
       .filter((row) => row.postId === query.postId)
-      .filter((row) => row.deletedAt === null && row.hiddenAt === null)
-      .filter((row) => !query.excludeAuthorIds.includes(row.authorId))
+      .filter(keep)
       // Oldest first — a thread reads top to bottom.
       .sort(
         (a, b) =>

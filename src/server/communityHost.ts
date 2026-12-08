@@ -52,9 +52,9 @@ const ABSENT: AccountStanding = {
 };
 
 /**
- * Community's three audit strings, mapped onto `AdminAuditAction`.
+ * Community's audit strings, mapped onto `AdminAuditAction`.
  *
- * Typed by `ModeratorAuditEntry["action"]`, so a fourth Community action fails
+ * Typed by `ModeratorAuditEntry["action"]`, so a new Community action fails
  * `yarn tsc` here until NUCarpool's list gains it too, rather than writing a
  * row the admin log has no wording for.
  */
@@ -63,6 +63,7 @@ const AUDIT_ACTION: Record<ModeratorAuditEntry["action"], AdminAuditAction> = {
   "community.moderation.review": AdminAuditAction.COMMUNITY_MODERATION_REVIEW,
   "community.moderation.identify":
     AdminAuditAction.COMMUNITY_MODERATION_IDENTIFY,
+  "community.moderation.thread": AdminAuditAction.COMMUNITY_MODERATION_THREAD,
 };
 
 export class NucarpoolHostAdapter implements CommunityHostPort {
@@ -218,6 +219,9 @@ const disabledCommunityServices: CommunityServices = {
     return refuse();
   },
   get moderation() {
+    return refuse();
+  },
+  get moderatorThreads() {
     return refuse();
   },
   get budgets() {
