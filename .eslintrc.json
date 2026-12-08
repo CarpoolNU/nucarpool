@@ -36,5 +36,13 @@
         "message": "document.write parses its argument as HTML into the document and executes any script in it. There is no reason to reach for it in a React application - render the content as JSX instead. If it is genuinely required and its input is trusted, put `// eslint-disable-next-line no-restricted-syntax` on the line above with a comment justifying the source."
       }
     ]
-  }
+  },
+  "overrides": [
+    {
+      "files": ["e2e/**"],
+      "rules": {
+        "react-hooks/rules-of-hooks": "off"
+      }
+    }
+  ]
 }
