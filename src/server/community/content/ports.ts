@@ -153,6 +153,25 @@ export interface PostReader {
 }
 
 export interface PostRepository extends PostReader, PostBatchReader {
+  /**
+   * One post as a moderator reviewing a report sees it: hidden or not, and
+   * whoever wrote it (SCRUM-819).
+   *
+   * **Only the author's own delete removes it.** `hiddenAt` is the moderation
+   * decision under review, so leaving it out would hide the very content the
+   * moderator came to judge. The block filter is the moderator's private
+   * relationship with a member, and must not decide what a report review can
+   * see. `deletedAt` is the author withdrawing their writing, which is not the
+   * moderator's to reverse.
+   *
+   * **Never reached from a student-tier read.** {@link PostReader.findVisibleById}
+   * is that path, and its four-reasons-one-answer rule (spec §7.2) is
+   * untouched by this method existing beside it. The one caller is
+   * `ModeratorThreadService`, which requires the moderator tier before it
+   * reads and audits what it read.
+   */
+  findForModeratorById(postId: string): Promise<StoredPost | null>;
+
   insert(input: {
     authorId: string;
     categoryId: string;
@@ -371,6 +390,19 @@ export interface CommentRepository {
     commentId: string,
     excludeAuthorIds: readonly string[],
   ): Promise<StoredComment | null>;
+
+  /**
+   * One page of a thread as a moderator sees it: hidden replies included,
+   * author-deleted ones not, and no block filter (SCRUM-819).
+   *
+   * The same predicate as {@link PostRepository.findForModeratorById}, for the
+   * same reasons, and the same keyset and ordering as {@link list} — oldest
+   * first, served by `@@index([postId, dateCreated, id])`. Like that method,
+   * it is reached only through `ModeratorThreadService`.
+   */
+  listForModerator(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+  ): Promise<readonly StoredComment[]>;
 
   /**
    * The post each comment belongs to, keyed by comment id. An id with no row

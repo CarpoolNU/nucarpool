@@ -1155,3 +1155,115 @@ describe("the duplicate-content guard", () => {
     expect(row.access_type).toBe("range");
   });
 });
+
+/**
+ * The moderator view's two reads (SCRUM-819), against a real MySQL.
+ *
+ * `moderatorThread.test.ts` covers the service against fakes. What only a
+ * database can show is that the Prisma predicates admit what the port says —
+ * hidden rows in, author-deleted rows out, no block filter — and that moving
+ * `list` onto the shared keyset helper left the student thread exactly as it
+ * was: hidden and blocked-author replies still absent.
+ */
+describe("the moderator thread reads", () => {
+  it("finds a hidden post for a moderator, while the student read still refuses it", async () => {
+    const { post } = await seedThread({ hiddenAt: new Date() });
+
+    expect(await postRepository().findForModeratorById(post.id)).toMatchObject({
+      id: post.id,
+    });
+    expect(await postRepository().findVisibleById(post.id, [])).toBeNull();
+  });
+
+  it("refuses a post its author deleted, even for a moderator", async () => {
+    const { post } = await seedThread();
+    await prisma.communityPost.update({
+      where: { id: post.id },
+      data: { deletedAt: new Date() },
+    });
+
+    expect(await postRepository().findForModeratorById(post.id)).toBeNull();
+  });
+
+  it("pages a thread with hidden and blocked-author replies in, deleted ones out, and leaves the student thread as it was", async () => {
+    const { post } = await seedThread();
+    const replier = await seedActor();
+    const blocked = await seedActor();
+    const at = (minute: number) =>
+      new Date(`2026-02-01T00:${String(minute).padStart(2, "0")}:00.000Z`);
+    const seed = (
+      content: string,
+      minute: number,
+      overrides: Partial<
+        Pick<CommunityComment, "deletedAt" | "hiddenAt" | "authorId">
+      > = {},
+    ) =>
+      prisma.communityComment.create({
+        data: {
+          postId: post.id,
+          authorId: replier.userId,
+          content,
+          dateCreated: at(minute),
+          ...overrides,
+        },
+      });
+
+    const visible = await seed("visible", 1);
+    const hidden = await seed("hidden", 2, { hiddenAt: at(30) });
+    await seed("deleted", 3, { deletedAt: at(30) });
+    const byBlocked = await seed("by a block counterpart", 4, {
+      authorId: blocked.userId,
+    });
+
+    const firstPage = await commentRepository().listForModerator({
+      postId: post.id,
+      after: null,
+      limit: 2,
+    });
+    expect(firstPage.map((row) => row.id)).toEqual([visible.id, hidden.id]);
+
+    const last = firstPage[firstPage.length - 1]!;
+    const secondPage = await commentRepository().listForModerator({
+      postId: post.id,
+      after: { sort: "new", dateCreated: last.dateCreated, id: last.id },
+      limit: 2,
+    });
+    expect(secondPage.map((row) => row.id)).toEqual([byBlocked.id]);
+
+    const studentThread = await commentRepository().list({
+      postId: post.id,
+      after: null,
+      limit: 10,
+      excludeAuthorIds: [blocked.userId],
+    });
+    expect(studentThread.map((row) => row.id)).toEqual([visible.id]);
+  });
+
+  it("writes the read to the admin audit log, through the real host", async () => {
+    const { post } = await seedThread({ hiddenAt: new Date() });
+    const { user, profile } = await seedMember(prisma);
+
+    const thread = await servicesForRequest().moderatorThreads.read(
+      {
+        kind: "moderator",
+        userId: user.id,
+        profile: { id: profile.id, handle: profile.handle },
+      },
+      { postId: post.id },
+    );
+
+    expect(thread.post.hidden).toBe(true);
+    const rows = await prisma.adminAuditLog.findMany({
+      where: { actorId: user.id },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: "community.moderation.thread",
+      targetId: post.id,
+    });
+    expect(JSON.parse(rows[0]!.metadata!)).toEqual({
+      postHidden: true,
+      hiddenCommentIds: [],
+    });
+  });
+});

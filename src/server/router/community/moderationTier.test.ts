@@ -1,4 +1,5 @@
 import type { CommunityServices } from "../../community/composition";
+import { ModeratorThreadService } from "../../community/content/moderatorThread";
 import { ContentTargets } from "../../community/content/targets";
 import { FakeCommunityHost } from "../../community/host/fakeHost";
 import {
@@ -7,7 +8,10 @@ import {
 } from "../../community/identity/service";
 import { ModerationService } from "../../community/moderation/service";
 import { FakeCommentRepository } from "../../community/testing/fakeCommentRepository";
-import { FakePostRepository } from "../../community/testing/fakeContentRepositories";
+import {
+  FakeCategoryRepository,
+  FakePostRepository,
+} from "../../community/testing/fakeContentRepositories";
 import { FakeProfileRepository } from "../../community/testing/fakeProfileRepository";
 import { FakeReportRepository } from "../../community/testing/fakeReportRepository";
 import { FakeReviewTransactions } from "../../community/testing/fakeReviewTransactions";
@@ -53,10 +57,18 @@ const MODERATION_PROCEDURES = Object.keys(
  * fail with `ContentUnavailableError` — which "admits a moderator" would then
  * read as a refusal by the tier, the exact inverse of what it checks.
  */
-const inputsFor = (reportId: string): Record<string, unknown> => ({
+const inputsFor = ({
+  reportId,
+  postId,
+}: {
+  reportId: string;
+  postId: string;
+}): Record<string, unknown> => ({
   "moderation.queue": {},
   "moderation.review": { reportId, action: "DISMISS" },
   "moderation.identify": { reportId },
+  // The reported post's real id, for the reason `review` gets a real report.
+  "moderation.thread": { postId },
 });
 
 type Session = {
@@ -113,8 +125,18 @@ const contextFor = async (session: Session) => {
   // Only what the moderation procedures reach: the tier reads `profiles`, the
   // handlers read `moderation`. The composition root takes a Prisma store, so
   // this wires the same services over the fakes instead.
-  const community: Pick<CommunityServices, "profiles" | "moderation"> = {
+  const community: Pick<
+    CommunityServices,
+    "profiles" | "moderation" | "moderatorThreads"
+  > = {
     profiles: new ProfileService(profileRepo, host),
+    moderatorThreads: new ModeratorThreadService(
+      posts,
+      comments,
+      FakeCategoryRepository.withDefaults(),
+      asProfileReader(profileRepo),
+      host,
+    ),
     moderation: new ModerationService(
       reports,
       asProfileReader(profileRepo),
@@ -129,7 +151,7 @@ const contextFor = async (session: Session) => {
     community,
   } as unknown as Context;
 
-  return { ctx, reportId: reports.rows[0]!.id };
+  return { ctx, ids: { reportId: reports.rows[0]!.id, postId: post.id } };
 };
 
 /** Calls a procedure by its dotted path, which is all the loop has. */
@@ -148,21 +170,22 @@ const call = (
 };
 
 it("knows about every moderation procedure", async () => {
-  const { reportId } = await contextFor({ id: "u", permission: "USER" });
+  const { ids } = await contextFor({ id: "u", permission: "USER" });
 
   expect([...MODERATION_PROCEDURES].sort()).toEqual([
     "moderation.identify",
     "moderation.queue",
     "moderation.review",
+    "moderation.thread",
   ]);
   for (const path of MODERATION_PROCEDURES) {
-    expect(inputsFor(reportId)).toHaveProperty([path]);
+    expect(inputsFor(ids)).toHaveProperty([path]);
   }
 });
 
 describe.each(MODERATION_PROCEDURES)("%s", (path) => {
   it("refuses a member with FORBIDDEN", async () => {
-    const { ctx, reportId } = await contextFor({
+    const { ctx, ids } = await contextFor({
       id: "member-user",
       permission: "USER",
       handle: "Avery",
@@ -170,20 +193,20 @@ describe.each(MODERATION_PROCEDURES)("%s", (path) => {
     const caller = communityRouter.createCaller(ctx);
 
     await expect(
-      call(caller, path, inputsFor(reportId)[path]),
+      call(caller, path, inputsFor(ids)[path]),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("refuses a student with FORBIDDEN", async () => {
     // No handle, so `resolveActor` makes this a student whatever the permission.
-    const { ctx, reportId } = await contextFor({
+    const { ctx, ids } = await contextFor({
       id: "student-user",
       permission: "USER",
     });
     const caller = communityRouter.createCaller(ctx);
 
     await expect(
-      call(caller, path, inputsFor(reportId)[path]),
+      call(caller, path, inputsFor(ids)[path]),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
@@ -201,14 +224,14 @@ describe.each(MODERATION_PROCEDURES)("%s", (path) => {
    * no step to take.
    */
   it("tells an admin with no handle what the missing step is", async () => {
-    const { ctx, reportId } = await contextFor({
+    const { ctx, ids } = await contextFor({
       id: "handleless-admin",
       permission: "ADMIN",
     });
     const caller = communityRouter.createCaller(ctx);
 
     await expect(
-      call(caller, path, inputsFor(reportId)[path]),
+      call(caller, path, inputsFor(ids)[path]),
     ).rejects.toMatchObject({
       code: "FORBIDDEN",
       message: "Claim a community handle before moderating.",
@@ -217,7 +240,7 @@ describe.each(MODERATION_PROCEDURES)("%s", (path) => {
 
   it("admits a moderator", async () => {
     // A platform permission *and* a handle: either alone is not a moderator.
-    const { ctx, reportId } = await contextFor({
+    const { ctx, ids } = await contextFor({
       id: "moderator-user",
       permission: "ADMIN",
       handle: "Morgan",
@@ -225,7 +248,7 @@ describe.each(MODERATION_PROCEDURES)("%s", (path) => {
     const caller = communityRouter.createCaller(ctx);
 
     await expect(
-      call(caller, path, inputsFor(reportId)[path]),
+      call(caller, path, inputsFor(ids)[path]),
     ).resolves.toBeDefined();
   });
 });

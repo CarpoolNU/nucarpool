@@ -171,6 +171,16 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
       );
     },
   },
+  /*
+   * SCRUM-819: a moderator opened a reported thread from the queue, with its
+   * hidden post and replies shown. Details falls back to the stored JSON
+   * (`postHidden`, `hiddenCommentIds`), as its queue and review neighbours do.
+   */
+  "community.moderation.thread": {
+    label: "Community thread viewed",
+    targetKind: "community",
+    describe: () => null,
+  },
 };
 
 /** `undefined` for an action this build has no wording for. */

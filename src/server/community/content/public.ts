@@ -157,6 +157,37 @@ export const toPublicComment = (
 });
 
 /**
+ * A post as a moderator reviewing a report sees it, in its thread (SCRUM-819).
+ *
+ * **{@link PublicPost} minus the per-viewer fields, plus `hidden`.** The
+ * moderator view is read-only, so whether the moderator voted for, saved or
+ * wrote the post decides nothing on it, and carrying those fields would invite
+ * a Vote or an Edit button onto content under review. Still no `authorId`: the
+ * thread is shown by handle, and unmasking stays `moderation.identify`'s
+ * audited act (spec §13.1, §13.3).
+ */
+export type ModeratorThreadPost = Omit<
+  PublicPost,
+  "viewerHasVoted" | "viewerHasSaved" | "viewerIsAuthor"
+> & {
+  /** Hidden by a moderator or the auto-hide threshold: students cannot see it. */
+  hidden: boolean;
+};
+
+/** A reply in the moderator view: {@link PublicComment} on the same terms. */
+export type ModeratorThreadComment = Omit<PublicComment, "viewerIsAuthor"> & {
+  hidden: boolean;
+};
+
+/** One page of the moderator view: the post, and a page of its replies. */
+export type ModeratorThread = {
+  post: ModeratorThreadPost;
+  comments: ModeratorThreadComment[];
+  /** `null` means this was the last page of replies. */
+  nextCursor: string | null;
+};
+
+/**
  * Posts in their public shape, by id, for a module that holds ids and not
  * posts.
  *

@@ -205,6 +205,26 @@ describe("recordModeratorAction", () => {
     });
   });
 
+  it("writes a thread read under its own action, with the post as the target (SCRUM-819)", async () => {
+    const { adapter, store } = buildStore();
+
+    await adapter.recordModeratorAction({
+      moderatorId: "moderator-1",
+      action: "community.moderation.thread",
+      targetId: "community-post-1",
+      metadata: { postHidden: true, hiddenCommentIds: [] },
+    });
+
+    expect(store.adminAuditLog.create).toHaveBeenCalledWith({
+      data: {
+        actorId: "moderator-1",
+        action: "community.moderation.thread",
+        targetId: "community-post-1",
+        metadata: JSON.stringify({ postHidden: true, hiddenCommentIds: [] }),
+      },
+    });
+  });
+
   it("propagates a failed write rather than swallowing it", async () => {
     const { adapter, store } = buildStore();
     store.adminAuditLog.create.mockRejectedValueOnce(new Error("db down"));
@@ -353,6 +373,7 @@ describe("communityServicesFor", () => {
         "budgets",
         "comments",
         "moderation",
+        "moderatorThreads",
         "posts",
         "profiles",
         "reports",

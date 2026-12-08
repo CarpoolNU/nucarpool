@@ -250,11 +250,17 @@ const ReportCard = ({
       {/* Where the content lives, and how much weight is on it (SCRUM-796).
           A new tab, so that working through the queue does not lose it: coming
           back would remount this page and re-read the queue from page one,
-          dropping any note a moderator had typed. */}
+          dropping any note a moderator had typed.
+
+          **The moderator view, not the thread page** (SCRUM-819). The thread
+          page applies the student rules to everyone, so it refused a hidden
+          post and left a hidden reply out — and hidden targets are most of
+          what sits in the Open queue. The moderator view shows them, marked,
+          and audits the read. */}
       <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-600">
         {report.postId ? (
           <Link
-            href={`/community/${report.postId}`}
+            href={`/community/moderate/${report.postId}`}
             target="_blank"
             rel="noreferrer"
             className="focus-visible:outline-northeastern-red underline hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2"

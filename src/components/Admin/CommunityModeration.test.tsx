@@ -813,7 +813,9 @@ describe("CommunityModeration", () => {
       const postLink = within(cardFor("LoudHeron")).getByRole("link", {
         name: /View post/,
       });
-      expect(postLink).toHaveAttribute("href", "/community/post-7");
+      // The moderator view, not the student thread page, which refuses a
+      // hidden post and drops a hidden reply (SCRUM-819).
+      expect(postLink).toHaveAttribute("href", "/community/moderate/post-7");
       // A new tab, said out loud, so the queue the moderator is working
       // through survives the look.
       expect(postLink).toHaveAttribute("target", "_blank");
@@ -825,7 +827,7 @@ describe("CommunityModeration", () => {
       // A reply links to its parent's thread, not to its own id.
       expect(
         within(cardFor("CalmFinch")).getByRole("link", { name: /View thread/ }),
-      ).toHaveAttribute("href", "/community/post-3");
+      ).toHaveAttribute("href", "/community/moderate/post-3");
       expect(
         within(cardFor("CalmFinch")).getByText("4 open reports on this reply"),
       ).toBeVisible();

@@ -172,6 +172,7 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "community.moderation.queue": "protected",
   "community.moderation.review": "protected",
   "community.moderation.identify": "protected",
+  "community.moderation.thread": "protected",
 };
 
 /**
@@ -448,6 +449,7 @@ const COMMUNITY_TIER: Record<string, CommunityTier> = {
   "community.moderation.queue": "moderator",
   "community.moderation.review": "moderator",
   "community.moderation.identify": "moderator",
+  "community.moderation.thread": "moderator",
 };
 
 /**

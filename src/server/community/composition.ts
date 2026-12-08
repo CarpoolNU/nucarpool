@@ -3,6 +3,7 @@ import {
   PrismaBudgetRepository,
   type BudgetStore,
 } from "./budget/prismaBudgetRepository";
+import { ModeratorThreadService } from "./content/moderatorThread";
 import { CommentService, PostService } from "./content/service";
 import {
   PrismaCategoryRepository,
@@ -127,6 +128,12 @@ export type CommunityServices = {
   reports: ReportService;
   moderation: ModerationService;
   /**
+   * A reported thread as a moderator sees it, hidden content included and
+   * audited (SCRUM-819). Reached only from `moderation.thread`, never from
+   * the student reads `posts` and `comments` serve.
+   */
+  moderatorThreads: ModeratorThreadService;
+  /**
    * The per-action write budget.
    *
    * Reached from the `budgeted` middleware in
@@ -220,6 +227,16 @@ export const createCommunityServices = (
       contentTargets,
       host,
       reviewTransactions,
+    ),
+    // `content`'s own repositories, read through the two moderator-only
+    // methods and nothing else: the class takes them narrowed to those, so
+    // it cannot write, and it cannot reach the student-path reads either.
+    moderatorThreads: new ModeratorThreadService(
+      postRepository,
+      commentRepository,
+      categoryRepository,
+      profileReader,
+      host,
     ),
     budgets: new BudgetService(budgetRepository, host),
   };
