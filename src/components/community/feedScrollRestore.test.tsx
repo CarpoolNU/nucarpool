@@ -247,6 +247,7 @@ const post = (n: number): PublicPost => ({
   title: `Post number ${n}`,
   content: "Leaving Huntington at 8.",
   categorySlug: "rides",
+  categoryName: "Rides",
   author: { handle: "avery" },
   voteCount: 0,
   commentCount: 0,
