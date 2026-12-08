@@ -40,15 +40,24 @@ interface BarChartSupplyByCityProps {
   supplyByCity: AdminSupplyRow[];
 }
 
-function BarChartSupplyByCity({ supplyByCity }: BarChartSupplyByCityProps) {
-  if (supplyByCity.length === 0) {
-    return (
-      <p className="font-lato w-full shrink-0 text-center text-gray-500">
-        No active drivers or riders yet, so there is no supply by city to show.
-      </p>
-    );
-  }
+/** What the dashboard says, and the PDF report repeats, with no city to show. */
+export const SUPPLY_BY_CITY_EMPTY =
+  "No active drivers or riders yet, so there is no supply by city to show.";
 
+/**
+ * The height the dashboard gives the chart for `rows` cities. The PDF report
+ * (SCRUM-832) scales the same figure to the page.
+ */
+export const supplyByCityChartHeight = (rows: number) =>
+  Math.max(MIN_HEIGHT_PX, rows * ROW_HEIGHT_PX + CHROME_HEIGHT_PX);
+
+/**
+ * The chart's Chart.js configuration, pure, so the PDF report draws exactly
+ * the chart the dashboard draws.
+ */
+export const buildSupplyByCityChartConfig = ({
+  supplyByCity,
+}: BarChartSupplyByCityProps) => {
   // The stranded flag decides the axis label. A colour would have to be one
   // of the two the series already use, and red is the drivers' - so the words
   // carry it, which is also what a screen reader is given.
@@ -126,6 +135,22 @@ function BarChartSupplyByCity({ supplyByCity }: BarChartSupplyByCityProps) {
     },
   };
 
+  return { type: "bar" as const, data: barData, options: barOptions };
+};
+
+function BarChartSupplyByCity({ supplyByCity }: BarChartSupplyByCityProps) {
+  if (supplyByCity.length === 0) {
+    return (
+      <p className="font-lato w-full shrink-0 text-center text-gray-500">
+        {SUPPLY_BY_CITY_EMPTY}
+      </p>
+    );
+  }
+
+  const { data: barData, options: barOptions } = buildSupplyByCityChartConfig({
+    supplyByCity,
+  });
+
   return (
     /*
      * Fixed height and no shrink for the reason `BarChartDaysFrequency` gives
@@ -137,10 +162,7 @@ function BarChartSupplyByCity({ supplyByCity }: BarChartSupplyByCityProps) {
     <div
       className="flex w-full shrink-0 flex-col"
       style={{
-        height: Math.max(
-          MIN_HEIGHT_PX,
-          supplyByCity.length * ROW_HEIGHT_PX + CHROME_HEIGHT_PX,
-        ),
+        height: supplyByCityChartHeight(supplyByCity.length),
       }}
     >
       <Bar data={barData} options={barOptions} />

@@ -1,6 +1,6 @@
 /**
  * `AdminData`: which of the three dashboard queries failed, and what the
- * Download Data button zips once they have all settled.
+ * three export buttons download once they have all settled.
  *
  * Two tickets, one per `describe` block, which were two sibling files until the
  * setup they shared outgrew the reason for the split - identical `trpcHarness`
@@ -48,31 +48,16 @@ import { render, screen, waitFor, act, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AdminData from "./AdminData";
 import { trpcSpies, resetTrpcSpies } from "../../testing/trpcHarness";
-import {
-  buildDaysByWeekdayCSV,
-  buildDaysFrequencyCSV,
-  buildLineChartCSV,
-  buildQuickStatsCSV,
-  buildRequestFunnelCSV,
-  buildSupplyByCityCSV,
-  buildUserCountsCSV,
-} from "../../utils/adminDashboardCsv";
-import { averagePerGroup, percentOf } from "../../utils/adminQuickStats";
-import {
-  buildCampaignCurrentStateCSV,
-  buildCampaignDailyCSV,
-  buildCampaignWeeklyCSV,
-  buildMetricDefinitionsCSV,
-} from "../../utils/campaignExportCsv";
+import { buildCsvExportFiles, exportStamp } from "../../utils/adminExportFiles";
 import {
   defaultSelection,
   rangeForSelection,
   weekAxis,
 } from "../../utils/campaignWeekRange";
-import { zoneMidnight } from "../../server/analytics/easternCalendar";
 import type {
   AdminCampaignExport,
   AdminCampaignSeries,
+  AdminReportDataset,
   AdminSupplyRow,
 } from "../../utils/types";
 
@@ -87,10 +72,8 @@ const DATE_RANGE_PATH = "user.admin.getDateRange";
 const STATS_PATH = "user.admin.getDashboardStats";
 /** The growth chart's query (SCRUM-829). */
 const SERIES_PATH = "user.admin.getCampaignSeries";
-/** Fetched only by Download Data, for the legacy `line_chart` CSV. */
-const LEGACY_SERIES_PATH = "user.admin.getDashboardSeries";
-/** Fetched only by Download Data, for the campaign files. */
-const EXPORT_PATH = "user.admin.getCampaignExport";
+/** Fetched only by the export buttons: everything one download holds (SCRUM-832). */
+const REPORT_PATH = "user.admin.getReportDataset";
 
 /** Fetches the client actually ran, counted from inside it. */
 const callCount = (path: string) => trpcSpies(path).queryFn.mock.calls.length;
@@ -123,14 +106,20 @@ jest.mock("../../utils/trpc", () =>
     "user.admin.getCampaignSeries": {
       query: (input: unknown) => behaviour.series(input),
     },
-    "user.admin.getDashboardSeries": {
-      query: (input: unknown) => behaviour.legacySeries(input),
-    },
-    "user.admin.getCampaignExport": {
-      query: (input: unknown) => behaviour.campaignExport(input),
+    "user.admin.getReportDataset": {
+      query: (input: unknown) => behaviour.reportDataset(input),
     },
   }),
 );
+
+// The PDF builder needs a canvas; its own suite renders it. Here it is the
+// lazily imported module the PDF and "Download all" buttons reach.
+const PDF_BLOB = "pdf-blob-content";
+const mockBuildReportPdf = jest.fn();
+jest.mock("../../utils/adminReportBuild", () => ({
+  __esModule: true,
+  buildReportPdf: (...args: unknown[]) => mockBuildReportPdf(...args),
+}));
 
 // Inline factories rather than a shared helper: `jest.mock` is hoisted above
 // every `const` in the file, so a helper referenced here is not yet defined.
@@ -339,12 +328,19 @@ const CAMPAIGN_EXPORT: AdminCampaignExport = {
   },
 };
 
+/** What `getReportDataset` returns: one read of everything an export holds. */
+const REPORT_DATASET = {
+  collectedAt: CAMPAIGN_EXPORT.metadata.capturedAt,
+  campaign: CAMPAIGN_EXPORT,
+  legacyStats: STATS,
+  legacySeries: LEGACY_SERIES,
+} as unknown as AdminReportDataset;
+
 const resolving = () => ({
   dateRange: async () => ({ minDate: MIN_DATE, maxDate: MAX_DATE }),
   stats: async () => STATS,
   series: async () => CAMPAIGN_SERIES,
-  legacySeries: async () => LEGACY_SERIES,
-  campaignExport: async () => CAMPAIGN_EXPORT,
+  reportDataset: async () => REPORT_DATASET,
 });
 
 /** The range the dashboard asks for on load: the latest 52 weeks it can show. */
@@ -373,6 +369,8 @@ beforeEach(() => {
   mockZipFile.mockClear();
   mockGenerateAsync.mockClear();
   mockSaveAs.mockClear();
+  mockBuildReportPdf.mockReset();
+  mockBuildReportPdf.mockResolvedValue(PDF_BLOB);
 });
 
 describe("AdminData when a dashboard query fails", () => {
@@ -433,7 +431,7 @@ describe("AdminData when a dashboard query fails", () => {
     renderDashboard();
 
     await waitFor(() =>
-      expect(screen.getByText("Download Data")).toBeInTheDocument(),
+      expect(screen.getByText("CSV data")).toBeInTheDocument(),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(spinner()).not.toBeInTheDocument();
@@ -481,7 +479,7 @@ describe("AdminData when a dashboard query fails", () => {
     renderDashboard();
 
     await waitFor(() =>
-      expect(screen.getByText("Download Data")).toBeInTheDocument(),
+      expect(screen.getByText("CSV data")).toBeInTheDocument(),
     );
     expect(spinner()).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -490,26 +488,25 @@ describe("AdminData when a dashboard query fails", () => {
 });
 
 /**
- * The "Download Data" button zips the seven legacy CSVs - `buildLineChartCSV`,
- * `buildUserCountsCSV`, `buildDaysFrequencyCSV`, `buildQuickStatsCSV`,
- * `buildSupplyByCityCSV`, `buildRequestFunnelCSV` and `buildDaysByWeekdayCSV`,
- * under their old names, from the builders `adminDashboardCsv.test.ts` pins -
- * and, since SCRUM-829, five files beside them: the campaign weekly, daily
- * and current-state files, `metric_definitions.csv` and `export_manifest.csv`.
- * This renders the real component against mocked queries, clicks the button,
- * and checks each `zip.file(...)` call against the same builder called
- * directly on the fixture: the wiring, not the formatting.
+ * The three downloads (SCRUM-832). Each fetches one fresh dataset from
+ * `getReportDataset` and builds from it: "CSV data" the twelve CSVs the export
+ * has always held, "PDF report" the PDF alone, "Download all" both in one zip.
+ * This renders the real component against mocked queries and checks the
+ * wiring: what was fetched, which files went into which zip, and what was
+ * saved. The CSVs' contents are `buildCsvExportFiles`'s, pinned in
+ * `adminExportFiles.test.ts`; the PDF builder is stubbed here, because it
+ * needs a canvas, and is tested in `adminReportPdf.test.ts`.
  */
-describe("AdminData's Download Data button", () => {
-  const download = async () => {
+describe("AdminData's three downloads", () => {
+  const click = async (name: string) => {
     renderDashboard();
-    const button = await screen.findByRole("button", {
-      name: "Download Data",
-    });
+    const button = await screen.findByRole("button", { name });
     await act(async () => {
       button.click();
     });
   };
+
+  const zipped = () => mockZipFile.mock.calls.map(([name]) => name as string);
 
   const fileNamed = (pattern: RegExp): string => {
     const call = mockZipFile.mock.calls.find(([name]) => pattern.test(name));
@@ -517,184 +514,173 @@ describe("AdminData's Download Data button", () => {
     return call[1];
   };
 
-  it("zips the seven legacy CSVs exactly as the legacy builders write them", async () => {
-    await download();
+  it("shows the three buttons, and fetches nothing for an export before a click", async () => {
+    renderDashboard();
+    for (const name of ["PDF report", "CSV data", "Download all"]) {
+      expect(await screen.findByRole("button", { name })).toBeEnabled();
+    }
+    expect(callCount(REPORT_PATH)).toBe(0);
+    expect(mockBuildReportPdf).not.toHaveBeenCalled();
+  });
+
+  it("CSV data: zips the twelve CSVs built from one fresh dataset, under today's zip name", async () => {
+    await click("CSV data");
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
-    const expectedQuickStatsCSV = buildQuickStatsCSV({
-      totalConversationCount: STATS.conversations.totalConversationCount,
-      totalWithMsgCount: STATS.conversations.totalWithMsgCount,
-      avgConvWithMsg: STATS.conversations.avgConvWithMsg,
-      avgMsg: STATS.conversations.avgMsg,
-      groupCount: STATS.groups.groupCount,
-      percentDriversInGroup: percentOf(
-        STATS.groups.driversInGroup,
-        STATS.groups.totalDrivers,
-      ),
-      percentRidersInGroup: percentOf(
-        STATS.groups.ridersInGroup,
-        STATS.groups.totalRiders,
-      ),
-      averageRidersPerGroup: averagePerGroup(
-        STATS.groups.ridersInGroup,
-        STATS.groups.groupCount,
-      ),
-    });
-
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^line_chart_.*\.csv$/),
-      buildLineChartCSV(LEGACY_SERIES),
+    expect(trpcSpies(REPORT_PATH).queryFn).toHaveBeenCalledWith(
+      { range: expectedInitialRange(), legacySeries: true },
+      expect.anything(),
     );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^user_counts_.*\.csv$/),
-      buildUserCountsCSV(STATS.userCounts),
+    const expected = buildCsvExportFiles(
+      REPORT_DATASET,
+      exportStamp(new Date()),
     );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^days_frequency_.*\.csv$/),
-      buildDaysFrequencyCSV(STATS.daysFrequency),
-    );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^quick_stats_.*\.csv$/),
-      expectedQuickStatsCSV,
-    );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^request_funnel_.*\.csv$/),
-      buildRequestFunnelCSV(STATS.requestFunnel),
-    );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^supply_by_city_.*\.csv$/),
-      buildSupplyByCityCSV(STATS.supplyByCity),
-    );
-    expect(mockZipFile).toHaveBeenCalledWith(
-      expect.stringMatching(/^days_by_weekday_.*\.csv$/),
-      buildDaysByWeekdayCSV(STATS.daysByWeekday),
-    );
-
-    // Each legacy name is still `<stem>_<date>.csv`, unchanged.
-    const legacyNames = mockZipFile.mock.calls
-      .map(([name]) => name as string)
-      .filter((name) => !/^(campaign_|metric_|export_)/.test(name));
-    expect(legacyNames).toHaveLength(7);
-    for (const name of legacyNames) {
-      expect(name).toMatch(/^[a-z_]+_\d+_\d+_\d+\.csv$/);
+    expect(zipped()).toEqual(expected.map((file) => file.name));
+    for (const file of expected) {
+      expect(fileNamed(new RegExp(`^${file.name}$`))).toBe(file.contents);
     }
-
+    // The legacy names are still `<stem>_<date>.csv`, unchanged.
+    expect(
+      zipped().filter((name) => /^[a-z_]+_\d+_\d+_\d+\.csv$/.test(name)),
+    ).toHaveLength(7);
     expect(mockSaveAs).toHaveBeenCalledWith(
       "zip-blob-content",
-      expect.stringMatching(/^all_data_.*_\d{6}\.zip$/),
+      expect.stringMatching(/^all_data_\d+_\d+_\d+_\d{6}\.zip$/),
     );
+    // No PDF code is loaded for a CSV download.
+    expect(mockBuildReportPdf).not.toHaveBeenCalled();
   });
 
-  it("adds the campaign files, the definitions and the manifest beside them", async () => {
-    await download();
+  it("records one collection time for every file in the manifest", async () => {
+    await click("CSV data");
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
-    expect(fileNamed(/^campaign_weekly_series\.csv$/)).toBe(
-      buildCampaignWeeklyCSV(CAMPAIGN_EXPORT.series),
+    const rows = fileNamed(/^export_manifest\.csv$/)
+      .split("\n")
+      .slice(1)
+      .map((row) => row.split(","));
+    expect(rows).toHaveLength(11);
+    expect(new Set(rows.map((row) => row[4]))).toEqual(
+      new Set([REPORT_DATASET.collectedAt]),
     );
-    expect(fileNamed(/^campaign_daily_series\.csv$/)).toBe(
-      buildCampaignDailyCSV(CAMPAIGN_EXPORT.series),
-    );
-    expect(fileNamed(/^campaign_current_state\.csv$/)).toBe(
-      buildCampaignCurrentStateCSV(CAMPAIGN_EXPORT),
-    );
-    expect(fileNamed(/^metric_definitions\.csv$/)).toBe(
-      buildMetricDefinitionsCSV(),
-    );
-    expect(mockZipFile).toHaveBeenCalledTimes(12);
   });
 
-  it("records every file's definitions and collection time in the manifest", async () => {
-    await download();
+  it("PDF report: saves the PDF built from the fetched dataset, and nothing else", async () => {
+    await click("PDF report");
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
-    const manifest = fileNamed(/^export_manifest\.csv$/).split("\n");
-    const zipped = mockZipFile.mock.calls
-      .map(([name]) => name as string)
-      .filter((name) => name !== "export_manifest.csv");
-    // A row per other file, keyed by its exact name in the zip.
-    expect(
-      manifest
-        .slice(1)
-        .map((row) => row.split(",")[0])
-        .sort(),
-    ).toEqual(zipped.sort());
-
-    const row = (pattern: RegExp) =>
-      manifest.find((line) => pattern.test(line.split(",")[0]))!.split(",");
-    // The campaign files: shared definitions, the server's capture time, the range.
-    expect(row(/^campaign_weekly_series/)).toEqual(
-      expect.arrayContaining([
-        "shared",
-        "1",
-        CAMPAIGN_EXPORT.metadata.capturedAt,
-        "2026-01-05 to 2026-02-03",
-      ]),
+    expect(mockBuildReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
+    expect(mockSaveAs).toHaveBeenCalledWith(
+      PDF_BLOB,
+      expect.stringMatching(
+        /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+      ),
     );
-    // A legacy snapshot: legacy definitions, read when the dashboard loaded,
-    // and no date range, because none applies to it.
-    const userCounts = row(/^user_counts_/);
-    expect(userCounts[2]).toBe("legacy");
-    expect(userCounts[4]).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
-    expect(userCounts[6]).toBe("not applicable");
+    expect(mockZipFile).not.toHaveBeenCalled();
+    expect(callCount(REPORT_PATH)).toBe(1);
   });
 
-  it("reads every file fresh at the click, and nothing for the export before it", async () => {
-    renderDashboard();
-    await screen.findByRole("button", { name: "Download Data" });
+  it("Download all: one fetch, the CSVs and the PDF in one zip, and a manifest row for the PDF", async () => {
+    await click("Download all");
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
-    // Nothing in the export is fetched until the button is pressed.
-    expect(callCount(LEGACY_SERIES_PATH)).toBe(0);
-    expect(callCount(EXPORT_PATH)).toBe(0);
-    const statsReadsOnLoad = callCount(STATS_PATH);
+    expect(callCount(REPORT_PATH)).toBe(1);
+    expect(mockBuildReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
+    const pdfName = zipped().find((name) => name.endsWith(".pdf"))!;
+    expect(pdfName).toMatch(
+      /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+    );
+    expect(mockZipFile).toHaveBeenCalledWith(pdfName, PDF_BLOB);
+    expect(zipped()).toHaveLength(13);
+    expect(fileNamed(/^export_manifest\.csv$/)).toContain(pdfName);
+    expect(mockSaveAs).toHaveBeenCalledWith(
+      "zip-blob-content",
+      expect.stringMatching(
+        /^nucarpool_analytics_\d{4}-\d{2}-\d{2}_\d{6}\.zip$/,
+      ),
+    );
+  });
 
+  it("reads fresh at every click rather than from the cache", async () => {
+    await click("CSV data");
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
     await act(async () => {
-      screen.getByRole("button", { name: "Download Data" }).click();
-    });
-    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
-
-    const range = expectedInitialRange();
-    expect(trpcSpies(EXPORT_PATH).queryFn).toHaveBeenCalledWith(
-      range,
-      expect.anything(),
-    );
-    // The legacy file covers the same weeks, as the instants its own
-    // procedure takes.
-    expect(trpcSpies(LEGACY_SERIES_PATH).queryFn).toHaveBeenCalledWith(
-      {
-        start: zoneMidnight(range.startDate),
-        end: zoneMidnight(range.endDate),
-      },
-      expect.anything(),
-    );
-
-    // The legacy snapshot files are read again at the click, not taken
-    // from the page-load cache.
-    expect(callCount(STATS_PATH)).toBe(statsReadsOnLoad + 1);
-
-    // A second export goes back to the server rather than the cache.
-    await act(async () => {
-      screen.getByRole("button", { name: "Download Data" }).click();
+      screen.getByRole("button", { name: "CSV data" }).click();
     });
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(2));
-    expect(callCount(EXPORT_PATH)).toBe(2);
+    expect(callCount(REPORT_PATH)).toBe(2);
   });
 
-  it("says so and saves nothing when the export cannot be read", async () => {
-    behaviour.campaignExport = async () => {
+  it("asks for no legacy series on an empty database, over today alone", async () => {
+    behaviour.dateRange = async () => ({ minDate: null, maxDate: null });
+    await click("CSV data");
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+
+    const [input] = trpcSpies(REPORT_PATH).queryFn.mock.calls[0];
+    expect(input).toMatchObject({ legacySeries: false });
+    const { range } = input as {
+      range: { startDate: string; endDate: string };
+    };
+    expect(range.startDate).toBe(range.endDate);
+  });
+
+  it("says so and saves nothing when the dataset cannot be read", async () => {
+    behaviour.reportDataset = async () => {
       throw new Error("UNAUTHORIZED");
     };
 
-    await download();
+    await click("Download all");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The export could not be prepared.",
     );
     expect(mockSaveAs).not.toHaveBeenCalled();
-    // The dashboard itself is still there.
-    expect(
-      screen.getByRole("button", { name: "Download Data" }),
-    ).toBeInTheDocument();
+    expect(mockBuildReportPdf).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "CSV data" })).toBeEnabled();
+  });
+
+  it("keeps CSV data available when the PDF cannot be built, and retries the PDF", async () => {
+    mockBuildReportPdf.mockRejectedValueOnce(new Error("font fetch failed"));
+
+    await click("PDF report");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't build the PDF. The CSV data is still available.",
+    );
+    expect(mockSaveAs).not.toHaveBeenCalled();
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Try again" }).click();
+    });
+    await waitFor(() =>
+      expect(mockSaveAs).toHaveBeenCalledWith(PDF_BLOB, expect.any(String)),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => {
+      screen.getByRole("button", { name: "CSV data" }).click();
+    });
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(2));
+  });
+
+  it("disables all three while an export runs, and says what it is doing", async () => {
+    let release: (value: unknown) => void = () => {};
+    behaviour.reportDataset = () =>
+      new Promise((resolve) => {
+        release = () => resolve(REPORT_DATASET);
+      });
+
+    await click("PDF report");
+
+    expect(await screen.findByText("Collecting data…")).toBeInTheDocument();
+    for (const name of ["PDF report", "CSV data", "Download all"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    await act(async () => {
+      release(undefined);
+    });
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: "PDF report" })).toBeEnabled();
   });
 });
 
@@ -802,7 +788,7 @@ describe("AdminData's date-range slider and text selection", () => {
     renderDashboard();
 
     const button = await screen.findByRole("button", {
-      name: "Download Data",
+      name: "CSV data",
     });
     expect(mouseDownPrevented(button)).toBe(false);
   });

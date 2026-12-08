@@ -21,25 +21,17 @@ import { ConfigProvider, Slider } from "antd";
 import JSZip from "jszip";
 import { saveAs } from "file-saver";
 import useIsHydrated from "../../utils/useIsHydrated";
-import {
-  buildDaysByWeekdayCSV,
-  buildDaysFrequencyCSV,
-  buildLineChartCSV,
-  buildQuickStatsCSV,
-  buildRequestFunnelCSV,
-  buildSupplyByCityCSV,
-  buildUserCountsCSV,
-} from "../../utils/adminDashboardCsv";
 import { averagePerGroup, percentOf } from "../../utils/adminQuickStats";
 import {
-  buildCampaignCurrentStateCSV,
-  buildCampaignDailyCSV,
-  buildCampaignWeeklyCSV,
-  buildExportManifestCSV,
-  buildMetricDefinitionsCSV,
-  CAMPAIGN_FILE_NAMES,
-  type ManifestEntry,
-} from "../../utils/campaignExportCsv";
+  allZipName,
+  buildCsvExportFiles,
+  type CsvFile,
+  csvZipName,
+  exportStamp,
+  reportPdfManifestEntry,
+  reportPdfName,
+} from "../../utils/adminExportFiles";
+import type { AdminReportDataset } from "../../utils/types";
 import {
   clampSelection,
   defaultSelection,
@@ -49,10 +41,54 @@ import {
   weekAxis,
   type WeekSelection,
 } from "../../utils/campaignWeekRange";
-import {
-  easternDateOf,
-  zoneMidnight,
-} from "../../server/analytics/easternCalendar";
+import { easternDateOf } from "../../server/analytics/easternCalendar";
+
+/** Which of the three Data-tab downloads was asked for (SCRUM-832). */
+type ExportKind = "pdf" | "csv" | "all";
+
+const EXPORT_BUTTONS: { kind: ExportKind; label: string }[] = [
+  { kind: "pdf", label: "PDF report" },
+  { kind: "csv", label: "CSV data" },
+  { kind: "all", label: "Download all" },
+];
+
+/**
+ * Where an export is. A failure says which stage failed: collecting is the
+ * network or the server, building is the PDF (fonts, charts, layout), and a
+ * PDF that cannot be built leaves the CSV download working.
+ */
+type ExportState =
+  | { status: "idle" }
+  | { status: "collecting" | "building"; kind: ExportKind }
+  | {
+      status: "failed";
+      stage: "collect" | "build";
+      kind: ExportKind;
+      message?: string;
+    };
+
+/**
+ * The server's own words when it refuses the range, which tell the admin
+ * what to change; anything else gets the generic message.
+ */
+const rangeErrorMessage = (error: unknown): string | undefined => {
+  const data = (error as { data?: { code?: string } } | null)?.data;
+  return data?.code === "BAD_REQUEST" && error instanceof Error
+    ? error.message
+    : undefined;
+};
+
+/** Zips the files (and the PDF, for "Download all") and saves the zip. */
+const saveZip = async (
+  files: readonly CsvFile[],
+  name: string,
+  pdf?: { name: string; contents: Blob },
+) => {
+  const zip = new JSZip();
+  for (const file of files) zip.file(file.name, file.contents);
+  if (pdf) zip.file(pdf.name, pdf.contents);
+  saveAs(await zip.generateAsync({ type: "blob" }), name);
+};
 
 /** "2026-12-07" as "Dec 07, 2026", read as a plain date so no zone shifts it. */
 const calendarLabel = (calendarDate: string): string => {
@@ -85,9 +121,9 @@ function AdminData() {
   // the axis does not shift under the slider mid-drag. The server checks
   // every range against its own clock.
   const [mountedAt] = useState(() => new Date());
-  const [exportState, setExportState] = useState<"idle" | "busy" | "failed">(
-    "idle",
-  );
+  const [exportState, setExportState] = useState<ExportState>({
+    status: "idle",
+  });
   const utils = trpc.useUtils();
 
   /*
@@ -246,203 +282,81 @@ function AdminData() {
       : "";
 
   /*
-   * The zip: the seven legacy CSVs, built exactly as before so a spreadsheet
-   * built on one keeps working, and five files beside them.
+   * Three downloads, one read (SCRUM-832). Whichever button is pressed, the
+   * dataset is fetched once, fresh, from `getReportDataset`, which reads the
+   * campaign series and current state and the dashboard's legacy snapshot
+   * and series in one server transaction. Every CSV and the PDF are then
+   * built from that one object, so a number in the PDF cannot differ from
+   * its CSV cell, and `export_manifest.csv` records one collection time.
    *
-   * Every file is read when the button is pressed, not taken from what the
-   * page loaded with: the legacy snapshot is fetched again, beside the
-   * legacy growth series for the selected weeks and the campaign export.
-   * The campaign files come from one server transaction; the legacy files
-   * are two further reads made at the same moment, not inside it.
-   * `export_manifest.csv` records which is which and when each was read, and
-   * `metric_definitions.csv` what every column means.
+   * The fetch skips the cache: an export must say when its numbers were
+   * read, and a cached answer would carry an older time than the click. So
+   * the files can differ from the charts on screen if the data changed since
+   * the page loaded; the manifest's time is the files' time.
    *
-   * All three fetches skip the cache: an export must say when its numbers
-   * were read, and a cached answer would carry an older time than the click.
-   * So the legacy files can differ from the charts on screen if the data
-   * changed since the page loaded; the manifest's time is the files' time.
+   * The PDF code, jsPDF and the fonts load only here, through `import()`,
+   * so a plain visit to `/admin` downloads none of them. A PDF that fails
+   * to build says so and leaves "CSV data" usable.
    */
-  const handleDownloadData = async () => {
-    setExportState("busy");
+  const runExport = async (kind: ExportKind) => {
+    setExportState({ status: "collecting", kind });
+    const today = easternDateOf(new Date());
+    // With no data there is no slider, so no range; the export still
+    // carries today's snapshot, over a one-day series, and the legacy
+    // `line_chart` file is then its header row alone, as it always was.
+    const range = campaignRange ?? { startDate: today, endDate: today };
+
+    let dataset: AdminReportDataset;
     try {
-      const now = new Date();
-      const today = easternDateOf(now);
-      // With no data there is no slider, so no range; the export still
-      // carries today's snapshot, over a one-day series.
-      const range = campaignRange ?? { startDate: today, endDate: today };
-
-      const legacyRequestedAt = new Date();
-      const [fresh, legacySeries, campaign] = await Promise.all([
-        utils.user.admin.getDashboardStats.fetch(undefined, { staleTime: 0 }),
-        // Only once the slider exists, as before: with no data there is no
-        // window, and the legacy file is then its header row alone.
-        campaignRange
-          ? utils.user.admin.getDashboardSeries.fetch(
-              {
-                start: zoneMidnight(range.startDate),
-                end: zoneMidnight(range.endDate),
-              },
-              { staleTime: 0 },
-            )
-          : Promise.resolve(undefined),
-        utils.user.admin.getCampaignExport.fetch(range, { staleTime: 0 }),
-      ]);
-
-      const zip = new JSZip();
-      const dateRaw = new Date().toLocaleDateString();
-      const date = dateRaw.replace(/\//g, "_");
-      const legacy = (stem: string) => `${stem}_${date}.csv`;
-
-      zip.file(legacy("line_chart"), buildLineChartCSV(legacySeries));
-      zip.file(legacy("user_counts"), buildUserCountsCSV(fresh.userCounts));
-      zip.file(
-        legacy("days_frequency"),
-        buildDaysFrequencyCSV(fresh.daysFrequency),
+      dataset = await utils.user.admin.getReportDataset.fetch(
+        { range, legacySeries: campaignRange !== null },
+        { staleTime: 0 },
       );
-      zip.file(
-        legacy("days_by_weekday"),
-        buildDaysByWeekdayCSV(fresh.daysByWeekday),
-      );
-      zip.file(
-        legacy("request_funnel"),
-        buildRequestFunnelCSV(fresh.requestFunnel),
-      );
-      zip.file(
-        legacy("supply_by_city"),
-        buildSupplyByCityCSV(fresh.supplyByCity),
-      );
-      zip.file(
-        legacy("quick_stats"),
-        buildQuickStatsCSV({
-          ...fresh.conversations,
-          groupCount: fresh.groups.groupCount,
-          percentDriversInGroup: percentOf(
-            fresh.groups.driversInGroup,
-            fresh.groups.totalDrivers,
-          ),
-          percentRidersInGroup: percentOf(
-            fresh.groups.ridersInGroup,
-            fresh.groups.totalRiders,
-          ),
-          averageRidersPerGroup: averagePerGroup(
-            fresh.groups.ridersInGroup,
-            fresh.groups.groupCount,
-          ),
-        }),
-      );
-
-      zip.file(
-        CAMPAIGN_FILE_NAMES.weekly,
-        buildCampaignWeeklyCSV(campaign.series),
-      );
-      zip.file(
-        CAMPAIGN_FILE_NAMES.daily,
-        buildCampaignDailyCSV(campaign.series),
-      );
-      zip.file(
-        CAMPAIGN_FILE_NAMES.current,
-        buildCampaignCurrentStateCSV(campaign),
-      );
-      zip.file(CAMPAIGN_FILE_NAMES.definitions, buildMetricDefinitionsCSV());
-
-      const snapshotAt = legacyRequestedAt.toISOString();
-      const legacySnapshot = (
-        stem: string,
-        contents: string,
-      ): ManifestEntry => ({
-        file: legacy(stem),
-        stem,
-        definitions: "legacy",
-        definitionsVersion: null,
-        collectedAt: snapshotAt,
-        dateRange: null,
-        contents: `Current-state snapshot on legacy definitions (staff included), read when the export ran: ${contents}`,
+    } catch (error) {
+      setExportState({
+        status: "failed",
+        stage: "collect",
+        kind,
+        message: rangeErrorMessage(error),
       });
-      const campaignEntry = (
-        file: string,
-        stem: string,
-        dateRange: ManifestEntry["dateRange"],
-        contents: string,
-      ): ManifestEntry => ({
-        file,
-        stem,
-        definitions: "shared",
-        definitionsVersion: campaign.metadata.definitionsVersion,
-        collectedAt: campaign.metadata.capturedAt,
-        dateRange,
-        contents,
-      });
-      const seriesRange = {
-        startDate: campaign.metadata.startDate,
-        endDate: campaign.metadata.endDate,
-      };
+      return;
+    }
 
-      const manifest: ManifestEntry[] = [
-        campaignEntry(
-          CAMPAIGN_FILE_NAMES.weekly,
-          "campaign_weekly_series",
-          seriesRange,
-          "Historical and surviving-record series per Monday-start America/New_York week, staff excluded, with totals since the beginning.",
-        ),
-        campaignEntry(
-          CAMPAIGN_FILE_NAMES.daily,
-          "campaign_daily_series",
-          seriesRange,
-          "The same series per America/New_York day.",
-        ),
-        campaignEntry(
-          CAMPAIGN_FILE_NAMES.current,
-          "campaign_current_state",
-          null,
-          "Current-state snapshot and estimated last-seen buckets, staff excluded, read in the same transaction as the two series.",
-        ),
-        {
-          file: legacy("line_chart"),
-          stem: "line_chart",
-          definitions: "legacy",
-          definitionsVersion: null,
-          collectedAt: legacyRequestedAt.toISOString(),
-          dateRange: legacySeries ? seriesRange : null,
-          contents:
-            "Legacy growth series (staff included, Sunday-start weeks in the server's timezone, running totals that restart at the start of the window).",
-        },
-        legacySnapshot("user_counts", "users by role, status and onboarding."),
-        legacySnapshot(
-          "days_frequency",
-          "active drivers and riders per weekday.",
-        ),
-        legacySnapshot(
-          "days_by_weekday",
-          "active drivers and riders per weekday, with the unspecified count.",
-        ),
-        legacySnapshot("request_funnel", "the request funnel."),
-        legacySnapshot(
-          "supply_by_city",
-          "live drivers, riders and open seats per city.",
-        ),
-        legacySnapshot("quick_stats", "conversation and group statistics."),
-        {
-          file: CAMPAIGN_FILE_NAMES.definitions,
-          stem: "metric_definitions",
-          definitions: "none",
-          definitionsVersion: null,
-          collectedAt: campaign.metadata.capturedAt,
-          dateRange: null,
-          contents:
-            "What every column of every data file means: kind, definition, source, population and limitations.",
-        },
-      ];
-      zip.file(CAMPAIGN_FILE_NAMES.manifest, buildExportManifestCSV(manifest));
+    const stamp = exportStamp(new Date());
+    try {
+      if (kind === "csv") {
+        await saveZip(buildCsvExportFiles(dataset, stamp), csvZipName(stamp));
+        setExportState({ status: "idle" });
+        return;
+      }
 
-      const content = await zip.generateAsync({ type: "blob" });
-      // A time as well as a date, so two exports on one day are two files
-      // rather than one name a browser has to rename or replace.
-      saveAs(content, `all_data_${date}_${format(now, "HHmmss")}.zip`);
-      setExportState("idle");
+      setExportState({ status: "building", kind });
+      const { buildReportPdf } = await import("../../utils/adminReportBuild");
+      const pdf = await buildReportPdf(dataset);
+
+      if (kind === "pdf") {
+        saveAs(pdf, reportPdfName(stamp));
+      } else {
+        await saveZip(
+          buildCsvExportFiles(dataset, stamp, [
+            reportPdfManifestEntry(dataset, stamp),
+          ]),
+          allZipName(stamp),
+          { name: reportPdfName(stamp), contents: pdf },
+        );
+      }
+      setExportState({ status: "idle" });
     } catch {
-      setExportState("failed");
+      setExportState({
+        status: "failed",
+        stage: kind === "csv" ? "collect" : "build",
+        kind,
+      });
     }
   };
+
+  const busy =
+    exportState.status === "collecting" || exportState.status === "building";
 
   return (
     /*
@@ -462,22 +376,40 @@ function AdminData() {
      */
     <div className="h-full w-full overflow-y-auto py-4">
       <div className="flex h-full w-full flex-col space-y-4 px-8">
-        <div className="flex items-center gap-4">
-          <button
-            onClick={handleDownloadData}
-            disabled={exportState === "busy"}
-            className="bg-northeastern-red self-start rounded px-4 py-2 font-bold text-white hover:bg-red-700"
-          >
-            Download Data
-          </button>
-          {exportState === "busy" ? (
-            <span className="font-montserrat text-sm">Preparing export…</span>
-          ) : null}
-          {exportState === "failed" ? (
-            <span role="alert" className="font-montserrat text-sm">
-              The export could not be prepared. Nothing was downloaded; try
-              again.
-            </span>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-4">
+            {EXPORT_BUTTONS.map(({ kind, label }) => (
+              <button
+                key={kind}
+                onClick={() => runExport(kind)}
+                disabled={busy}
+                className="bg-northeastern-red self-start rounded px-4 py-2 font-bold text-white hover:bg-red-700"
+              >
+                {label}
+              </button>
+            ))}
+            {exportState.status === "collecting" ? (
+              <span className="font-montserrat text-sm">Collecting data…</span>
+            ) : null}
+            {exportState.status === "building" ? (
+              <span className="font-montserrat text-sm">Building PDF…</span>
+            ) : null}
+          </div>
+          {exportState.status === "failed" ? (
+            <div className="flex items-center gap-4">
+              <span role="alert" className="font-montserrat text-sm">
+                {exportState.stage === "build"
+                  ? "Couldn't build the PDF. The CSV data is still available."
+                  : (exportState.message ??
+                    "The export could not be prepared. Nothing was downloaded; try again.")}
+              </span>
+              <button
+                onClick={() => runExport(exportState.kind)}
+                className="font-montserrat text-sm font-bold underline"
+              >
+                Try again
+              </button>
+            </div>
           ) : null}
         </div>
 

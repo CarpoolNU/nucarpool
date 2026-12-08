@@ -26,10 +26,14 @@ interface BarChartOnboardingProps {
   driverDayCount: number[];
 }
 
-function BarChartDaysFrequency({
+/**
+ * The chart's Chart.js configuration, pure, so the PDF report (SCRUM-832)
+ * draws exactly the chart the dashboard draws.
+ */
+export const buildDaysFrequencyChartConfig = ({
   riderDayCount,
   driverDayCount,
-}: BarChartOnboardingProps) {
+}: BarChartOnboardingProps) => {
   const labels = ["Su", "M", "Tu", "W", "Th", "F", "S"];
 
   const barData: ChartData<"bar"> = {
@@ -98,6 +102,13 @@ function BarChartDaysFrequency({
       },
     },
   };
+
+  return { type: "bar" as const, data: barData, options: barOptions };
+};
+
+function BarChartDaysFrequency(props: BarChartOnboardingProps) {
+  const { data: barData, options: barOptions } =
+    buildDaysFrequencyChartConfig(props);
 
   return (
     /*

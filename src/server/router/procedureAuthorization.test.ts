@@ -122,6 +122,9 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   // dashboard they feed; a student must not read platform-wide counts.
   "user.admin.getCampaignSeries": "admin",
   "user.admin.getCampaignExport": "admin",
+  // SCRUM-832: the report export's one-transaction dataset, the union of
+  // the campaign export and the dashboard's legacy aggregates.
+  "user.admin.getReportDataset": "admin",
   "user.admin.getDashboardStats": "admin",
   "user.admin.updateUserPermission": "admin",
   // `admin` is the class, but the resolver additionally requires MANAGER —
