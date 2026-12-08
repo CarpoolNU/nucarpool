@@ -36,6 +36,7 @@ import { feedHref, readFeedView } from "../../components/community/feedView";
 import { listFooterState } from "../../components/community/listFooterState";
 import { readableError } from "../../components/community/readableError";
 import { PostRow } from "../../components/community/postRow";
+import { HandlePrompt } from "../../components/community/handlePrompt";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
@@ -141,6 +142,12 @@ const Search = () => {
           />
         </nav>
       </div>
+
+      {/* As on the feed (SCRUM-797, SCRUM-820). A student can land here first,
+          from the shell's search box or a shared link, and the rows below
+          disable vote and save for them just as the feed's do. Only the
+          results view needs it: the no-term state above has no rows. */}
+      <HandlePrompt member={me.data} onClaimed={() => me.refetch()} />
 
       {footer.kind === "loading" ? (
         <p className="py-12 text-center text-sm text-gray-500">Searching…</p>
