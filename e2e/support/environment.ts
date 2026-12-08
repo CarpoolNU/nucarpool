@@ -132,9 +132,38 @@ export const e2eDatabaseTarget = (): ApprovedTarget =>
 export const E2E_MIXPANEL_TOKEN = "e2e-placeholder-not-a-mixpanel-token";
 
 /**
+ * Whether this run builds and boots the app with Community on (SCRUM-782).
+ *
+ * **One run is one build, and the flag is compiled into it.**
+ * `NEXT_PUBLIC_COMMUNITY_ENABLED` is inlined at build time, into the server
+ * bundle as well as the client one (SCRUM-781), so a Playwright project cannot
+ * flip it per test. A run is either flag-off, which is what production serves
+ * until launch, or flag-on, which is what it serves after. CI runs both.
+ *
+ * **Read from a variable of the suite's own, not from
+ * `NEXT_PUBLIC_COMMUNITY_ENABLED` itself.** That one is set by `.env` on a
+ * developer's machine and by the env contract's placeholders in CI, so
+ * reading it would let whichever of those happened to be loaded decide what
+ * the suite tested. {@link appServerEnv} pins the app's flag from this value
+ * instead, so the build and the collected journeys cannot disagree.
+ *
+ * Anything other than `"true"`, `"false"` or unset is refused rather than
+ * read as off: `E2E_COMMUNITY_ENABLED=1` meaning "off" would run the flag-off
+ * suite under a name that says otherwise.
+ */
+export const e2eCommunityEnabled = (): boolean => {
+  const raw = process.env.E2E_COMMUNITY_ENABLED;
+  if (raw === undefined || raw === "" || raw === "false") return false;
+  if (raw === "true") return true;
+  throw new Error(
+    `E2E_COMMUNITY_ENABLED must be "true" or "false", not ${JSON.stringify(raw)}.`,
+  );
+};
+
+/**
  * The environment the Next server is started with.
  *
- * Only the three values that must not be inherited are set. Everything else
+ * Only the values that must not be inherited are set. Everything else
  * reaches the child through `process.env`, which is `.env` on a developer's
  * machine and the env contract's placeholders in CI — so this cannot drift
  * from `scripts/check-env-contract.js`, and no end-to-end-only copy of the
@@ -148,11 +177,16 @@ export const E2E_MIXPANEL_TOKEN = "e2e-placeholder-not-a-mixpanel-token";
  *
  * `NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN` is pinned so that a developer's real
  * token never reaches the build: see {@link E2E_MIXPANEL_TOKEN}.
+ *
+ * `NEXT_PUBLIC_COMMUNITY_ENABLED` is pinned from {@link e2eCommunityEnabled},
+ * so the build is the one the collected journeys were written for.
  */
 export const appServerEnv = (
   target: ApprovedTarget,
+  communityEnabled: boolean,
 ): Record<string, string> => ({
   DATABASE_URL: target.url,
   NEXTAUTH_URL: E2E_BASE_URL,
   NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN: E2E_MIXPANEL_TOKEN,
+  NEXT_PUBLIC_COMMUNITY_ENABLED: communityEnabled ? "true" : "false",
 });

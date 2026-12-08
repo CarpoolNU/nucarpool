@@ -41,8 +41,39 @@ concurrency:
 
 jobs:
   e2e:
-    name: e2e
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+
+    # Two builds, because `NEXT_PUBLIC_COMMUNITY_ENABLED` is compiled in and one
+    # build cannot serve both (SCRUM-782). Before this, every CI build of the
+    # app had Community off, so the configuration production runs once it
+    # launches had never been built or booted by CI at all.
+    #
+    #   e2e            flag off, what production serves today. Every journey
+    #                  except e2e/community/, which the Playwright config does
+    #                  not collect against a flag-off build.
+    #   e2e-community  flag on. The Community journeys only, narrowed on the
+    #                  command line. The flag-off journeys would also pass
+    #                  here, and running them twice would double the most
+    #                  expensive check's runner time to re-prove pages the
+    #                  flag does not reach.
+    #
+    # Revisit the narrowing when the flag goes on in production: from then on
+    # flag-on is the build that ships, and it is the flag-off run that becomes
+    # the one worth trimming.
+    #
+    # `fail-fast: false`, so a failure in one build does not cancel the other
+    # and hide whether it would have passed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: e2e
+            community: "false"
+            paths: ""
+          - name: e2e-community
+            community: "true"
+            paths: e2e/community/
 
     services:
       # The same image and the same reasoning as `test-db.yml`: MySQL 8.0 is the
@@ -86,6 +117,12 @@ jobs:
       # URL as its `DATABASE_URL`, in the server's own environment only; see
       # `e2e/support/environment.ts` for why that is not a circumvention.
       TEST_DATABASE_URL: mysql://root:nucarpool@127.0.0.1:3306/nucarpool_e2e_test
+      # Read by `e2e/support/environment.ts`, which pins the app's own flag
+      # from it for the build and the server. The placeholder env written below
+      # also sets `NEXT_PUBLIC_COMMUNITY_ENABLED=false` for this process; the
+      # Next child is given this value instead, so the placeholder cannot
+      # decide which build a job tests.
+      E2E_COMMUNITY_ENABLED: ${{ matrix.community }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -119,7 +156,10 @@ jobs:
       # `prisma/migrations/` into it and truncates what it finds, before the
       # web server starts. The Playwright config then builds the app and boots
       # it on port 3100.
-      - run: yarn test:e2e
+      #
+      # `paths` is empty for the flag-off job, so it runs every collected
+      # journey.
+      - run: yarn test:e2e ${{ matrix.paths }}
       # Traces and screenshots from failures, which are what make a CI-only
       # failure diagnosable without reproducing it. `if: always()` so they
       # survive the failing run that needs them; the report directory is absent
@@ -128,7 +168,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report
+          # One per job: two uploads under one name in a run conflict.
+          name: playwright-report-${{ matrix.name }}
           path: |
             playwright-report/
             test-results/
