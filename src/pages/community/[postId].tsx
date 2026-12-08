@@ -274,7 +274,10 @@ const PostDetail = () => {
   };
 
   return (
-    <CommunityShell>
+    // Back from a profile puts a long thread where the reader left it
+    // (SCRUM-821). The replies are what make it long, so it waits for them as
+    // the lists wait for their rows.
+    <CommunityShell restoreScrollWhen={commentFooter.kind !== "loading"}>
       <Link href="/community" className="text-sm text-gray-500 hover:underline">
         Back to the community
       </Link>

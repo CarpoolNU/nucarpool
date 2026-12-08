@@ -187,7 +187,10 @@ const Profile = () => {
   const isSelf = me.data?.handle === profile.data.handle;
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the posts where the reader left them
+    // (SCRUM-821). Only this return opts in: every one above it is a state
+    // with no list to scroll.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       <Link href="/community" className="text-sm text-gray-500 hover:underline">
         Back to the community
       </Link>

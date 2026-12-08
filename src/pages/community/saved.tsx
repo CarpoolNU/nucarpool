@@ -148,7 +148,11 @@ const Saved = () => {
   });
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the list where the reader left it (SCRUM-821).
+    // `footer` counts the drain as loading, which keeps the restore out of a
+    // column that holds only "Loading…": it runs once, and a browser would
+    // clamp it to the top there.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       <h1 className="font-montserrat text-lg font-bold">Saved</h1>
       <p className="mt-1 text-sm text-gray-500">
         Newest save first. Unsaving a post removes it from this list.
