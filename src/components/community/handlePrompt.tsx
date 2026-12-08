@@ -1,5 +1,6 @@
 /**
- * The way to the handle gate from the feed (SCRUM-797).
+ * The way to the handle gate from the feed (SCRUM-797) and from search
+ * results (SCRUM-820), the two lists of `PostRow`s a first visit can land on.
  *
  * **Why the feed needs one.** Every student starts without a handle, so on a
  * first visit vote and save are disabled and Report is not drawn at all. The
