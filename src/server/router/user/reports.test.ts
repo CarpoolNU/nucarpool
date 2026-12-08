@@ -541,6 +541,15 @@ describe("per-reporter rate limit", () => {
   const NOW = new Date();
   const OUTSIDE_WINDOW = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
 
+  // Written out, not rebuilt from the window constant, so a change to the
+  // window or to how it is worded fails here instead of passing silently.
+  it("names the wait, and not the limit, in the refusal", () => {
+    expect(REPORT_RATE_LIMIT_MESSAGE).toBe(
+      "You've filed a lot of reports recently. Try again in 24 hours.",
+    );
+    expect(REPORT_RATE_LIMIT_MESSAGE).not.toContain("20");
+  });
+
   it("refuses the 21st report inside the window, writing nothing", async () => {
     const db = buildReportsDb({ reports: reportsFor(ME, 20, NOW) });
     const { caller } = callerFor(sessionFor(ME), db);
