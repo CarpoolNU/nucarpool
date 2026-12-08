@@ -35,6 +35,7 @@
 import { randomUUID } from "crypto";
 import type { BrowserContext } from "@playwright/test";
 import type { Permission, PrismaClient, Role } from "@prisma/client";
+import { CURRENT_TERMS_VERSION } from "../../src/utils/termsAcceptance";
 import { E2E_BASE_URL, SESSION_COOKIE_NAME } from "./environment";
 
 /**
@@ -80,6 +81,16 @@ export type SeedSessionOptions = {
 
   /** Overrides the generated display name, when a test asserts on it. */
   name?: string;
+
+  /**
+   * Whether the user has accepted the current terms. Off by default, which is
+   * what a new account looks like, and every authenticated page then opens
+   * the Terms and Conditions dialog over itself. A journey that wants the page
+   * underneath sets this rather than updating the row itself. Community's
+   * writes also re-check terms on every call (SCRUM-803), so its journeys need
+   * this to post at all.
+   */
+  termsAccepted?: boolean;
 };
 
 export type SeededUser = {
@@ -105,7 +116,13 @@ export const seedSessionUser = async (
   prisma: PrismaClient,
   options: SeedSessionOptions = {},
 ): Promise<SeededUser> => {
-  const { permission = "USER", isOnboarded = true, role, name } = options;
+  const {
+    permission = "USER",
+    isOnboarded = true,
+    role,
+    name,
+    termsAccepted = false,
+  } = options;
 
   // `randomUUID` rather than a counter: Playwright runs workers in separate
   // processes, so a counter would collide across them without a shared lock.
@@ -122,6 +139,15 @@ export const seedSessionUser = async (
       email: `e2e-${handle}@example.com`,
       permission,
       isOnboarded,
+      // The version is imported rather than written out, so a re-versioned
+      // terms text does not silently put the dialog back over every journey.
+      ...(termsAccepted
+        ? {
+            licenseSigned: true,
+            licenseSignedAt: new Date(),
+            licenseVersion: CURRENT_TERMS_VERSION,
+          }
+        : {}),
     },
   });
 
