@@ -101,7 +101,10 @@ const Search = () => {
   });
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the results where the reader left them, as on
+    // the feed (SCRUM-798, SCRUM-821). Ready on the first render with any
+    // answer, which on a return is the cached pages.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       <h1 className="font-montserrat text-lg font-bold">
         Results for “{term}”
       </h1>
