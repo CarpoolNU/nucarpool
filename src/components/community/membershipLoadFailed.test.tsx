@@ -95,6 +95,7 @@ const POST: PublicPost = {
   title: "Rides to Kendall on Mondays",
   content: "Leaving Huntington at 8.",
   categorySlug: "rides",
+  categoryName: "Rides",
   author: { handle: "avery" },
   voteCount: 3,
   commentCount: 0,

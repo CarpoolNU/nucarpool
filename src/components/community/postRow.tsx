@@ -52,7 +52,7 @@ export const PostRow = ({
       <p className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
         <HandleLink handle={post.author.handle} />
         <span className="rounded bg-gray-100 px-1.5 py-0.5">
-          {post.categorySlug}
+          {post.categoryName}
         </span>
         <span>{timeAgo(post.dateCreated)}</span>
         {post.edited ? <span>edited</span> : null}

@@ -17,7 +17,18 @@ export type PublicPost = {
   id: string;
   title: string;
   content: string;
+  /** What links and filters use. Never shown to a reader as the label. */
   categorySlug: string;
+  /**
+   * What a reader sees as the post's category (SCRUM-814).
+   *
+   * **Resolved on the server, from the same row as the slug**, rather than
+   * looked up in the browser through `posts.categories`. That query is the
+   * *active* categories, so a post in a retired one (SCRUM-690) would find
+   * nothing there; here it is answered by id, which covers every post on the
+   * page by construction.
+   */
+  categoryName: string;
   author: { handle: string };
   voteCount: number;
   commentCount: number;
@@ -74,9 +85,12 @@ export type PublicCategory = {
  */
 export const UNKNOWN_AUTHOR_HANDLE = MISSING_PROFILE_HANDLE;
 
+/** The two halves of a post's category that {@link PublicPost} carries. */
+export type PostCategoryLabel = Pick<StoredCategory, "slug" | "name">;
+
 export const toPublicPost = (
   post: StoredPost,
-  categorySlug: string,
+  category: PostCategoryLabel,
   authorHandle: string | undefined,
   viewerHasVoted = false,
   viewerHasSaved = false,
@@ -85,7 +99,8 @@ export const toPublicPost = (
   id: post.id,
   title: post.title,
   content: post.content,
-  categorySlug,
+  categorySlug: category.slug,
+  categoryName: category.name,
   author: { handle: authorHandle ?? UNKNOWN_AUTHOR_HANDLE },
   voteCount: post.voteCount,
   commentCount: post.commentCount,

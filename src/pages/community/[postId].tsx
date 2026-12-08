@@ -305,7 +305,7 @@ const PostDetail = () => {
           <p className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
             <HandleLink handle={post.data.author.handle} />
             <span className="rounded bg-gray-100 px-1.5 py-0.5">
-              {post.data.categorySlug}
+              {post.data.categoryName}
             </span>
             <span>{timeAgo(post.data.dateCreated)}</span>
             {post.data.edited ? <span>edited</span> : null}

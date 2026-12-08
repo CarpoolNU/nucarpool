@@ -43,8 +43,16 @@ import {
   type PublicCategory,
   type PublicComment,
   type PublicPost,
+  type PostCategoryLabel,
   type PublicPostReader,
 } from "./public";
+
+/**
+ * A post whose category row is gone: no foreign key prevents that under
+ * `relationMode = "prisma"`. Both halves blank, so the pill renders empty
+ * rather than inventing a label for a category that no longer exists.
+ */
+const MISSING_CATEGORY_LABEL: PostCategoryLabel = { slug: "", name: "" };
 
 export type PostPage = {
   posts: PublicPost[];
@@ -137,7 +145,7 @@ export class PostService implements PublicPostReader {
     // the only caller that can reach this line is the one that just wrote it.
     return toPublicPost(
       stored,
-      category.slug,
+      category,
       actor.profile.handle,
       false,
       false,
@@ -465,8 +473,8 @@ export class PostService implements PublicPostReader {
    *
    * Shared by every read path so that "what a post looks like to a viewer" is
    * answered once — the alternative is three call sites that each remember to
-   * fetch handles, slugs, vote state and save state, until one of them does
-   * not.
+   * fetch handles, category labels, vote state and save state, until one of
+   * them does not.
    */
   private async hydrate(
     userId: string,
@@ -474,11 +482,11 @@ export class PostService implements PublicPostReader {
   ): Promise<PublicPost[]> {
     const postIds = rows.map((row) => row.id);
 
-    const [handles, slugs, voted, saved] = await Promise.all([
+    const [handles, labels, voted, saved] = await Promise.all([
       this.profiles.findManyByUserIds([
         ...new Set(rows.map((r) => r.authorId)),
       ]),
-      this.categorySlugsById(rows.map((r) => r.categoryId)),
+      this.categoryLabelsById(rows.map((r) => r.categoryId)),
       this.votedPostIds(userId, postIds),
       this.savedPostIds(userId, postIds),
     ]);
@@ -491,7 +499,7 @@ export class PostService implements PublicPostReader {
         // under `relationMode = "prisma"`. A blank pill is the right answer to
         // a label that no longer exists anywhere; it used to be the answer to
         // a label that did (SCRUM-690).
-        slugs.get(row.categoryId) ?? "",
+        labels.get(row.categoryId) ?? MISSING_CATEGORY_LABEL,
         handles.get(row.authorId)?.handle,
         voted.has(row.id),
         saved.has(row.id),
@@ -561,25 +569,29 @@ export class PostService implements PublicPostReader {
   }
 
   /**
-   * Slugs for the categories these posts are in — **the ones on the page, not
-   * the ones on offer.**
+   * Slug and name for the categories these posts are in — **the ones on the
+   * page, not the ones on offer.**
    *
    * Built from `listActive()` until SCRUM-690, which meant a post whose
    * category had been retired resolved to nothing and rendered an empty pill.
-   * Asking by id instead makes the map total over the page by construction.
+   * Asking by id instead makes the map total over the page by construction,
+   * and it is why the name is resolved here and not in the browser
+   * (SCRUM-814): the client's category list is that same active-only list.
    *
    * Short-circuits on an empty page, as the vote and save lookups do: the feed
    * reaches here on every request, including the ones with nothing in them.
    */
-  private async categorySlugsById(
+  private async categoryLabelsById(
     categoryIds: readonly string[],
-  ): Promise<ReadonlyMap<string, string>> {
+  ): Promise<ReadonlyMap<string, PostCategoryLabel>> {
     const ids = [...new Set(categoryIds)];
     if (ids.length === 0) {
       return new Map();
     }
     const rows = await this.categories.findManyByIds(ids);
-    return new Map(rows.map((row) => [row.id, row.slug]));
+    return new Map(
+      rows.map((row) => [row.id, { slug: row.slug, name: row.name }]),
+    );
   }
 }
 
