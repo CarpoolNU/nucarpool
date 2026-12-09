@@ -71,7 +71,9 @@ import { ReportService } from "./service";
  * real repositories with a hider that writes down what each `hide` returned.
  *
  * **The threshold is read from {@link COMMUNITY_AUTOHIDE_REPORTERS}**, never
- * written as 3, because SCRUM-747 may change it.
+ * written as 3. This suite tests counting and races, not the number itself:
+ * the races here should pass whatever the threshold is. `autoHide.test.ts`
+ * fixes the value with literal boundaries (SCRUM-747 kept it at three).
  *
  * As in `engagement.db.test.ts`, no barrier forces the interleaving: one
  * `Promise.all` starts every racer before any can finish, and the races that
