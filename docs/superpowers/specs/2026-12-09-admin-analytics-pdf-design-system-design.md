@@ -107,17 +107,19 @@ number of staff with a live search; the city note says so.
 
 All in `src/utils/adminReport/`, reachable from nothing in the app:
 
-| File          | Holds                                                                                     |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `tokens.ts`   | Page geometry, type scale, colours, series, ramp, strokes, chart and table geometry       |
-| `document.ts` | The jsPDF wrapper: fonts, text and shapes in token terms, the draw log, the final pass    |
-| `flow.ts`     | Content-driven pagination: `Block`, `place`, `placeTogether`, `row`, `stack`              |
-| `scale.ts`    | Linear and band scales, round ticks, adaptive date ticks                                  |
-| `charts.ts`   | Column, line, grouped-bar and proportion charts; legend; small-multiple grid; empty state |
-| `blocks.ts`   | Masthead, section heading, figure, headline-figure row, observations, notes               |
-| `table.ts`    | Paginated tables over jspdf-autotable, and a compact single-block table                   |
-| `format.ts`   | Integer, percent and ratio (null on a zero denominator), date and range wording           |
-| `samples.ts`  | The six design-validation pages                                                           |
+| File              | Holds                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------- |
+| `tokens.ts`       | Page geometry, type scale, colours, series, ramp, strokes, chart and table geometry       |
+| `document.ts`     | The jsPDF wrapper: fonts, text and shapes in token terms, the draw log, the final pass    |
+| `flow.ts`         | Content-driven pagination: `Block`, `place`, `placeTogether`, `row`, `stack`              |
+| `scale.ts`        | Linear and band scales, round ticks, adaptive date ticks                                  |
+| `charts.ts`       | Column, line, grouped-bar and proportion charts; legend; small-multiple grid; empty state |
+| `blocks.ts`       | Masthead, section heading, figure, headline-figure row, observations, notes               |
+| `table.ts`        | Paginated tables over jspdf-autotable, and a compact single-block table                   |
+| `format.ts`       | Integer, percent and ratio (null on a zero denominator), date and range wording           |
+| `samples.ts`      | The six design-validation pages                                                           |
+| `derived.ts`      | Derived figures (SCRUM-838): shares and ratios with population checks and suppression     |
+| `observations.ts` | Observation rules (SCRUM-838): traced, suppressible sentences from the snapshot           |
 
 **A block** says how tall it is at a width and draws itself at a position.
 The flow places blocks top to bottom and starts a page only when the next one
