@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import {
   COLOUR,
   contentBox,

@@ -1,5 +1,5 @@
 import { autoTable, type CellDef, type CellHookData } from "jspdf-autotable";
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import type { ReportDocument } from "./document";
 import type { Block, Flow } from "./flow";
 import { COLOUR, PAGE, SPACE, STROKE, TABLE, TYPE } from "./tokens";
@@ -44,8 +44,14 @@ export type TableSpec = {
 const rowHeightEstimate = () =>
   TYPE.tableBody.size * TYPE.tableBody.leading + 2 * TABLE.cellPaddingY;
 
-/** Places a table at the flow's cursor, splitting across pages as needed. */
-export const drawTable = (pdf: ReportDocument, flow: Flow, spec: TableSpec) => {
+/**
+ * The least room {@link drawTable} needs on the page it starts on, with the
+ * gap it opens above itself: the whole of a table short enough to fit a
+ * page, or the title, header and first rows of a longer one. A heading set
+ * just above a table ensures this much below itself, so it is never left at
+ * the foot of a page with its table on the next.
+ */
+export const tableLeadHeight = (pdf: ReportDocument, spec: TableSpec) => {
   const titleHeight = spec.title
     ? pdf.lineHeight(TYPE.figureTitle) + SPACE.xs
     : 0;
@@ -58,9 +64,13 @@ export const drawTable = (pdf: ReportDocument, flow: Flow, spec: TableSpec) => {
     Math.min(spec.rows.length, TABLE.minBodyRowsOnPage) * rowHeightEstimate();
   const whole =
     titleHeight + headHeight + spec.rows.length * rowHeightEstimate();
+  return (whole <= pdf.box().height ? whole : lead) + SPACE.md;
+};
+
+/** Places a table at the flow's cursor, splitting across pages as needed. */
+export const drawTable = (pdf: ReportDocument, flow: Flow, spec: TableSpec) => {
   // Keep a short table whole; a long one needs only its lead on this page.
-  const box = pdf.box();
-  flow.ensure(whole <= box.height ? whole + SPACE.md : lead + SPACE.md);
+  flow.ensure(tableLeadHeight(pdf, spec));
   if (flow.y() > pdf.box().top + 0.01) flow.setY(flow.y() + SPACE.md);
 
   const width = pdf.box().width;

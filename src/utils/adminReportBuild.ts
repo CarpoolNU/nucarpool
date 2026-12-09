@@ -1,25 +1,24 @@
+import { buildDetailedReport } from "./adminReport/detailed";
+import type { ReportFonts, ReportLogo } from "./adminReport/document";
 import { buildExecutiveReport } from "./adminReport/executive";
-import { buildReportModel } from "./adminReportModel";
-import { renderReportPdf, type ReportFonts } from "./adminReportPdf";
-import { renderChartImage } from "./adminReportCharts";
 import type { AdminReportDataset } from "./types";
 
 /**
- * Builds the admin PDF reports in the browser: the Detailed analytics report
- * (SCRUM-832) and the Executive report (SCRUM-839).
+ * Builds the admin PDF reports in the browser: the Executive report
+ * (SCRUM-839) and the Detailed analytics report (SCRUM-840), both drawn as
+ * vector PDFs on the same design system.
  *
  * `AdminData` reaches this only through `await import()`, so this module,
  * jsPDF, jspdf-autotable, the fonts and the logo all load the first time an
  * admin asks for a PDF, and never on a plain visit to `/admin`.
  *
- * The fonts are fetched once from `/fonts/report/` (same origin, so the CSP
- * is unchanged) and used twice from the same bytes: embedded in the PDF, and
- * registered with `FontFace` under report-only family names so the chart
- * canvases draw in exactly the font the PDF text uses.
+ * The fonts and the logo are fetched once from the app's own origin
+ * (`/fonts/report/`, `/logo.png`, so the CSP is unchanged) and embedded in
+ * each PDF. Nothing is drawn on a canvas: until SCRUM-840 the Detailed
+ * report's charts were Chart.js images, which needed the fonts registered
+ * with `FontFace` as well; its charts are now PDF paths like the Executive
+ * report's.
  */
-
-/** The family the charts are drawn in; registered from the embedded bytes. */
-export const CHART_FONT_FAMILY = "ReportMontserrat";
 
 const FONT_FILES = {
   montserratRegular: "Montserrat-Regular.ttf",
@@ -46,37 +45,26 @@ const toBase64 = (bytes: ArrayBuffer): string => {
   return btoa(binary);
 };
 
-type Assets = { fonts: ReportFonts; logo: { dataUrl: string } };
+type Assets = { fonts: ReportFonts; logo: ReportLogo };
 
 let assets: Promise<Assets> | null = null;
 
 const loadAssets = (): Promise<Assets> => {
   assets ??= (async () => {
-    const entries = await Promise.all(
-      (Object.keys(FONT_FILES) as (keyof ReportFonts)[]).map(
-        async (key) =>
-          [key, await fetchBytes(`/fonts/report/${FONT_FILES[key]}`)] as const,
+    const [fonts, logo] = await Promise.all([
+      Promise.all(
+        (Object.keys(FONT_FILES) as (keyof ReportFonts)[]).map(
+          async (key) =>
+            [
+              key,
+              toBase64(await fetchBytes(`/fonts/report/${FONT_FILES[key]}`)),
+            ] as const,
+        ),
       ),
-    );
-    const bytes = Object.fromEntries(entries) as Record<
-      keyof ReportFonts,
-      ArrayBuffer
-    >;
-
-    const faces = [
-      new FontFace(CHART_FONT_FAMILY, bytes.montserratRegular, {
-        weight: "400",
-      }),
-      new FontFace(CHART_FONT_FAMILY, bytes.montserratBold, { weight: "700" }),
-    ];
-    await Promise.all(faces.map((face) => face.load()));
-    faces.forEach((face) => document.fonts.add(face));
-
-    const logo = await fetchBytes("/logo.png");
+      fetchBytes("/logo.png"),
+    ]);
     return {
-      fonts: Object.fromEntries(
-        entries.map(([key, buffer]) => [key, toBase64(buffer)]),
-      ) as ReportFonts,
+      fonts: Object.fromEntries(fonts) as ReportFonts,
       logo: { dataUrl: `data:image/png;base64,${toBase64(logo)}` },
     };
   })().catch((error) => {
@@ -87,45 +75,27 @@ const loadAssets = (): Promise<Assets> => {
   return assets;
 };
 
-/** The PDF for one export's dataset, as a Blob ready to save or zip. */
-export const buildReportPdf = async (
-  dataset: AdminReportDataset,
-): Promise<Blob> => {
-  performance.mark("admin-report:start");
-  const { fonts, logo } = await loadAssets();
-  performance.mark("admin-report:assets");
-  const model = buildReportModel(dataset);
-  const { doc } = await renderReportPdf(model, {
-    fonts,
-    logo,
-    renderChart: (chart, size) =>
-      renderChartImage(chart, size, CHART_FONT_FAMILY),
-  });
-  const blob = doc.output("blob");
-  performance.mark("admin-report:end");
-  performance.measure("admin-report", "admin-report:start", "admin-report:end");
-  return blob;
-};
-
-/**
- * The Executive report (SCRUM-839) for one export's dataset, as a Blob.
- *
- * All vector, so it needs only the embedded fonts and the logo. The chart
- * font registration `loadAssets` also does is for the Detailed report's
- * canvases; it is unneeded here but harmless, and runs once per page load.
- */
-export const buildExecutiveReportPdf = async (
-  dataset: AdminReportDataset,
-): Promise<Blob> => {
-  performance.mark("admin-executive-report:start");
-  const { fonts, logo } = await loadAssets();
-  const { doc } = buildExecutiveReport(dataset, { fonts, logo });
-  const blob = doc.output("blob");
-  performance.mark("admin-executive-report:end");
+/** Times one build in the Performance panel, as `admin-<name>`. */
+const measured = async (name: string, build: () => Promise<Blob>) => {
+  performance.mark(`admin-${name}:start`);
+  const blob = await build();
+  performance.mark(`admin-${name}:end`);
   performance.measure(
-    "admin-executive-report",
-    "admin-executive-report:start",
-    "admin-executive-report:end",
+    `admin-${name}`,
+    `admin-${name}:start`,
+    `admin-${name}:end`,
   );
   return blob;
 };
+
+/** The Detailed analytics report (SCRUM-840) for one export's dataset, as a Blob. */
+export const buildDetailedReportPdf = (dataset: AdminReportDataset) =>
+  measured("detailed-report", async () =>
+    buildDetailedReport(dataset, await loadAssets()).doc.output("blob"),
+  );
+
+/** The Executive report (SCRUM-839) for one export's dataset, as a Blob. */
+export const buildExecutiveReportPdf = (dataset: AdminReportDataset) =>
+  measured("executive-report", async () =>
+    buildExecutiveReport(dataset, await loadAssets()).doc.output("blob"),
+  );

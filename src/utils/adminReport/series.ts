@@ -1,4 +1,4 @@
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import {
   SERIES_COLUMNS,
   SERIES_METRIC_ORDER,
@@ -18,6 +18,13 @@ import { SERIES } from "./tokens";
 
 export type Granularity = "daily" | "weekly";
 export type SeriesMetric = (typeof SERIES_METRIC_ORDER)[number];
+
+/** The longest range, in days, drawn per day rather than per week. */
+export const DAILY_MAX_DAYS = 30;
+
+/** Daily for a range of {@link DAILY_MAX_DAYS} days or fewer, weekly beyond. */
+export const granularityFor = (dataset: AdminReportDataset): Granularity =>
+  dataset.campaign.series.daily.length <= DAILY_MAX_DAYS ? "daily" : "weekly";
 
 const CURRENT = "campaign_current_state";
 

@@ -1,4 +1,5 @@
 import type { CsvFile } from "../utils/adminExportFiles";
+import type { AdminReportDataset } from "../utils/types";
 import type { DrawRecord, ReportDocument } from "../utils/adminReport/document";
 import { contentBox, PAGE } from "../utils/adminReport/tokens";
 import { printedMatchesCsv } from "./reportCsvTrace";
@@ -8,9 +9,9 @@ import { printedMatchesCsv } from "./reportCsvTrace";
  * its draw log: each returns the offending boxes, described, so a test can
  * `expect(...).toEqual([])` and a failure names what to look at.
  *
- * Shared by the design samples' suite and the Executive report's, so both
- * documents are held to the same rules. Test support only; imported by no
- * production module.
+ * Shared by the design samples' suite and the two reports' (Executive and
+ * Detailed), so every document is held to the same rules. Test support only;
+ * imported by no production module.
  */
 
 const EPS = 0.5;
@@ -187,3 +188,61 @@ export const csvMismatches = (
       ({ entry, check }) =>
         `${describeBox(entry)} csv=${check.csv} ${JSON.stringify(entry.trace)}`,
     );
+
+/**
+ * Every nonzero count in the dataset, changed: tripled plus seven, so no
+ * value survives; a fraction (a city's riders per driver) keeps one decimal,
+ * as the dataset holds it, so it does not wrap its cell. Zero stays zero, so
+ * what is empty stays empty and the same notes apply. Dates, flags, labels, the definitions version and
+ * days-in-range are left alone, since a report prints those as structure
+ * rather than as measurements.
+ */
+export const scaledCounts = (
+  dataset: AdminReportDataset,
+): AdminReportDataset => {
+  const keep = new Set(["definitionsVersion", "daysInRange"]);
+  const walk = (value: unknown, key?: string): unknown => {
+    if (typeof value === "number") {
+      if (keep.has(key ?? "") || value === 0) return value;
+      // A ratio the dataset holds to one decimal stays at one decimal.
+      return Number.isInteger(value)
+        ? value * 3 + 7
+        : Math.round((value * 3 + 7) * 10) / 10;
+    }
+    if (value instanceof Date) return value;
+    if (Array.isArray(value)) return value.map((item) => walk(item, key));
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => [k, walk(v, k)]),
+      );
+    return value;
+  };
+  return walk(dataset) as AdminReportDataset;
+};
+
+/**
+ * Printed text with a digit that carries no trace of its own, as sorted
+ * "role: text" strings. Built from a dataset and from its
+ * {@link scaledCounts} copy, the two lists must be equal: no untraced digit
+ * depends on the data.
+ */
+export const untracedDigits = (log: readonly DrawRecord[]) =>
+  log
+    .filter((e) => e.text && /\d/.test(e.text))
+    .filter((e) => !e.trace && !e.derivation)
+    // Checked elsewhere, or not measurements: a value scale's ticks, a
+    // proportion's shares, the observations' quotes, the page numbers.
+    .filter(
+      (e) =>
+        ![
+          "y-tick",
+          "share-label",
+          "observation",
+          "observation-number",
+        ].includes(e.role ?? ""),
+    )
+    .filter((e) => !(e.kind === "chrome" && e.text!.startsWith("Page ")))
+    // A value axis's ticks (a bar chart's are x-ticks); date ticks stay.
+    .filter((e) => !(e.role === "x-tick" && /^[\d,.]+$/.test(e.text!)))
+    .map((e) => `${e.role ?? e.kind}: ${e.text}`)
+    .sort();

@@ -1,5 +1,5 @@
 import type { CsvFile } from "../utils/adminExportFiles";
-import type { Trace } from "../utils/adminReportModel";
+import type { Trace } from "../utils/adminReport/trace";
 
 /**
  * Reading a printed report number back out of the CSVs of the same export

@@ -1,4 +1,4 @@
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import type { ReportDocument } from "./document";
 import type { Block } from "./flow";
 import { bandScale, dateTicks, linearScale, tickLabel } from "./scale";

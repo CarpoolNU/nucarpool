@@ -2,6 +2,8 @@ import {
   allZipName,
   buildCsvExportFiles,
   csvZipName,
+  executiveReportPdfManifestEntry,
+  executiveReportPdfName,
   exportStamp,
   LEGACY_STEMS,
   reportPdfManifestEntry,
@@ -34,11 +36,12 @@ import {
  * The CSVs of a Data-tab export (SCRUM-832).
  *
  * The export moved from `AdminData` into `buildCsvExportFiles` so the CSV zip
- * and "Download all" share one builder and one dataset. Nothing a spreadsheet
- * could depend on may change: these pin every file to the very builder it
- * came from before the move, the legacy names to `<stem>_<date>.csv`, and the
- * zip names. What did change is pinned too: one collection time for every
- * file, and a manifest row for the PDF in "Download all".
+ * and the complete data package (once "Download all") share one builder and
+ * one dataset. Nothing a spreadsheet could depend on may change: these pin
+ * every file to the very builder it came from before the move, the legacy
+ * names to `<stem>_<date>.csv`, and the zip names. What did change is pinned
+ * too: one collection time for every file, and a manifest row for each PDF
+ * in the package (SCRUM-840).
  */
 
 const stamp = exportStamp(FIXTURE_NOW);
@@ -126,6 +129,9 @@ describe("the CSV files are exactly what the export wrote before", () => {
     expect(reportPdfName(stamp)).toBe(
       "nucarpool_analytics_report_2026-12-08_120000.pdf",
     );
+    expect(executiveReportPdfName(stamp)).toBe(
+      "nucarpool_executive_report_2026-12-08_120000.pdf",
+    );
   });
 });
 
@@ -152,18 +158,31 @@ describe("the manifest", () => {
     );
   });
 
-  it("gains a row for the PDF in Download all, from the same read", () => {
-    const withPdf = buildCsvExportFiles(dataset, stamp, [
+  it("gains a row for each PDF in the complete data package, from the same read", () => {
+    const withPdfs = buildCsvExportFiles(dataset, stamp, [
+      executiveReportPdfManifestEntry(dataset, stamp),
       reportPdfManifestEntry(dataset, stamp),
     ]);
-    const [header, ...rows] = manifestOf(withPdf);
-    const pdf = rows.find((row) => row[0] === reportPdfName(stamp))!;
-    expect(pdf[header.indexOf("collected_at_utc")]).toBe(dataset.collectedAt);
-    expect(pdf[header.indexOf("date_range")]).toBe(
-      `${dataset.campaign.metadata.startDate} to ${dataset.campaign.metadata.endDate}`,
-    );
-    // Every CSV is unchanged by the PDF's presence, apart from the manifest.
-    withPdf
+    const [header, ...rows] = manifestOf(withPdfs);
+    const column = (row: string[], name: string) => row[header.indexOf(name)];
+    const pdfRows = rows.filter((row) => row[0].endsWith(".pdf"));
+    expect(
+      pdfRows.map((row) => [row[0], column(row, "definitions_file_key")]),
+    ).toEqual([
+      [executiveReportPdfName(stamp), "executive_report"],
+      [reportPdfName(stamp), "analytics_report"],
+    ]);
+    for (const pdf of pdfRows) {
+      expect(column(pdf, "collected_at_utc")).toBe(dataset.collectedAt);
+      expect(column(pdf, "date_range")).toBe(
+        `${dataset.campaign.metadata.startDate} to ${dataset.campaign.metadata.endDate}`,
+      );
+      expect(column(pdf, "definitions")).toBe("none");
+    }
+    // The CSV rows are unchanged, and come first.
+    expect(rows.slice(0, rows.length - 2)).toEqual(manifestOf().slice(1));
+    // Every CSV is unchanged by the PDFs' presence, apart from the manifest.
+    withPdfs
       .filter((file) => file.stem !== "export_manifest")
       .forEach((file, index) => expect(file).toEqual(files[index]));
   });
