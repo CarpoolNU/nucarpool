@@ -1,7 +1,10 @@
 /**
- * SCRUM-832, through the real stack: an admin downloads the PDF report, the
- * CSV data and "Download all" from `/admin` -> Data, in a production build,
- * against a real MySQL, with Chart.js drawing on real canvases.
+ * SCRUM-832 and SCRUM-839, through the real stack: an admin downloads the
+ * Executive report, the Detailed analytics report (the PDF once labelled
+ * "PDF report"), the CSV data and "Download all" from `/admin` -> Data, in
+ * a production build, against a real MySQL, with Chart.js drawing the
+ * Detailed report's charts on real canvases. The Executive report is all
+ * vector and needs no canvas.
  *
  * The jest suites build the PDF with stubbed chart images and check its
  * layout and numbers from the renderer's draw log. What only a browser can
@@ -53,10 +56,16 @@ const bytesOf = async (download: Download) =>
 const pageCount = (pdf: Buffer) =>
   (pdf.toString("latin1").match(/\/Type\s*\/Page(?!s)/g) ?? []).length;
 
+/** The document title jsPDF writes into the info dictionary, uncompressed. */
+const titleOf = (pdf: Buffer) =>
+  /\/Title \(([^)]*)\)/.exec(pdf.toString("latin1"))?.[1];
+
 const openDataTab = async (page: Page) => {
   await page.goto("/admin");
   await page.getByRole("button", { name: "Data", exact: true }).click();
-  await expect(page.getByRole("button", { name: "PDF report" })).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Detailed analytics report" }),
+  ).toBeEnabled();
 };
 
 /** Every report-only CSP violation the page logs while the test runs. */
@@ -89,14 +98,45 @@ test.describe("admin report downloads", () => {
     }
   });
 
-  test("PDF report downloads a real, multi-page PDF", async ({ page }) => {
+  test("Executive report downloads a real, short PDF", async ({ page }) => {
     const csp = watchCsp(page);
     await openDataTab(page);
 
     const started = Date.now();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: "PDF report" }).click(),
+      page.getByRole("button", { name: "Executive report" }).click(),
+    ]);
+    const elapsed = Date.now() - started;
+
+    expect(download.suggestedFilename()).toMatch(
+      /^nucarpool_executive_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+    );
+    const pdf = await bytesOf(download);
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(titleOf(pdf)).toBe("NUCarpool Executive Report");
+    // A one-page summary, then a few short sections: never the long report.
+    expect(pageCount(pdf)).toBeGreaterThanOrEqual(2);
+    expect(pageCount(pdf)).toBeLessThanOrEqual(6);
+    // Embedded fonts and vector charts only: no chart images.
+    expect(pdf.length).toBeGreaterThan(50_000);
+    expect(pdf.length).toBeLessThan(1_000_000);
+    expect(csp).toEqual([]);
+    console.log(
+      `[report] Executive PDF ${pdf.length} bytes, ${pageCount(pdf)} pages, click to download ${elapsed} ms`,
+    );
+  });
+
+  test("Detailed analytics report downloads a real, multi-page PDF under its old name", async ({
+    page,
+  }) => {
+    const csp = watchCsp(page);
+    await openDataTab(page);
+
+    const started = Date.now();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Detailed analytics report" }).click(),
     ]);
     const elapsed = Date.now() - started;
 
@@ -105,6 +145,7 @@ test.describe("admin report downloads", () => {
     );
     const pdf = await bytesOf(download);
     expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    expect(titleOf(pdf)).toBe("NUCarpool Analytics Report");
     expect(pageCount(pdf)).toBeGreaterThanOrEqual(5);
     // Embedded fonts and five chart images, but well under the 5 MB target.
     expect(pdf.length).toBeGreaterThan(100_000);
@@ -162,6 +203,8 @@ test.describe("admin report downloads", () => {
     const pdfName = names.find((name) => name.endsWith(".pdf"))!;
     const pdf = Buffer.from(await zip.file(pdfName)!.async("uint8array"));
     expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+    // The Detailed report; both PDFs in the package is SCRUM-840.
+    expect(titleOf(pdf)).toBe("NUCarpool Analytics Report");
 
     // One collection time for every file, and a row for the PDF.
     const manifest = await zip.file("export_manifest.csv")!.async("string");

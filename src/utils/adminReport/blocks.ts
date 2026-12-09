@@ -1,5 +1,5 @@
 import type { Trace } from "../adminReportModel";
-import type { ReportDocument } from "./document";
+import type { Derivation, ReportDocument } from "./document";
 import type { Block } from "./flow";
 import { COLOUR, SPACE, STROKE, TYPE, type TypeStyle } from "./tokens";
 
@@ -186,6 +186,8 @@ export type HeadlineFigure = {
   label: string;
   value: string;
   trace?: Trace;
+  /** For a value computed from several cells: how, so a test can redo it. */
+  derivation?: Derivation;
   /** What the value is out of, or who it counts: "of 5,118 counted users". */
   qualifier?: string;
 };
@@ -260,6 +262,7 @@ export const figureRow = (
         cursor = pdf.text(item.value, textLeft, cursor, TYPE.figure, {
           role: "figure-value",
           trace: item.trace,
+          derivation: item.derivation,
           kind: "text",
         });
         if (item.qualifier) {

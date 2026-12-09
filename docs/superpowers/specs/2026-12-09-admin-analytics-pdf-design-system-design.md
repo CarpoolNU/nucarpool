@@ -105,7 +105,9 @@ number of staff with a live search; the city note says so.
 
 ## Architecture
 
-All in `src/utils/adminReport/`, reachable from nothing in the app:
+All in `src/utils/adminReport/`. Until SCRUM-839 none of it was reachable
+from the app; now `executive.ts` is, through `adminReportBuild.ts` and the
+Data tab's "Executive report" button, and nothing else is:
 
 | File              | Holds                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------- |
@@ -120,6 +122,8 @@ All in `src/utils/adminReport/`, reachable from nothing in the app:
 | `samples.ts`      | The six design-validation pages                                                           |
 | `derived.ts`      | Derived figures (SCRUM-838): shares and ratios with population checks and suppression     |
 | `observations.ts` | Observation rules (SCRUM-838): traced, suppressible sentences from the snapshot           |
+| `series.ts`       | Reading the dataset (SCRUM-839): periods, CSV traces, the drivers/riders pair, caveats    |
+| `executive.ts`    | The Executive report (SCRUM-839): a one-page summary, five short sections, methodology    |
 
 **A block** says how tall it is at a width and draws itself at a position.
 The flow places blocks top to bottom and starts a page only when the next one
@@ -227,9 +231,11 @@ heap snapshots, not a sampled peak) and are in the PR.
 
 - Phase 2 (SCRUM-838): the observation rules, with suppression and
   population checks, replacing the three placeholders.
-- Phase 3 (SCRUM-839): the Executive report and its download option; the
-  marketplace page shares its space with geography there, so the lower half
-  of the sample's page 3 is not wasted in the report.
+- Phase 3 (SCRUM-839), done: the Executive report and its download option.
+  Marketplace and geography share one section, the weekday and city charts
+  side by side. A figure that is not one CSV cell (a share or a ratio)
+  logs a `derivation` naming the cells it is computed from, so its test
+  recomputes it from the CSVs.
 - Phase 4 (SCRUM-840): the Detailed report, the data package with both PDFs,
   and removal of the raster chart path. The data dictionary is ten landscape
   pages because its population and limitation prose repeats row after row;

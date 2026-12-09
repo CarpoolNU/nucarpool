@@ -1,13 +1,21 @@
 import { REPORT_FONTS, REPORT_LOGO } from "../../testing/adminReportAssets";
-import { printedMatchesCsv } from "../../testing/reportCsvTrace";
+import {
+  blankOrOrphanedPages,
+  chartsSplitAcrossPages,
+  chromeOffPage,
+  csvMismatches,
+  labelsOverMarks,
+  outsidePrintableArea,
+  pageNumbers,
+  textCollisions,
+  tracedRecords,
+} from "../../testing/reportLayoutChecks";
 import {
   FIXTURE_NOW,
   reportDatasetFixture,
 } from "../../testing/reportDatasetFixture";
 import { buildCsvExportFiles, exportStamp } from "../adminExportFiles";
-import type { DrawRecord } from "./document";
-import { buildSamplePages, tracedRecords } from "./samples";
-import { contentBox, PAGE } from "./tokens";
+import { buildSamplePages } from "./samples";
 
 /**
  * The phase 1 design samples as whole documents (SCRUM-837), across the
@@ -53,147 +61,43 @@ const get = (name: Case) => {
   return cache.get(name)!;
 };
 
-const EPS = 0.5;
-
-const overlaps = (a: DrawRecord, b: DrawRecord) =>
-  a.page === b.page &&
-  a.x < b.x + b.w - EPS &&
-  b.x < a.x + a.w - EPS &&
-  a.y < b.y + b.h - EPS &&
-  b.y < a.y + a.h - EPS;
-
-const describeBox = (entry: DrawRecord) =>
-  `p${entry.page} ${entry.kind}/${entry.role ?? ""} "${entry.text ?? ""}" @${entry.x.toFixed(1)},${entry.y.toFixed(1)} ${entry.w.toFixed(1)}x${entry.h.toFixed(1)}`;
-
 describe.each(Object.keys(CASES) as Case[])(
   "the design samples for %s",
   (name) => {
     it("keep every box inside the printable area of its page's orientation", () => {
       const { log, pdf } = get(name);
-      const outside = log
-        .filter((entry) => entry.kind !== "chrome")
-        .filter((entry) => {
-          const box = contentBox(pdf.orientationOf(entry.page));
-          return (
-            entry.x < box.left - EPS ||
-            entry.x + entry.w > box.right + EPS ||
-            entry.y < box.top - EPS ||
-            entry.y + entry.h > box.bottom + EPS
-          );
-        })
-        .map(describeBox);
-      expect(outside).toEqual([]);
+      expect(outsidePrintableArea(log, pdf)).toEqual([]);
     });
 
     it("keep the header and footer inside the page", () => {
       const { log, pdf } = get(name);
-      for (const entry of log.filter((e) => e.kind === "chrome")) {
-        const { width, height } = PAGE[pdf.orientationOf(entry.page)];
-        expect(entry.x).toBeGreaterThanOrEqual(0);
-        expect(entry.x + entry.w).toBeLessThanOrEqual(width);
-        expect(entry.y).toBeGreaterThanOrEqual(0);
-        expect(entry.y + entry.h).toBeLessThanOrEqual(height);
-      }
+      expect(chromeOffPage(log, pdf)).toEqual([]);
     });
 
     it("never set text over text", () => {
-      const { log } = get(name);
-      const text = log.filter(
-        (entry) =>
-          entry.kind === "text" ||
-          entry.kind === "legend" ||
-          entry.kind === "chrome",
-      );
-      const textOnly = text.filter((entry) => entry.text !== undefined);
-      const collisions: string[] = [];
-      for (let i = 0; i < textOnly.length; i += 1) {
-        for (let j = i + 1; j < textOnly.length; j += 1) {
-          if (overlaps(textOnly[i], textOnly[j]))
-            collisions.push(
-              `${describeBox(textOnly[i])}  ×  ${describeBox(textOnly[j])}`,
-            );
-        }
-      }
-      expect(collisions).toEqual([]);
+      expect(textCollisions(get(name).log)).toEqual([]);
     });
 
     it("never set a label over a bar, column or point it does not belong inside", () => {
-      const { log } = get(name);
-      const labels = log.filter(
-        (entry) =>
-          entry.kind === "text" &&
-          ["value-label", "flag", "x-tick", "y-tick", "category"].includes(
-            entry.role ?? "",
-          ),
-      );
-      const solid = log.filter(
-        (entry) =>
-          entry.kind === "mark" &&
-          entry.mark &&
-          ["column", "bar", "segment"].includes(entry.mark.shape) &&
-          entry.w > 0 &&
-          entry.h > 0,
-      );
-      const hits: string[] = [];
-      for (const label of labels) {
-        for (const mark of solid) {
-          if (overlaps(label, mark))
-            hits.push(`${describeBox(label)}  ×  ${describeBox(mark)}`);
-        }
-      }
-      expect(hits).toEqual([]);
+      expect(labelsOverMarks(get(name).log)).toEqual([]);
     });
 
     it("draw every chart whole on one page", () => {
-      const { log } = get(name);
-      const pagesByChart = new Map<string, Set<number>>();
-      for (const entry of log) {
-        if (!entry.chart || entry.table) continue;
-        if (entry.role?.startsWith("table")) continue;
-        const pages = pagesByChart.get(entry.chart) ?? new Set<number>();
-        pages.add(entry.page);
-        pagesByChart.set(entry.chart, pages);
-      }
-      const split = [...pagesByChart]
-        .filter(([, pages]) => pages.size > 1)
-        .map(([chart]) => chart);
-      expect(split).toEqual([]);
+      expect(chartsSplitAcrossPages(get(name).log)).toEqual([]);
     });
 
     it("leave no page blank and no heading last on its page", () => {
       const { log, pageCount } = get(name);
-      for (let page = 1; page <= pageCount; page += 1) {
-        const content = log.filter(
-          (entry) => entry.page === page && entry.kind !== "chrome",
-        );
-        expect(content.length).toBeGreaterThan(0);
-        const last = content.reduce((lowest, entry) =>
-          entry.y + entry.h > lowest.y + lowest.h ? entry : lowest,
-        );
-        expect([
-          "section-title",
-          "lede",
-          "section-rule",
-          "figure-title",
-          "table-title",
-          "kicker",
-        ]).not.toContain(last.role);
-      }
+      expect(blankOrOrphanedPages(log, pageCount)).toEqual([]);
     });
 
     it("number every page, as 'Page n of N'", () => {
       const { log, pageCount } = get(name);
-      const numbers = log.filter(
-        (entry) => entry.kind === "chrome" && entry.text?.startsWith("Page "),
-      );
-      expect(numbers.map((entry) => entry.text)).toEqual(
-        Array.from(
-          { length: pageCount },
-          (_, i) => `Page ${i + 1} of ${pageCount}`,
-        ),
-      );
-      expect(numbers.map((entry) => entry.page)).toEqual(
-        Array.from({ length: pageCount }, (_, i) => i + 1),
+      expect(pageNumbers(log)).toEqual(
+        Array.from({ length: pageCount }, (_, i) => ({
+          page: i + 1,
+          text: `Page ${i + 1} of ${pageCount}`,
+        })),
       );
     });
 
@@ -230,19 +134,10 @@ describe.each(Object.keys(CASES) as Case[])(
 
     it("print every traced number exactly as its CSV cell holds it", () => {
       const { log, files } = get(name);
-      const traced = tracedRecords(log);
-      expect(traced.length).toBeGreaterThan(name === "empty" ? 0 : 50);
-      const mismatches = traced
-        .map((entry) => ({
-          entry,
-          check: printedMatchesCsv(entry.text!, entry.trace!, files),
-        }))
-        .filter(({ check }) => !check.ok)
-        .map(
-          ({ entry, check }) =>
-            `${describeBox(entry)} csv=${check.csv} ${JSON.stringify(entry.trace)}`,
-        );
-      expect(mismatches).toEqual([]);
+      expect(tracedRecords(log).length).toBeGreaterThan(
+        name === "empty" ? 0 : 50,
+      );
+      expect(csvMismatches(log, files)).toEqual([]);
     });
 
     it("put the landscape appendix last, after every portrait page", () => {

@@ -63,6 +63,17 @@ export type MarkInfo = {
   baseline?: number;
 };
 
+/**
+ * How a printed figure that is not one CSV cell was computed from cells
+ * (SCRUM-839): a share or ratio of two sums, as `derived.ts` computes them.
+ * A test recomputes it from the CSVs of the same export.
+ */
+export type Derivation = {
+  kind: "share" | "ratio";
+  numerator: readonly Trace[];
+  denominator: readonly Trace[];
+};
+
 export type DrawRecord = {
   page: number;
   kind: DrawKind;
@@ -72,6 +83,7 @@ export type DrawRecord = {
   h: number;
   text?: string;
   trace?: Trace;
+  derivation?: Derivation;
   mark?: MarkInfo;
   /** A free-form tag for tests: "y-tick", "x-tick", "value-label", "legend". */
   role?: string;
@@ -90,6 +102,7 @@ export type TextOptions = {
   role?: string;
   chart?: string;
   trace?: Trace;
+  derivation?: Derivation;
   /** At most this many lines; the last kept line ends in an ellipsis. */
   maxLines?: number;
 };
@@ -303,6 +316,7 @@ export const createReportDocument = ({
         h: height,
         text: line,
         trace: options.trace,
+        derivation: options.derivation,
         role: options.role,
         chart: options.chart,
       });
