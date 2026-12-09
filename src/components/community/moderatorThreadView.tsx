@@ -151,8 +151,12 @@ export const ModeratorThreadView = ({ postId }: { postId: string }) => {
       </article>
 
       <section className="mt-10 border-t border-gray-200 pt-6">
+        {/* `commentCount` leaves hidden replies out (SCRUM-806), and this
+            list shows them, so the heading says what it counts. */}
         <h2 className="font-montserrat text-sm font-bold">
-          {post.commentCount === 1 ? "1 reply" : `${post.commentCount} replies`}
+          {post.commentCount === 1
+            ? "1 visible reply"
+            : `${post.commentCount} visible replies`}
         </h2>
 
         {comments.length === 0 ? (

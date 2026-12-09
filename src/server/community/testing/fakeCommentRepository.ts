@@ -138,6 +138,11 @@ export class FakeCommentRepository implements CommentRepository {
    * First write wins, as the real `WHERE hiddenAt IS NULL` makes it — for the
    * reason `FakePostRepository.hide` gives: the fake enforces the constraint
    * rather than trusting the service to.
+   *
+   * **It lowers `commentCount`, floored, when the row moved and was not
+   * already deleted** (SCRUM-806), for the reason `softDeleteByAuthor` moves
+   * it: a fake that left the counter alone would let the real repository
+   * forget the rule and still pass.
    */
   async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
     const row = this.rows.find((candidate) => candidate.id === commentId);
@@ -145,12 +150,14 @@ export class FakeCommentRepository implements CommentRepository {
       return false;
     }
     row.hiddenAt = hiddenAt;
+    this.moveCount(row, -1);
     return true;
   }
 
   /**
    * Only a hidden row moves, as the real `WHERE hiddenAt IS NOT NULL` makes it
-   * — for the reason `FakePostRepository.unhide` gives.
+   * — for the reason `FakePostRepository.unhide` gives. Raises `commentCount`
+   * on the same terms {@link hide} lowers it.
    */
   async unhide(commentId: string): Promise<boolean> {
     const row = this.rows.find((candidate) => candidate.id === commentId);
@@ -158,7 +165,24 @@ export class FakeCommentRepository implements CommentRepository {
       return false;
     }
     row.hiddenAt = null;
+    this.moveCount(row, 1);
     return true;
+  }
+
+  /**
+   * Moves the parent's counter for a hide or restore of `row`, unless a soft
+   * delete already took the row out of it. Floored at zero (§9.2.4).
+   */
+  private moveCount(row: StoredComment, by: 1 | -1): void {
+    if (row.deletedAt !== null) {
+      return;
+    }
+    const post = this.posts.rows.find(
+      (candidate) => candidate.id === row.postId,
+    );
+    if (post) {
+      post.commentCount = Math.max(0, post.commentCount + by);
+    }
   }
 
   /**

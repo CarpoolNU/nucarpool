@@ -18,6 +18,7 @@ import { seedCategory, seedMember, seedPost } from "../testing/dbFixtures";
 import { heldWriteRace, latch, sleep, valueOf } from "../testing/heldWriteRace";
 import {
   PrismaCommentRepository,
+  PrismaCommentVisibility,
   PrismaPostRepository,
   type CommentStore,
   type PostStore,
@@ -33,7 +34,8 @@ import {
  *     `SELECT … FOR UPDATE` before inserting, so a comment cannot land on a
  *     post that dies while the reply is in flight;
  *   - `commentCount` moves **relatively**, in the same transaction as the row
- *     that justifies it, and the decrement is floored at zero;
+ *     that justifies it, and the decrement is floored at zero — on a reply, an
+ *     author's delete, and a moderator's hide or restore (SCRUM-806);
  *   - an author's edit or soft delete carries `authorId` in the `WHERE`, so a
  *     non-author's write matches no row.
  *
@@ -130,9 +132,14 @@ const storedCommentCount = async (postId: string): Promise<number> =>
     })
   ).commentCount;
 
-/** Comments that still count: the rows `commentCount` is meant to equal. */
+/**
+ * Comments that still count: the rows `commentCount` is meant to equal, which
+ * are neither deleted nor hidden (SCRUM-806).
+ */
 const liveCommentRows = (postId: string) =>
-  prisma.communityComment.count({ where: { postId, deletedAt: null } });
+  prisma.communityComment.count({
+    where: { postId, deletedAt: null, hiddenAt: null },
+  });
 
 const storedPost = (postId: string): Promise<CommunityPost> =>
   prisma.communityPost.findUniqueOrThrow({ where: { id: postId } });
@@ -258,8 +265,13 @@ const raceBehindHeldWrite = heldWriteRace(prisma);
 /** The repositories over a transaction client, for the competitor's half of a race. */
 const postRepositoryIn = (tx: PrismaClient) =>
   new PrismaPostRepository(tx as unknown as PostStore);
-const commentRepositoryIn = (tx: PrismaClient) =>
-  new PrismaCommentRepository(tx as unknown as CommentStore);
+/**
+ * A comment's hide and restore over a transaction client. The repository's
+ * own `hide` opens a transaction, which a transaction client cannot, so the
+ * competitor hides through the class a moderator's review uses.
+ */
+const commentVisibilityIn = (tx: PrismaClient) =>
+  new PrismaCommentVisibility(tx);
 
 describe("concurrent comments on one post", () => {
   it("counts every one of eight concurrent replies", async () => {
@@ -558,6 +570,134 @@ describe("the decrement floor", () => {
   });
 });
 
+/**
+ * A moderator's hide takes a comment out of `commentCount` and a restore puts
+ * it back (SCRUM-806), so a thread's count matches what a reader can see,
+ * blocks aside (spec §17.6).
+ *
+ * The rule has the shape an author's delete has: the guarded write on the
+ * comment decides whether anything happened, and the counter moves only if it
+ * did, relatively, in the same transaction. **A deleted comment is already
+ * out of the count**, so hiding or restoring one leaves the count alone —
+ * otherwise a moderator hiding a reported comment its author had since deleted
+ * would take it out a second time.
+ *
+ * Each post starts with more than one reply, so a counter moved twice shows as
+ * a wrong number rather than disappearing into the floor.
+ */
+describe("a moderator's hide and restore of a comment", () => {
+  const hiddenAt = new Date("2026-12-09T12:00:00.000Z");
+
+  /** A post with `count` replies through the service, and the first of them. */
+  const seedReplies = async (count: number) => {
+    const { post } = await seedThread();
+    const commenters: Member[] = [];
+    const replies: PublicComment[] = [];
+    for (let i = 0; i < count; i++) {
+      const commenter = await seedActor();
+      commenters.push(commenter);
+      replies.push(await reply(commenter, post.id, `Reply ${i}.`));
+    }
+    return { post, commenter: commenters[0]!, comment: replies[0]! };
+  };
+
+  it("lowers the count when a comment is hidden and raises it when the comment is restored", async () => {
+    const { post, comment } = await seedReplies(3);
+    expect(await storedCommentCount(post.id)).toBe(3);
+
+    await expect(commentRepository().hide(comment.id, hiddenAt)).resolves.toBe(
+      true,
+    );
+    expect(await storedCommentCount(post.id)).toBe(2);
+    expect(await liveCommentRows(post.id)).toBe(2);
+
+    await expect(commentRepository().unhide(comment.id)).resolves.toBe(true);
+    expect(await storedCommentCount(post.id)).toBe(3);
+    expect(await liveCommentRows(post.id)).toBe(3);
+  });
+
+  it("moves the count once when the same comment is hidden eight times at once, and once when it is restored eight times at once", async () => {
+    const { post, comment } = await seedReplies(3);
+
+    const hides = await Promise.all(
+      Array.from({ length: RACERS }, () =>
+        commentRepository().hide(comment.id, hiddenAt),
+      ),
+    );
+    expect(hides.filter(Boolean)).toHaveLength(1);
+    expect(await storedCommentCount(post.id)).toBe(2);
+
+    const restores = await Promise.all(
+      Array.from({ length: RACERS }, () =>
+        commentRepository().unhide(comment.id),
+      ),
+    );
+    expect(restores.filter(Boolean)).toHaveLength(1);
+    expect(await storedCommentCount(post.id)).toBe(3);
+  });
+
+  it("leaves the count alone when a comment its author deleted is hidden and then restored", async () => {
+    const { post, commenter, comment } = await seedReplies(3);
+    await expect(
+      commentRepository().softDeleteByAuthor({
+        commentId: comment.id,
+        authorId: commenter.userId,
+        deletedAt: new Date(),
+      }),
+    ).resolves.toBe(true);
+    expect(await storedCommentCount(post.id)).toBe(2);
+
+    await expect(commentRepository().hide(comment.id, hiddenAt)).resolves.toBe(
+      true,
+    );
+    expect(await storedCommentCount(post.id)).toBe(2);
+
+    await expect(commentRepository().unhide(comment.id)).resolves.toBe(true);
+    expect(await storedCommentCount(post.id)).toBe(2);
+    expect(await liveCommentRows(post.id)).toBe(2);
+  });
+
+  it("never takes a drifted count below zero when a comment is hidden", async () => {
+    const { post, comment } = await seedReplies(2);
+    await prisma.communityPost.update({
+      where: { id: post.id },
+      data: { commentCount: 0 },
+    });
+
+    await expect(commentRepository().hide(comment.id, hiddenAt)).resolves.toBe(
+      true,
+    );
+    expect(await storedCommentCount(post.id)).toBe(0);
+  });
+
+  it("moves only the hidden comment's own post", async () => {
+    const { post, comment } = await seedReplies(2);
+    const { post: other } = await seedReplies(2);
+
+    await commentRepository().hide(comment.id, hiddenAt);
+
+    expect(await storedCommentCount(post.id)).toBe(1);
+    expect(await storedCommentCount(other.id)).toBe(2);
+  });
+
+  it("rolls the count back with the hide when the transaction it ran in fails", async () => {
+    const { post, comment } = await seedReplies(2);
+
+    await expect(
+      prisma.$transaction(async (tx) => {
+        await commentVisibilityIn(tx as PrismaClient).hide(
+          comment.id,
+          hiddenAt,
+        );
+        throw new Error("injected: the review failed after the hide");
+      }),
+    ).rejects.toThrow("injected");
+
+    expect((await storedComment(comment.id)).hiddenAt).toBeNull();
+    expect(await storedCommentCount(post.id)).toBe(2);
+  });
+});
+
 describe("a post edit or delete by someone other than its author", () => {
   it("is refused by the service with NOT_AUTHOR and changes nothing", async () => {
     const { post } = await seedThread();
@@ -836,10 +976,15 @@ describe("a guarded comment write racing a write that holds the row", () => {
   const firstHide = new Date("2026-11-30T12:00:00.111Z");
   const secondHide = new Date("2026-11-30T12:00:05.222Z");
 
-  /** A visible post with one comment on it, through the service so the count moves. */
+  /**
+   * A visible post with two comments on it, through the service so the count
+   * moves. The bystander's reply keeps the count at 2, so a hide that lowered
+   * it twice shows as 0 rather than disappearing into the floor.
+   */
   const seedComment = async () => {
     const { post } = await seedThread();
     const commenter = await seedActor();
+    await reply(await seedActor(), post.id, "A bystander's reply.");
     const comment = await reply(commenter, post.id, "As first written.");
     return { post, commenter, comment: await storedComment(comment.id) };
   };
@@ -848,7 +993,7 @@ describe("a guarded comment write racing a write that holds the row", () => {
     const { commenter, comment } = await seedComment();
 
     const race = await raceBehindHeldWrite(
-      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      (tx) => commentVisibilityIn(tx).hide(comment.id, firstHide),
       () =>
         commentRepository().editByAuthor({
           commentId: comment.id,
@@ -866,13 +1011,13 @@ describe("a guarded comment write racing a write that holds the row", () => {
     });
   });
 
-  it("refuses an author's soft delete queued behind a moderator's hide, and leaves the count alone", async () => {
+  it("refuses an author's soft delete queued behind a moderator's hide, so the count moves once, for the hide", async () => {
     // Already a raw `UPDATE` since SCRUM-772; pinned here in the same race so
     // the comment's author writes are covered as the post's are.
     const { post, commenter, comment } = await seedComment();
 
     const race = await raceBehindHeldWrite(
-      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      (tx) => commentVisibilityIn(tx).hide(comment.id, firstHide),
       () =>
         commentRepository().softDeleteByAuthor({
           commentId: comment.id,
@@ -887,36 +1032,37 @@ describe("a guarded comment write racing a write that holds the row", () => {
     expect(stored.deletedAt).toBeNull();
     expect(stored.hiddenAt).toEqual(firstHide);
     expect(await storedCommentCount(post.id)).toBe(1);
+    expect(await liveCommentRows(post.id)).toBe(1);
   });
 
-  it("reports one hide when a second is queued behind the first, and keeps the first hide's timestamp", async () => {
-    const { comment } = await seedComment();
+  it("reports one hide when a second is queued behind the first, keeps the first hide's timestamp, and lowers the count once", async () => {
+    const { post, comment } = await seedComment();
 
     const race = await raceBehindHeldWrite(
-      (tx) => commentRepositoryIn(tx).hide(comment.id, firstHide),
+      (tx) => commentVisibilityIn(tx).hide(comment.id, firstHide),
       () => commentRepository().hide(comment.id, secondHide),
     );
 
     expect(race.competitor).toBe(true);
     expect(valueOf(race.subject)).toBe(false);
     expect((await storedComment(comment.id)).hiddenAt).toEqual(firstHide);
+    expect(await storedCommentCount(post.id)).toBe(1);
   });
 
-  it("reports one restore when a second is queued behind the first", async () => {
-    const { comment } = await seedComment();
-    await prisma.communityComment.update({
-      where: { id: comment.id },
-      data: { hiddenAt: firstHide },
-    });
+  it("reports one restore when a second is queued behind the first, and raises the count once", async () => {
+    const { post, comment } = await seedComment();
+    await commentRepository().hide(comment.id, firstHide);
+    expect(await storedCommentCount(post.id)).toBe(1);
 
     const race = await raceBehindHeldWrite(
-      (tx) => commentRepositoryIn(tx).unhide(comment.id),
+      (tx) => commentVisibilityIn(tx).unhide(comment.id),
       () => commentRepository().unhide(comment.id),
     );
 
     expect(race.competitor).toBe(true);
     expect(valueOf(race.subject)).toBe(false);
     expect((await storedComment(comment.id)).hiddenAt).toBeNull();
+    expect(await storedCommentCount(post.id)).toBe(2);
   });
 });
 

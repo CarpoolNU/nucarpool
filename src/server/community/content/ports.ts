@@ -423,13 +423,20 @@ export interface CommentRepository {
   /**
    * Sets `hiddenAt`, once. Returns whether a row moved. The same contract as
    * {@link PostRepository.hide}: idempotent, first hide wins, row kept.
+   *
+   * **And it lowers the parent's `commentCount`, in the same transaction**
+   * (SCRUM-806): the count is of comments a reader can see, so a hidden one
+   * leaves it. Only when a row moved, so a second hide cannot walk the count
+   * down; never for a comment already deleted, which a soft delete took out;
+   * floored at zero, as {@link softDeleteByAuthor}'s decrement is.
    */
   hide(commentId: string, hiddenAt: Date): Promise<boolean>;
 
   /**
    * Clears `hiddenAt`. Returns whether a row moved. The same contract as
    * {@link PostRepository.unhide}: idempotent, `false` for a visible or absent
-   * row.
+   * row. Raises the parent's `commentCount` on the terms {@link hide} lowers
+   * it.
    */
   unhide(commentId: string): Promise<boolean>;
 
@@ -456,8 +463,9 @@ export interface CommentRepository {
    * `commentCount`, atomically. Returns whether a row moved.
    *
    * **The counter moves with the row, in one transaction** — spec §9.2.1 and
-   * §9.2.5: `commentCount` counts non-deleted comments, so a soft delete that
-   * left it alone would overstate every thread it touched. The decrement is
+   * §9.2.5: `commentCount` counts comments neither deleted nor hidden
+   * (SCRUM-806 added the second half), so a soft delete that left it alone
+   * would overstate every thread it touched. The decrement is
    * relative (`comment_count - 1`), never a read-modify-write, and is
    * **floored at zero** (§9.2.4) so that drift from a purge or a manual edit
    * can never render as a negative.

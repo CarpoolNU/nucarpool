@@ -168,6 +168,26 @@ describe("ModeratorThreadView", () => {
         within(items[1]!).getByText("Buy my parking pass, DM me"),
       ).toBeInTheDocument();
     });
+
+    it("heads the replies with the visible count, which leaves out the hidden ones it lists", async () => {
+      // `commentCount` counts what a student can see (SCRUM-806), and this
+      // view shows hidden replies too, so the heading says which it counts.
+      threadFn.mockResolvedValue(
+        thread({
+          post: post({ commentCount: 1 }),
+          comments: [
+            reply({ id: "c1" }),
+            reply({ id: "c2", content: "Hidden one", hidden: true }),
+          ],
+        }),
+      );
+
+      renderView();
+
+      expect(
+        await screen.findByRole("heading", { name: "1 visible reply" }),
+      ).toBeInTheDocument();
+    });
   });
 
   it("is read-only: no reply box, and no vote, save or report control", async () => {

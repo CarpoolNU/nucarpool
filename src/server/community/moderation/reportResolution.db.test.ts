@@ -823,3 +823,108 @@ describe("the queue's thread link and open-report count", () => {
     );
   });
 });
+
+/**
+ * A review's hide or restore of a comment moves its post's `commentCount`
+ * inside the review's own transaction (SCRUM-806), so the count is of comments
+ * a reader can see.
+ *
+ * The rules themselves — once per moved row, never for a deleted comment,
+ * floored — are pinned in `content.db.test.ts`. What only this suite shows is
+ * that the production review path carries them, and that a review which fails
+ * after the counter moved takes the counter back with everything else.
+ */
+describe("a review of a reported comment", () => {
+  /**
+   * A comment on a post whose count says 2, so a counter moved twice shows as
+   * a wrong number rather than disappearing into the floor, and one open
+   * report on the comment. Hidden, with the count already lowered, when the
+   * threshold is meant to have hidden it.
+   */
+  const seedReportedComment = async (autoHidden: boolean) => {
+    const post = await seedTargetPost();
+    const author = await seedUser(prisma);
+    const comment = await prisma.communityComment.create({
+      data: {
+        postId: post.id,
+        authorId: author.id,
+        content: "A reply someone reported.",
+        hiddenAt: autoHidden ? new Date("2026-12-09T12:00:00.000Z") : null,
+      },
+    });
+    await prisma.communityPost.update({
+      where: { id: post.id },
+      data: { commentCount: autoHidden ? 1 : 2 },
+    });
+    const reporter = await seedUser(prisma);
+    const report = await prisma.communityReport.create({
+      data: {
+        reporterId: reporter.id,
+        reportedUserId: author.id,
+        targetType: "COMMENT",
+        targetId: comment.id,
+        reason: "HARASSMENT",
+        contentSnapshot: comment.content,
+      },
+    });
+    return { post, reportId: report.id };
+  };
+
+  const commentCountOf = async (post: CommunityPost) =>
+    (
+      await prisma.communityPost.findUniqueOrThrow({
+        where: { id: post.id },
+        select: { commentCount: true },
+      })
+    ).commentCount;
+
+  it("HIDE takes the comment out of its post's count", async () => {
+    const moderator = await seedModerator();
+    const { post, reportId } = await seedReportedComment(false);
+
+    await expect(
+      review(moderator, reportId, "HIDE", "hidden"),
+    ).resolves.toMatchObject({ status: "REVIEWED", targetHidden: true });
+
+    expect(await commentCountOf(post)).toBe(1);
+  });
+
+  it("DISMISS of an auto-hidden comment puts it back in its post's count", async () => {
+    const moderator = await seedModerator();
+    const { post, reportId } = await seedReportedComment(true);
+
+    await expect(
+      review(moderator, reportId, "DISMISS", "fine"),
+    ).resolves.toMatchObject({ status: "DISMISSED", targetRestored: true });
+
+    expect(await commentCountOf(post)).toBe(2);
+  });
+
+  it("a fault after the restore rolls the count back with the restore, and the retry raises it once", async () => {
+    const moderator = await seedModerator();
+    const { post, reportId } = await seedReportedComment(true);
+    const failing = moderationWith(
+      prisma,
+      reviewsWith((scope) => ({
+        ...scope,
+        hider: {
+          hide: (type, id, hiddenAt) => scope.hider.hide(type, id, hiddenAt),
+          restore: async (type, id) => {
+            await scope.hider.restore(type, id);
+            throw new Error("connection lost");
+          },
+        },
+      })),
+    );
+
+    await expect(
+      failing.review(moderator, { reportId, action: "DISMISS" }),
+    ).rejects.toThrow("connection lost");
+    expect(await commentCountOf(post)).toBe(1);
+
+    await expect(
+      review(moderator, reportId, "DISMISS", "retried"),
+    ).resolves.toMatchObject({ status: "DISMISSED", targetRestored: true });
+    expect(await commentCountOf(post)).toBe(2);
+  });
+});
