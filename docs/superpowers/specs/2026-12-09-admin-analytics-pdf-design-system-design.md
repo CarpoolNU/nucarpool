@@ -106,8 +106,11 @@ number of staff with a live search; the city note says so.
 ## Architecture
 
 All in `src/utils/adminReport/`. Until SCRUM-839 none of it was reachable
-from the app; now `executive.ts` is, through `adminReportBuild.ts` and the
-Data tab's "Executive report" button, and nothing else is:
+from the app. Now `executive.ts` and `detailed.ts` are, through
+`adminReportBuild.ts` and the Data tab's "Executive report", "Detailed
+analytics report" and "Complete data package" buttons; `samples.ts` is not.
+Since SCRUM-840 these are the only PDF renderer: SCRUM-832's
+`adminReportPdf.ts`, its Chart.js rasteriser and its model are gone.
 
 | File              | Holds                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------- |
@@ -124,6 +127,8 @@ Data tab's "Executive report" button, and nothing else is:
 | `observations.ts` | Observation rules (SCRUM-838): traced, suppressible sentences from the snapshot           |
 | `series.ts`       | Reading the dataset (SCRUM-839): periods, CSV traces, the drivers/riders pair, caveats    |
 | `executive.ts`    | The Executive report (SCRUM-839): a one-page summary, five short sections, methodology    |
+| `detailed.ts`     | The Detailed report (SCRUM-840): every table SCRUM-832 printed, methodology, dictionary   |
+| `trace.ts`        | `Trace`: the CSV cell a printed number equals                                             |
 
 **A block** says how tall it is at a width and draws itself at a position.
 The flow places blocks top to bottom and starts a page only when the next one
@@ -236,7 +241,11 @@ heap snapshots, not a sampled peak) and are in the PR.
   side by side. A figure that is not one CSV cell (a share or a ratio)
   logs a `derivation` naming the cells it is computed from, so its test
   recomputes it from the CSVs.
-- Phase 4 (SCRUM-840): the Detailed report, the data package with both PDFs,
-  and removal of the raster chart path. The data dictionary is ten landscape
-  pages because its population and limitation prose repeats row after row;
-  phase 4 should decide whether to state shared prose once per file.
+- Phase 4 (SCRUM-840), done: the Detailed report, the complete data package
+  with both PDFs, and removal of the raster chart path. Every CSV cell
+  SCRUM-832's report printed is still printed, from the same trace. The data
+  dictionary keeps every column of `metric_definitions.csv` (source and date
+  range included, which the sample dropped); a source, population or
+  limitation identical to the row above in the same file prints as "As
+  above.", and each file's definition set is stated once, in its heading row.
+  It runs to nine landscape pages.

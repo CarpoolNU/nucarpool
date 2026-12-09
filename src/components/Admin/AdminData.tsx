@@ -27,6 +27,7 @@ import {
   buildCsvExportFiles,
   type CsvFile,
   csvZipName,
+  executiveReportPdfManifestEntry,
   executiveReportPdfName,
   exportStamp,
   reportPdfManifestEntry,
@@ -47,7 +48,8 @@ import { easternDateOf } from "../../server/analytics/easternCalendar";
 /**
  * Which of the Data-tab downloads was asked for (SCRUM-832). The Executive
  * report is SCRUM-839; "Detailed analytics report" is the PDF that was
- * labelled "PDF report", under the same file name.
+ * labelled "PDF report", under the same file name. "Complete data package"
+ * was "Download all" until SCRUM-840 put both PDFs in it.
  */
 type ExportKind = "executive" | "pdf" | "csv" | "all";
 
@@ -55,7 +57,7 @@ const EXPORT_BUTTONS: { kind: ExportKind; label: string }[] = [
   { kind: "executive", label: "Executive report" },
   { kind: "pdf", label: "Detailed analytics report" },
   { kind: "csv", label: "CSV data" },
-  { kind: "all", label: "Download all" },
+  { kind: "all", label: "Complete data package" },
 ];
 
 /**
@@ -84,15 +86,15 @@ const rangeErrorMessage = (error: unknown): string | undefined => {
     : undefined;
 };
 
-/** Zips the files (and the PDF, for "Download all") and saves the zip. */
+/** Zips the files (and the PDFs, for the complete data package) and saves the zip. */
 const saveZip = async (
   files: readonly CsvFile[],
   name: string,
-  pdf?: { name: string; contents: Blob },
+  pdfs: readonly { name: string; contents: Blob }[] = [],
 ) => {
   const zip = new JSZip();
   for (const file of files) zip.file(file.name, file.contents);
-  if (pdf) zip.file(pdf.name, pdf.contents);
+  for (const pdf of pdfs) zip.file(pdf.name, pdf.contents);
   saveAs(await zip.generateAsync({ type: "blob" }), name);
 };
 
@@ -288,12 +290,14 @@ function AdminData() {
       : "";
 
   /*
-   * Four downloads, one read (SCRUM-832, SCRUM-839). Whichever button is
-   * pressed, the dataset is fetched once, fresh, from `getReportDataset`,
-   * which reads the campaign series and current state and the dashboard's
-   * legacy snapshot and series in one server transaction. Every CSV and each PDF are then
-   * built from that one object, so a number in either PDF cannot differ from
-   * its CSV cell, and `export_manifest.csv` records one collection time.
+   * Four downloads, one read (SCRUM-832, SCRUM-839, SCRUM-840). Whichever
+   * button is pressed, the dataset is fetched once, fresh, from
+   * `getReportDataset`, which reads the campaign series and current state and
+   * the dashboard's legacy snapshot and series in one server transaction.
+   * Every CSV and each PDF are then built from that one object, so a number
+   * in either PDF cannot differ from its CSV cell, and `export_manifest.csv`
+   * records one collection time. The complete data package builds both PDFs
+   * from it, with no second read.
    *
    * The fetch skips the cache: an export must say when its numbers were
    * read, and a cached answer would carry an older time than the click. So
@@ -337,7 +341,7 @@ function AdminData() {
       }
 
       setExportState({ status: "building", kind });
-      const { buildExecutiveReportPdf, buildReportPdf } =
+      const { buildDetailedReportPdf, buildExecutiveReportPdf } =
         await import("../../utils/adminReportBuild");
 
       if (kind === "executive") {
@@ -345,21 +349,21 @@ function AdminData() {
           await buildExecutiveReportPdf(dataset),
           executiveReportPdfName(stamp),
         );
-        setExportState({ status: "idle" });
-        return;
-      }
-
-      const pdf = await buildReportPdf(dataset);
-
-      if (kind === "pdf") {
-        saveAs(pdf, reportPdfName(stamp));
+      } else if (kind === "pdf") {
+        saveAs(await buildDetailedReportPdf(dataset), reportPdfName(stamp));
       } else {
+        const executive = await buildExecutiveReportPdf(dataset);
+        const detailed = await buildDetailedReportPdf(dataset);
         await saveZip(
           buildCsvExportFiles(dataset, stamp, [
+            executiveReportPdfManifestEntry(dataset, stamp),
             reportPdfManifestEntry(dataset, stamp),
           ]),
           allZipName(stamp),
-          { name: reportPdfName(stamp), contents: pdf },
+          [
+            { name: executiveReportPdfName(stamp), contents: executive },
+            { name: reportPdfName(stamp), contents: detailed },
+          ],
         );
       }
       setExportState({ status: "idle" });

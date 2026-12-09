@@ -1,4 +1,4 @@
-import { granularityFor, type Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import {
   METRIC_DEFINITIONS,
   SERIES_COLUMNS,
@@ -34,6 +34,7 @@ import {
   allZero,
   currentTrace,
   DRIVERS,
+  granularityFor,
   PROFILE_TABLE_INTRODUCED,
   periods,
   periodSuffix,

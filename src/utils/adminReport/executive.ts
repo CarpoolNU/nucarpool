@@ -1,4 +1,4 @@
-import { granularityFor, type Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import {
   SERIES_COLUMNS,
   SERIES_METRIC_ORDER,
@@ -37,6 +37,7 @@ import {
   allZero,
   currentTrace,
   DRIVERS,
+  granularityFor,
   type Granularity,
   PROFILE_TABLE_INTRODUCED,
   periods,
@@ -909,7 +910,8 @@ const carpoolsAndCommunication = ({ pdf, flow, dataset, derived }: Context) => {
 // 7. Methodology
 // ---------------------------------------------------------------------------
 
-const GLOSSARY: readonly [string, string][] = [
+/** The reader-facing population labels; the Detailed report prints the same. */
+export const GLOSSARY: readonly [string, string][] = [
   ["Staff excluded", "Admin and manager accounts are not counted."],
   ["Staff included", "Every account with an email, staff among them."],
   ["Selected reporting period", "Created during the chosen dates."],

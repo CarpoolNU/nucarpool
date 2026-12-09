@@ -1,4 +1,4 @@
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import type { AdminReportDataset } from "../types";
 
 /**

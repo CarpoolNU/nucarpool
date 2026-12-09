@@ -1,4 +1,4 @@
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import type { Derivation, ReportDocument } from "./document";
 import type { Block } from "./flow";
 import { COLOUR, SPACE, STROKE, TYPE, type TypeStyle } from "./tokens";

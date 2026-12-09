@@ -13,15 +13,17 @@ import {
   labelsOverMarks,
   outsidePrintableArea,
   pageNumbers,
+  scaledCounts,
   textCollisions,
   tracedRecords,
+  untracedDigits,
 } from "../../testing/reportLayoutChecks";
 import {
   buildCsvExportFiles,
   type CsvFile,
   exportStamp,
 } from "../adminExportFiles";
-import type { Trace } from "../adminReportModel";
+import type { Trace } from "./trace";
 import type { AdminReportDataset } from "../types";
 import { ratioText, shareText } from "./derived";
 import type { DrawRecord } from "./document";
@@ -318,56 +320,11 @@ describe.each(NAMES)("the Executive report for %s", (name) => {
 });
 
 describe("untraced numbers", () => {
-  /**
-   * Every nonzero count in the dataset, changed: tripled plus seven, so no
-   * value survives. Zero stays zero, so what is empty stays empty and the
-   * same notes apply. Dates, flags, labels, the definitions version and
-   * days-in-range are left alone, since the report prints those as
-   * structure rather than as measurements.
-   */
-  const scaled = (dataset: AdminReportDataset): AdminReportDataset => {
-    const keep = new Set(["definitionsVersion", "daysInRange"]);
-    const walk = (value: unknown, key?: string): unknown => {
-      if (typeof value === "number")
-        return keep.has(key ?? "") || value === 0 ? value : value * 3 + 7;
-      if (value instanceof Date) return value;
-      if (Array.isArray(value)) return value.map((item) => walk(item, key));
-      if (value && typeof value === "object")
-        return Object.fromEntries(
-          Object.entries(value).map(([k, v]) => [k, walk(v, k)]),
-        );
-      return value;
-    };
-    return walk(dataset) as AdminReportDataset;
-  };
-
-  /** Printed text with a digit that carries no trace of its own. */
-  const untracedDigits = (log: readonly DrawRecord[]) =>
-    log
-      .filter((e) => e.text && /\d/.test(e.text))
-      .filter((e) => !e.trace && !e.derivation)
-      // Checked elsewhere, or not measurements: a value scale's ticks, a
-      // proportion's shares, the observations' quotes, the page numbers.
-      .filter(
-        (e) =>
-          ![
-            "y-tick",
-            "share-label",
-            "observation",
-            "observation-number",
-          ].includes(e.role ?? ""),
-      )
-      .filter((e) => !(e.kind === "chrome" && e.text!.startsWith("Page ")))
-      // A value axis's ticks (a bar chart's are x-ticks); date ticks stay.
-      .filter((e) => !(e.role === "x-tick" && /^[\d,.]+$/.test(e.text!)))
-      .map((e) => `${e.role ?? e.kind}: ${e.text}`)
-      .sort();
-
   it.each(["30d", "365d", "large", "everything"] as const)(
     "are the same whatever the counts, for %s",
     (name) => {
       const original = get(name);
-      const changed = build(scaled(original.dataset));
+      const changed = build(scaledCounts(original.dataset));
       expect(untracedDigits(changed.log)).toEqual(untracedDigits(original.log));
       // The comparison is not vacuous: the scaled report prints other numbers.
       expect(textOf(tracedRecords(changed.log))).not.toBe(

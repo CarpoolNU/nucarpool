@@ -112,16 +112,16 @@ jest.mock("../../utils/trpc", () =>
   }),
 );
 
-// The PDF builders need a canvas and fonts; their own suites render them.
-// Here they are the lazily imported module the two PDF buttons and
-// "Download all" reach.
+// The PDF builders need the fonts; their own suites render them. Here they
+// are the lazily imported module the two PDF buttons and the complete data
+// package reach.
 const PDF_BLOB = "pdf-blob-content";
 const EXECUTIVE_BLOB = "executive-pdf-blob-content";
 const mockBuildReportPdf = jest.fn();
 const mockBuildExecutiveReportPdf = jest.fn();
 jest.mock("../../utils/adminReportBuild", () => ({
   __esModule: true,
-  buildReportPdf: (...args: unknown[]) => mockBuildReportPdf(...args),
+  buildDetailedReportPdf: (...args: unknown[]) => mockBuildReportPdf(...args),
   buildExecutiveReportPdf: (...args: unknown[]) =>
     mockBuildExecutiveReportPdf(...args),
 }));
@@ -495,22 +495,23 @@ describe("AdminData when a dashboard query fails", () => {
 });
 
 /**
- * The four downloads (SCRUM-832, SCRUM-839). Each fetches one fresh dataset
- * from `getReportDataset` and builds from it: "Executive report" the summary
- * PDF alone, "Detailed analytics report" (the PDF once labelled "PDF report")
- * alone, "CSV data" the twelve CSVs the export has always held, "Download
- * all" the CSVs and the Detailed report in one zip.
+ * The four downloads (SCRUM-832, SCRUM-839, SCRUM-840). Each fetches one
+ * fresh dataset from `getReportDataset` and builds from it: "Executive
+ * report" the summary PDF alone, "Detailed analytics report" (the PDF once
+ * labelled "PDF report") alone, "CSV data" the twelve CSVs the export has
+ * always held, "Complete data package" (once "Download all") the CSVs and
+ * both PDFs in one zip.
  * This renders the real component against mocked queries and checks the
  * wiring: what was fetched, which files went into which zip, and what was
  * saved. The CSVs' contents are `buildCsvExportFiles`'s, pinned in
- * `adminExportFiles.test.ts`; the PDF builder is stubbed here, because it
- * needs a canvas, and is tested in `adminReportPdf.test.ts`.
+ * `adminExportFiles.test.ts`; the PDF builders are stubbed here and tested
+ * in `executive.test.ts` and `detailed.test.ts`.
  */
 const EXPORT_BUTTON_NAMES = [
   "Executive report",
   "Detailed analytics report",
   "CSV data",
-  "Download all",
+  "Complete data package",
 ];
 
 describe("AdminData's four downloads", () => {
@@ -535,10 +536,9 @@ describe("AdminData's four downloads", () => {
     for (const name of EXPORT_BUTTON_NAMES) {
       expect(await screen.findByRole("button", { name })).toBeEnabled();
     }
-    // The old label is gone, not kept beside the new one.
-    expect(
-      screen.queryByRole("button", { name: "PDF report" }),
-    ).not.toBeInTheDocument();
+    // The old labels are gone, not kept beside the new ones.
+    for (const name of ["PDF report", "Download all"])
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     expect(callCount(REPORT_PATH)).toBe(0);
     expect(mockBuildReportPdf).not.toHaveBeenCalled();
     expect(mockBuildExecutiveReportPdf).not.toHaveBeenCalled();
@@ -641,21 +641,39 @@ describe("AdminData's four downloads", () => {
     expect(callCount(REPORT_PATH)).toBe(1);
   });
 
-  it("Download all: one fetch, the CSVs and the PDF in one zip, and a manifest row for the PDF", async () => {
-    await click("Download all");
+  it("Complete data package: one fetch, the CSVs and both PDFs from it in one zip, and a manifest row for each PDF", async () => {
+    await click("Complete data package");
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
+    // One read, and both PDFs built from that very object.
     expect(callCount(REPORT_PATH)).toBe(1);
-    expect(mockBuildReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
-    const pdfName = zipped().find((name) => name.endsWith(".pdf"))!;
-    expect(pdfName).toMatch(
-      /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+    expect(mockBuildReportPdf).toHaveBeenCalledTimes(1);
+    expect(mockBuildExecutiveReportPdf).toHaveBeenCalledTimes(1);
+    expect(mockBuildReportPdf.mock.calls[0][0]).toBe(
+      mockBuildExecutiveReportPdf.mock.calls[0][0],
     );
-    expect(mockZipFile).toHaveBeenCalledWith(pdfName, PDF_BLOB);
-    // The package holds the Detailed report alone until SCRUM-840.
-    expect(mockBuildExecutiveReportPdf).not.toHaveBeenCalled();
-    expect(zipped()).toHaveLength(13);
-    expect(fileNamed(/^export_manifest\.csv$/)).toContain(pdfName);
+    expect(mockBuildReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
+
+    const pdfs = zipped().filter((name) => name.endsWith(".pdf"));
+    expect(pdfs).toHaveLength(2);
+    const detailed = pdfs.find((name) =>
+      /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/.test(name),
+    )!;
+    const executive = pdfs.find((name) =>
+      /^nucarpool_executive_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/.test(name),
+    )!;
+    expect(mockZipFile).toHaveBeenCalledWith(detailed, PDF_BLOB);
+    expect(mockZipFile).toHaveBeenCalledWith(executive, EXECUTIVE_BLOB);
+    // Twelve CSVs and two PDFs; the CSVs are exactly "CSV data"'s names.
+    expect(zipped()).toHaveLength(14);
+    expect(zipped().filter((name) => name.endsWith(".csv"))).toEqual(
+      buildCsvExportFiles(REPORT_DATASET, exportStamp(new Date())).map(
+        (file) => file.name,
+      ),
+    );
+    const manifest = fileNamed(/^export_manifest\.csv$/);
+    expect(manifest).toContain(detailed);
+    expect(manifest).toContain(executive);
     expect(mockSaveAs).toHaveBeenCalledWith(
       "zip-blob-content",
       expect.stringMatching(
@@ -692,7 +710,7 @@ describe("AdminData's four downloads", () => {
       throw new Error("UNAUTHORIZED");
     };
 
-    await click("Download all");
+    await click("Complete data package");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The export could not be prepared.",

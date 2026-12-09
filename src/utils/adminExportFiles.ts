@@ -83,19 +83,20 @@ export const exportStamp = (now: Date): ExportStamp => {
 export const csvZipName = (stamp: ExportStamp) =>
   `all_data_${stamp.legacyDate}_${stamp.localTime}.zip`;
 
-/** "Download all": the CSVs and the PDF. */
+/** "Complete data package": every CSV and both PDFs. */
 export const allZipName = (stamp: ExportStamp) =>
   `nucarpool_analytics_${stamp.bostonDate}_${stamp.bostonTime}.zip`;
 
 /**
- * "Detailed analytics report", alone or inside "Download all". The button
- * was "PDF report" until SCRUM-839; the file name is unchanged, so anything
- * keyed to it keeps working.
+ * "Detailed analytics report", alone or inside the complete data package.
+ * The button was "PDF report" until SCRUM-839, and the report was redrawn
+ * on the new design system in SCRUM-840; the file name is unchanged, so
+ * anything keyed to it keeps working.
  */
 export const reportPdfName = (stamp: ExportStamp) =>
   `nucarpool_analytics_report_${stamp.bostonDate}_${stamp.bostonTime}.pdf`;
 
-/** "Executive report" (SCRUM-839): the short summary PDF. */
+/** "Executive report" (SCRUM-839): the short summary PDF, alone or in the package. */
 export const executiveReportPdfName = (stamp: ExportStamp) =>
   `nucarpool_executive_report_${stamp.bostonDate}_${stamp.bostonTime}.pdf`;
 
@@ -174,8 +175,8 @@ const LEGACY_CONTENTS: Record<Exclude<LegacyStem, "line_chart">, string> = {
 
 /**
  * Every CSV in the export, in zip order, and the manifest last. `extra`
- * adds manifest rows for files that are not CSVs, which is how "Download
- * all" records the PDF beside them.
+ * adds manifest rows for files that are not CSVs, which is how the complete
+ * data package records its two PDFs beside them.
  */
 export const buildCsvExportFiles = (
   dataset: AdminReportDataset,
@@ -301,7 +302,16 @@ export const buildCsvExportFiles = (
   ];
 };
 
-/** The manifest row "Download all" adds for the PDF. */
+const reportRange = (dataset: AdminReportDataset) => ({
+  startDate: dataset.campaign.metadata.startDate,
+  endDate: dataset.campaign.metadata.endDate,
+});
+
+/**
+ * The manifest row the complete data package adds for the Detailed report.
+ * `definitions` is "none" because the report uses both sets, each figure
+ * labelled with its own; the contents say which.
+ */
 export const reportPdfManifestEntry = (
   dataset: AdminReportDataset,
   stamp: ExportStamp,
@@ -311,10 +321,22 @@ export const reportPdfManifestEntry = (
   definitions: "none",
   definitionsVersion: dataset.campaign.metadata.definitionsVersion,
   collectedAt: dataset.collectedAt,
-  dateRange: {
-    startDate: dataset.campaign.metadata.startDate,
-    endDate: dataset.campaign.metadata.endDate,
-  },
+  dateRange: reportRange(dataset),
   contents:
-    "The PDF report: every dashboard chart and table, built from the same read as every CSV here. Its growth and summary pages use the shared definitions (staff excluded); its current-state pages use the legacy definitions (staff included), as the matching CSVs do.",
+    "The Detailed analytics report (PDF): every table in this package, with the period's growth charts, every city, the request stages and the data dictionary, built from the same read as every CSV here. Staff-excluded figures use the shared definitions and staff-included figures the legacy definitions, as the matching CSVs do; each figure says which.",
+});
+
+/** The manifest row the complete data package adds for the Executive report. */
+export const executiveReportPdfManifestEntry = (
+  dataset: AdminReportDataset,
+  stamp: ExportStamp,
+): ManifestEntry => ({
+  file: executiveReportPdfName(stamp),
+  stem: "executive_report",
+  definitions: "none",
+  definitionsVersion: dataset.campaign.metadata.definitionsVersion,
+  collectedAt: dataset.collectedAt,
+  dateRange: reportRange(dataset),
+  contents:
+    "The Executive report (PDF): a one-page summary, then growth, engagement, marketplace and geography, carpools and communication, built from the same read as every CSV here and as the Detailed analytics report.",
 });
