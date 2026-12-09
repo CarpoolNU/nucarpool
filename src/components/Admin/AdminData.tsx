@@ -27,6 +27,7 @@ import {
   buildCsvExportFiles,
   type CsvFile,
   csvZipName,
+  executiveReportPdfName,
   exportStamp,
   reportPdfManifestEntry,
   reportPdfName,
@@ -43,11 +44,16 @@ import {
 } from "../../utils/campaignWeekRange";
 import { easternDateOf } from "../../server/analytics/easternCalendar";
 
-/** Which of the three Data-tab downloads was asked for (SCRUM-832). */
-type ExportKind = "pdf" | "csv" | "all";
+/**
+ * Which of the Data-tab downloads was asked for (SCRUM-832). The Executive
+ * report is SCRUM-839; "Detailed analytics report" is the PDF that was
+ * labelled "PDF report", under the same file name.
+ */
+type ExportKind = "executive" | "pdf" | "csv" | "all";
 
 const EXPORT_BUTTONS: { kind: ExportKind; label: string }[] = [
-  { kind: "pdf", label: "PDF report" },
+  { kind: "executive", label: "Executive report" },
+  { kind: "pdf", label: "Detailed analytics report" },
   { kind: "csv", label: "CSV data" },
   { kind: "all", label: "Download all" },
 ];
@@ -282,11 +288,11 @@ function AdminData() {
       : "";
 
   /*
-   * Three downloads, one read (SCRUM-832). Whichever button is pressed, the
+   * Four downloads, one read (SCRUM-832, SCRUM-839). Whichever button is pressed, the
    * dataset is fetched once, fresh, from `getReportDataset`, which reads the
    * campaign series and current state and the dashboard's legacy snapshot
-   * and series in one server transaction. Every CSV and the PDF are then
-   * built from that one object, so a number in the PDF cannot differ from
+   * and series in one server transaction. Every CSV and each PDF are then
+   * built from that one object, so a number in either PDF cannot differ from
    * its CSV cell, and `export_manifest.csv` records one collection time.
    *
    * The fetch skips the cache: an export must say when its numbers were
@@ -331,7 +337,18 @@ function AdminData() {
       }
 
       setExportState({ status: "building", kind });
-      const { buildReportPdf } = await import("../../utils/adminReportBuild");
+      const { buildExecutiveReportPdf, buildReportPdf } =
+        await import("../../utils/adminReportBuild");
+
+      if (kind === "executive") {
+        saveAs(
+          await buildExecutiveReportPdf(dataset),
+          executiveReportPdfName(stamp),
+        );
+        setExportState({ status: "idle" });
+        return;
+      }
+
       const pdf = await buildReportPdf(dataset);
 
       if (kind === "pdf") {

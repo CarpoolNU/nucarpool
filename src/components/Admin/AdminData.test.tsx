@@ -112,13 +112,18 @@ jest.mock("../../utils/trpc", () =>
   }),
 );
 
-// The PDF builder needs a canvas; its own suite renders it. Here it is the
-// lazily imported module the PDF and "Download all" buttons reach.
+// The PDF builders need a canvas and fonts; their own suites render them.
+// Here they are the lazily imported module the two PDF buttons and
+// "Download all" reach.
 const PDF_BLOB = "pdf-blob-content";
+const EXECUTIVE_BLOB = "executive-pdf-blob-content";
 const mockBuildReportPdf = jest.fn();
+const mockBuildExecutiveReportPdf = jest.fn();
 jest.mock("../../utils/adminReportBuild", () => ({
   __esModule: true,
   buildReportPdf: (...args: unknown[]) => mockBuildReportPdf(...args),
+  buildExecutiveReportPdf: (...args: unknown[]) =>
+    mockBuildExecutiveReportPdf(...args),
 }));
 
 // Inline factories rather than a shared helper: `jest.mock` is hoisted above
@@ -371,6 +376,8 @@ beforeEach(() => {
   mockSaveAs.mockClear();
   mockBuildReportPdf.mockReset();
   mockBuildReportPdf.mockResolvedValue(PDF_BLOB);
+  mockBuildExecutiveReportPdf.mockReset();
+  mockBuildExecutiveReportPdf.mockResolvedValue(EXECUTIVE_BLOB);
 });
 
 describe("AdminData when a dashboard query fails", () => {
@@ -488,16 +495,25 @@ describe("AdminData when a dashboard query fails", () => {
 });
 
 /**
- * The three downloads (SCRUM-832). Each fetches one fresh dataset from
- * `getReportDataset` and builds from it: "CSV data" the twelve CSVs the export
- * has always held, "PDF report" the PDF alone, "Download all" both in one zip.
+ * The four downloads (SCRUM-832, SCRUM-839). Each fetches one fresh dataset
+ * from `getReportDataset` and builds from it: "Executive report" the summary
+ * PDF alone, "Detailed analytics report" (the PDF once labelled "PDF report")
+ * alone, "CSV data" the twelve CSVs the export has always held, "Download
+ * all" the CSVs and the Detailed report in one zip.
  * This renders the real component against mocked queries and checks the
  * wiring: what was fetched, which files went into which zip, and what was
  * saved. The CSVs' contents are `buildCsvExportFiles`'s, pinned in
  * `adminExportFiles.test.ts`; the PDF builder is stubbed here, because it
  * needs a canvas, and is tested in `adminReportPdf.test.ts`.
  */
-describe("AdminData's three downloads", () => {
+const EXPORT_BUTTON_NAMES = [
+  "Executive report",
+  "Detailed analytics report",
+  "CSV data",
+  "Download all",
+];
+
+describe("AdminData's four downloads", () => {
   const click = async (name: string) => {
     renderDashboard();
     const button = await screen.findByRole("button", { name });
@@ -514,12 +530,56 @@ describe("AdminData's three downloads", () => {
     return call[1];
   };
 
-  it("shows the three buttons, and fetches nothing for an export before a click", async () => {
+  it("shows the four buttons, and fetches nothing for an export before a click", async () => {
     renderDashboard();
-    for (const name of ["PDF report", "CSV data", "Download all"]) {
+    for (const name of EXPORT_BUTTON_NAMES) {
       expect(await screen.findByRole("button", { name })).toBeEnabled();
     }
+    // The old label is gone, not kept beside the new one.
+    expect(
+      screen.queryByRole("button", { name: "PDF report" }),
+    ).not.toBeInTheDocument();
     expect(callCount(REPORT_PATH)).toBe(0);
+    expect(mockBuildReportPdf).not.toHaveBeenCalled();
+    expect(mockBuildExecutiveReportPdf).not.toHaveBeenCalled();
+  });
+
+  it("Executive report: saves the Executive PDF built from the fetched dataset, and nothing else", async () => {
+    await click("Executive report");
+    await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
+
+    expect(mockBuildExecutiveReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
+    expect(mockBuildReportPdf).not.toHaveBeenCalled();
+    expect(mockSaveAs).toHaveBeenCalledWith(
+      EXECUTIVE_BLOB,
+      expect.stringMatching(
+        /^nucarpool_executive_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
+      ),
+    );
+    expect(mockZipFile).not.toHaveBeenCalled();
+    expect(callCount(REPORT_PATH)).toBe(1);
+  });
+
+  it("keeps CSV data available when the Executive report cannot be built", async () => {
+    mockBuildExecutiveReportPdf.mockRejectedValueOnce(
+      new Error("font fetch failed"),
+    );
+
+    await click("Executive report");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't build the PDF. The CSV data is still available.",
+    );
+    expect(mockSaveAs).not.toHaveBeenCalled();
+    await act(async () => {
+      screen.getByRole("button", { name: "Try again" }).click();
+    });
+    await waitFor(() =>
+      expect(mockSaveAs).toHaveBeenCalledWith(
+        EXECUTIVE_BLOB,
+        expect.any(String),
+      ),
+    );
     expect(mockBuildReportPdf).not.toHaveBeenCalled();
   });
 
@@ -565,11 +625,12 @@ describe("AdminData's three downloads", () => {
     );
   });
 
-  it("PDF report: saves the PDF built from the fetched dataset, and nothing else", async () => {
-    await click("PDF report");
+  it("Detailed analytics report: saves the PDF built from the fetched dataset under its unchanged name, and nothing else", async () => {
+    await click("Detailed analytics report");
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
 
     expect(mockBuildReportPdf).toHaveBeenCalledWith(REPORT_DATASET);
+    expect(mockBuildExecutiveReportPdf).not.toHaveBeenCalled();
     expect(mockSaveAs).toHaveBeenCalledWith(
       PDF_BLOB,
       expect.stringMatching(
@@ -591,6 +652,8 @@ describe("AdminData's three downloads", () => {
       /^nucarpool_analytics_report_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/,
     );
     expect(mockZipFile).toHaveBeenCalledWith(pdfName, PDF_BLOB);
+    // The package holds the Detailed report alone until SCRUM-840.
+    expect(mockBuildExecutiveReportPdf).not.toHaveBeenCalled();
     expect(zipped()).toHaveLength(13);
     expect(fileNamed(/^export_manifest\.csv$/)).toContain(pdfName);
     expect(mockSaveAs).toHaveBeenCalledWith(
@@ -642,7 +705,7 @@ describe("AdminData's three downloads", () => {
   it("keeps CSV data available when the PDF cannot be built, and retries the PDF", async () => {
     mockBuildReportPdf.mockRejectedValueOnce(new Error("font fetch failed"));
 
-    await click("PDF report");
+    await click("Detailed analytics report");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Couldn't build the PDF. The CSV data is still available.",
@@ -663,24 +726,26 @@ describe("AdminData's three downloads", () => {
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(2));
   });
 
-  it("disables all three while an export runs, and says what it is doing", async () => {
+  it("disables all four while an export runs, and says what it is doing", async () => {
     let release: (value: unknown) => void = () => {};
     behaviour.reportDataset = () =>
       new Promise((resolve) => {
         release = () => resolve(REPORT_DATASET);
       });
 
-    await click("PDF report");
+    await click("Detailed analytics report");
 
     expect(await screen.findByText("Collecting data…")).toBeInTheDocument();
-    for (const name of ["PDF report", "CSV data", "Download all"]) {
+    for (const name of EXPORT_BUTTON_NAMES) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     await act(async () => {
       release(undefined);
     });
     await waitFor(() => expect(mockSaveAs).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("button", { name: "PDF report" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Detailed analytics report" }),
+    ).toBeEnabled();
   });
 });
 

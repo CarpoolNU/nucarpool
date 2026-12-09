@@ -87,9 +87,17 @@ export const csvZipName = (stamp: ExportStamp) =>
 export const allZipName = (stamp: ExportStamp) =>
   `nucarpool_analytics_${stamp.bostonDate}_${stamp.bostonTime}.zip`;
 
-/** "PDF report", alone or inside "Download all". */
+/**
+ * "Detailed analytics report", alone or inside "Download all". The button
+ * was "PDF report" until SCRUM-839; the file name is unchanged, so anything
+ * keyed to it keeps working.
+ */
 export const reportPdfName = (stamp: ExportStamp) =>
   `nucarpool_analytics_report_${stamp.bostonDate}_${stamp.bostonTime}.pdf`;
+
+/** "Executive report" (SCRUM-839): the short summary PDF. */
+export const executiveReportPdfName = (stamp: ExportStamp) =>
+  `nucarpool_executive_report_${stamp.bostonDate}_${stamp.bostonTime}.pdf`;
 
 /** The seven legacy files, by stem, in the order the zip has always held them. */
 export const LEGACY_STEMS = [

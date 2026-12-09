@@ -1,10 +1,12 @@
+import { buildExecutiveReport } from "./adminReport/executive";
 import { buildReportModel } from "./adminReportModel";
 import { renderReportPdf, type ReportFonts } from "./adminReportPdf";
 import { renderChartImage } from "./adminReportCharts";
 import type { AdminReportDataset } from "./types";
 
 /**
- * Builds the admin PDF report in the browser (SCRUM-832).
+ * Builds the admin PDF reports in the browser: the Detailed analytics report
+ * (SCRUM-832) and the Executive report (SCRUM-839).
  *
  * `AdminData` reaches this only through `await import()`, so this module,
  * jsPDF, jspdf-autotable, the fonts and the logo all load the first time an
@@ -102,5 +104,28 @@ export const buildReportPdf = async (
   const blob = doc.output("blob");
   performance.mark("admin-report:end");
   performance.measure("admin-report", "admin-report:start", "admin-report:end");
+  return blob;
+};
+
+/**
+ * The Executive report (SCRUM-839) for one export's dataset, as a Blob.
+ *
+ * All vector, so it needs only the embedded fonts and the logo; the chart
+ * font registration `loadAssets` also does is for the Detailed report's
+ * canvases and costs nothing here once it has run.
+ */
+export const buildExecutiveReportPdf = async (
+  dataset: AdminReportDataset,
+): Promise<Blob> => {
+  performance.mark("admin-executive-report:start");
+  const { fonts, logo } = await loadAssets();
+  const { doc } = buildExecutiveReport(dataset, { fonts, logo });
+  const blob = doc.output("blob");
+  performance.mark("admin-executive-report:end");
+  performance.measure(
+    "admin-executive-report",
+    "admin-executive-report:start",
+    "admin-executive-report:end",
+  );
   return blob;
 };

@@ -21,7 +21,6 @@ import {
   lineChart,
   orEmpty,
   proportionBar,
-  type Series,
 } from "./charts";
 import {
   createReportDocument,
@@ -31,6 +30,22 @@ import {
 } from "./document";
 import { createFlow, row, stack } from "./flow";
 import { buildObservations } from "./observations";
+import {
+  allZero,
+  currentTrace,
+  DRIVERS,
+  PROFILE_TABLE_INTRODUCED,
+  periods,
+  periodSuffix,
+  periodTrace,
+  rangeReaches,
+  RIDERS,
+  seriesStem,
+  seriesTotal,
+  SIGNUP_IMPORT_WEEK_END,
+  STAFF_EXCLUDED,
+  STAFF_INCLUDED,
+} from "./series";
 import {
   bostonDateTime,
   dateLabel,
@@ -53,9 +68,9 @@ import { COLOUR, RAMP, SERIES, SPACE } from "./tokens";
  * and demand, 4. a dense data table, 5. a table long enough to run across
  * pages with its header repeated, 6. a landscape technical appendix.
  *
- * **These are not the Executive report.** Phase 3 (SCRUM-839) builds that,
- * and the observations come from the tested rule set in `observations.ts`
- * (SCRUM-838). Nothing in the app imports this module.
+ * **These are not the Executive report**, which is `executive.ts`
+ * (SCRUM-839). The observations come from the tested rule set in
+ * `observations.ts` (SCRUM-838). Nothing in the app imports this module.
  *
  * Numbers come straight from the dataset, never recomputed with different
  * semantics; each printed count carries the trace to the CSV cell it equals,
@@ -67,34 +82,7 @@ import { COLOUR, RAMP, SERIES, SPACE } from "./tokens";
 
 export type SampleAssets = { fonts: ReportFonts; logo: ReportLogo };
 
-const CURRENT = "campaign_current_state";
-const DRIVERS: Series = {
-  key: "drivers",
-  label: "Drivers",
-  colour: SERIES.primary,
-};
-const RIDERS: Series = {
-  key: "riders",
-  label: "Riders",
-  colour: SERIES.secondary,
-};
-
-const current = (column: string): Trace => ({ stem: CURRENT, column, row: 0 });
-
-const STAFF_EXCLUDED = "Staff excluded";
-const STAFF_INCLUDED = "Staff included";
-
-/**
- * The last day of the week whose signup dates the import overwrote, and the
- * month the carpool_search table was introduced: the two migration caveats
- * in `SERIES_COLUMNS`. A caveat is printed only for a range that reaches back
- * to its date, so a report about this month does not explain 2024.
- */
-const SIGNUP_IMPORT_WEEK_END = "2024-10-27";
-const PROFILE_TABLE_INTRODUCED = "2025-11-30";
-
-const rangeReaches = (dataset: AdminReportDataset, date: string) =>
-  dataset.campaign.metadata.startDate <= date;
+const current = currentTrace;
 
 /** The most city rows the summary chart draws; the table has every one. */
 const CITY_CHART_ROWS = 12;
@@ -102,9 +90,6 @@ const CITY_CHART_ROWS = 12;
 const NOTHING_IN_PERIOD = "Nothing was recorded in this period.";
 const NOTHING_NOW =
   "No one is in this population at the moment of the snapshot.";
-
-const allZero = (values: readonly (number | null)[]) =>
-  values.every((value) => !value);
 
 /** The six pages for one dataset, as a finished PDF and its draw log. */
 export const buildSamplePages = (
@@ -149,49 +134,6 @@ type Flow = ReturnType<typeof createFlow>;
 // ---------------------------------------------------------------------------
 // 1. Executive overview
 // ---------------------------------------------------------------------------
-
-const seriesTotal = (
-  dataset: AdminReportDataset,
-  metric: (typeof SERIES_METRIC_ORDER)[number],
-) =>
-  dataset.campaign.series.daily.reduce(
-    (sum, day) => sum + day.counts[metric],
-    0,
-  );
-
-const periodTrace = (metric: (typeof SERIES_METRIC_ORDER)[number]): Trace => ({
-  stem: "campaign_daily_series",
-  column: `${SERIES_COLUMNS[metric].column}_on_day`,
-  row: "sum",
-});
-
-/** Periods of the growth series at the report's granularity. */
-const periods = (
-  dataset: AdminReportDataset,
-  granularity: "daily" | "weekly",
-) =>
-  granularity === "daily"
-    ? dataset.campaign.series.daily.map((day, row) => ({
-        date: day.date,
-        complete: day.complete,
-        counts: day.counts,
-        cumulative: day.cumulative,
-        row,
-        daysInRange: 1,
-      }))
-    : dataset.campaign.series.weekly.map((week, row) => ({
-        date: week.weekStart,
-        complete: week.complete,
-        counts: week.counts,
-        cumulative: week.cumulative,
-        row,
-        daysInRange: week.daysInRange,
-      }));
-
-const seriesStem = (granularity: "daily" | "weekly") =>
-  granularity === "daily" ? "campaign_daily_series" : "campaign_weekly_series";
-const periodSuffix = (granularity: "daily" | "weekly") =>
-  granularity === "daily" ? "on_day" : "in_week";
 
 const overviewPage = (
   pdf: ReportDocument,
@@ -1007,15 +949,3 @@ const appendixPage = (pdf: ReportDocument, flow: Flow) => {
     rows,
   });
 };
-
-/** Every value the samples print with a trace: the PDF-equals-CSV check's input. */
-export const tracedRecords = (
-  log: ReturnType<typeof buildSamplePages>["log"],
-) =>
-  log.filter(
-    (entry) =>
-      entry.trace &&
-      (entry.kind === "cell" ||
-        entry.role === "figure-value" ||
-        entry.role === "value-label"),
-  );
