@@ -585,11 +585,17 @@ describe("auto-hide", () => {
     }
   });
 
-  it("hides a comment exactly once when the threshold's worth of reporters race", async () => {
+  it("hides a comment exactly once when the threshold's worth of reporters race, and lowers its post's count once", async () => {
     // A comment is hidden by its own `updateMany`, in its own table, so it
     // gets its own race.
     const comment = await seedTargetComment();
     const target: Target = { targetType: "COMMENT", targetId: comment.id };
+    // The comment and one other, so a hide that moved the count twice shows as
+    // 0 rather than disappearing into the floor (SCRUM-806).
+    await prisma.communityPost.update({
+      where: { id: comment.postId },
+      data: { commentCount: 2 },
+    });
     const reporters = await seedReporters(THRESHOLD);
     const { service, rowsHidden } = recordingReportService();
 
@@ -602,6 +608,14 @@ describe("auto-hide", () => {
     expect(rejected).toEqual([]);
     expect(await hiddenAt(target)).toEqual(expect.any(Date));
     expect(rowsHidden()).toBe(1);
+    expect(
+      (
+        await prisma.communityPost.findUniqueOrThrow({
+          where: { id: comment.postId },
+          select: { commentCount: true },
+        })
+      ).commentCount,
+    ).toBe(1);
   });
 
   it("refuses a further report once the target is hidden, and keeps the evidence it has", async () => {

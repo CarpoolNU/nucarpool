@@ -246,6 +246,22 @@ export class PrismaPostVisibility implements Pick<
 /**
  * A comment's guarded hide and restore, over any client. The SQL behind
  * {@link PrismaCommentRepository.hide} and {@link PrismaCommentRepository.unhide}.
+ *
+ * **Each is two statements, so run it inside a transaction.** The guarded write
+ * on the comment comes first and decides whether anything happened; only if it
+ * moved a row does the parent's `commentCount` move, because `commentCount`
+ * counts the comments a reader can see — neither deleted nor hidden
+ * (SCRUM-806). A moderator's review and the auto-hide already run this inside
+ * their own transaction; the repository opens one for its own callers.
+ *
+ * The counter write has the shape `softDeleteByAuthor`'s has, and for its
+ * reasons: **relative**, so a concurrent reply's increment is not lost
+ * (§9.2.2), and the decrement **floored** at zero (§9.2.4). It is a join from
+ * the comment rather than a read of `post_id` first, so the comment's
+ * `deleted_at` is read under the lock the first statement just took: **a
+ * deleted comment is already out of the count**, and hiding or restoring one
+ * must not move it a second time. MySQL resolves both sides by primary key, so
+ * the write locks the one post row and no other.
  */
 export class PrismaCommentVisibility implements Pick<
   CommentRepository,
@@ -260,7 +276,19 @@ export class PrismaCommentVisibility implements Pick<
       WHERE \`id\` = ${commentId}
         AND \`hidden_at\` IS NULL
     `;
-    return hidden === 1;
+    if (hidden !== 1) {
+      return false;
+    }
+
+    await this.store.$executeRaw`
+      UPDATE \`community_post\` AS p
+      JOIN \`community_comment\` AS c ON c.\`post_id\` = p.\`id\`
+      SET p.\`comment_count\` = p.\`comment_count\` - 1
+      WHERE c.\`id\` = ${commentId}
+        AND c.\`deleted_at\` IS NULL
+        AND p.\`comment_count\` > 0
+    `;
+    return true;
   }
 
   async unhide(commentId: string): Promise<boolean> {
@@ -270,7 +298,18 @@ export class PrismaCommentVisibility implements Pick<
       WHERE \`id\` = ${commentId}
         AND \`hidden_at\` IS NOT NULL
     `;
-    return restored === 1;
+    if (restored !== 1) {
+      return false;
+    }
+
+    await this.store.$executeRaw`
+      UPDATE \`community_post\` AS p
+      JOIN \`community_comment\` AS c ON c.\`post_id\` = p.\`id\`
+      SET p.\`comment_count\` = p.\`comment_count\` + 1
+      WHERE c.\`id\` = ${commentId}
+        AND c.\`deleted_at\` IS NULL
+    `;
+    return true;
   }
 }
 
@@ -829,9 +868,14 @@ export class PrismaCommentRepository implements CommentRepository {
    * refers back to — is never overwritten, and it does so in the same statement
    * that writes rather than in a read that could be stale. A raw `UPDATE`, for
    * the reason the post's `hide` gives. The row is kept.
+   *
+   * It lowers the parent's `commentCount` in the same transaction
+   * (SCRUM-806); see {@link PrismaCommentVisibility}.
    */
   async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
-    return new PrismaCommentVisibility(this.store).hide(commentId, hiddenAt);
+    return this.store.$transaction((tx) =>
+      new PrismaCommentVisibility(tx).hide(commentId, hiddenAt),
+    );
   }
 
   /**
@@ -839,10 +883,13 @@ export class PrismaCommentRepository implements CommentRepository {
    *
    * **The `hidden_at IS NOT NULL` in the `WHERE` is load-bearing**: it is the
    * mirror of `hide`'s predicate, so a restore of a visible comment matches no
-   * row and reports `false` instead of claiming a change it did not make.
+   * row and reports `false` instead of claiming a change it did not make. It
+   * raises the parent's `commentCount` in the same transaction.
    */
   async unhide(commentId: string): Promise<boolean> {
-    return new PrismaCommentVisibility(this.store).unhide(commentId);
+    return this.store.$transaction((tx) =>
+      new PrismaCommentVisibility(tx).unhide(commentId),
+    );
   }
 
   /**
