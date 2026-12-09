@@ -110,9 +110,9 @@ export const buildReportPdf = async (
 /**
  * The Executive report (SCRUM-839) for one export's dataset, as a Blob.
  *
- * All vector, so it needs only the embedded fonts and the logo; the chart
+ * All vector, so it needs only the embedded fonts and the logo. The chart
  * font registration `loadAssets` also does is for the Detailed report's
- * canvases and costs nothing here once it has run.
+ * canvases; it is unneeded here but harmless, and runs once per page load.
  */
 export const buildExecutiveReportPdf = async (
   dataset: AdminReportDataset,

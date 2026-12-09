@@ -65,16 +65,14 @@ export type MarkInfo = {
 
 /**
  * How a printed figure that is not one CSV cell was computed from cells
- * (SCRUM-839): a share or ratio of two sums, as `derived.ts` computes them,
- * or a plain sum. A test recomputes it from the CSVs of the same export.
+ * (SCRUM-839): a share or ratio of two sums, as `derived.ts` computes them.
+ * A test recomputes it from the CSVs of the same export.
  */
-export type Derivation =
-  | {
-      kind: "share" | "ratio";
-      numerator: readonly Trace[];
-      denominator: readonly Trace[];
-    }
-  | { kind: "sum"; parts: readonly Trace[] };
+export type Derivation = {
+  kind: "share" | "ratio";
+  numerator: readonly Trace[];
+  denominator: readonly Trace[];
+};
 
 export type DrawRecord = {
   page: number;

@@ -30,7 +30,6 @@ import {
   EXECUTIVE_REPORT_TITLE,
   METHODOLOGY_TITLE,
 } from "./executive";
-import { integer } from "./format";
 import { buildObservations, OBSERVATION_IDS } from "./observations";
 
 /**
@@ -46,7 +45,7 @@ import { buildObservations, OBSERVATION_IDS } from "./observations";
  *   across pages, no blank page or orphaned heading, accurate page numbers,
  *   and a page budget;
  * - **every printed number traces to its CSV cell**: counts by their cell, a
- *   share, ratio or sum recomputed from the cells it names, proportion
+ *   share or ratio recomputed from the cells it names, proportion
  *   legends from their parts, observations from their quotes; and no other
  *   printed digit depends on the data (the report is built twice, from
  *   datasets with different counts, and every untraced digit compared);
@@ -205,19 +204,16 @@ describe.each(NAMES)("the Executive report for %s", (name) => {
     expect(csvMismatches(log, files)).toEqual([]);
   });
 
-  it("prints every share, ratio and sum as recomputed from the CSV cells it names", () => {
+  it("prints every share and ratio as recomputed from the CSV cells it names", () => {
     const { log, files } = get(name);
     const derivedRecords = log.filter((e) => e.derivation);
     const mismatches = derivedRecords
       .map((entry) => {
         const d = entry.derivation!;
-        const expected =
-          d.kind === "sum"
-            ? integer(sumOf(files, d.parts))
-            : (d.kind === "share" ? shareText : ratioText)(
-                sumOf(files, d.numerator),
-                sumOf(files, d.denominator),
-              );
+        const expected = (d.kind === "share" ? shareText : ratioText)(
+          sumOf(files, d.numerator),
+          sumOf(files, d.denominator),
+        );
         return { entry, expected };
       })
       .filter(({ entry, expected }) => entry.text !== expected)

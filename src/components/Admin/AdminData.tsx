@@ -288,10 +288,10 @@ function AdminData() {
       : "";
 
   /*
-   * Four downloads, one read (SCRUM-832, SCRUM-839). Whichever button is pressed, the
-   * dataset is fetched once, fresh, from `getReportDataset`, which reads the
-   * campaign series and current state and the dashboard's legacy snapshot
-   * and series in one server transaction. Every CSV and each PDF are then
+   * Four downloads, one read (SCRUM-832, SCRUM-839). Whichever button is
+   * pressed, the dataset is fetched once, fresh, from `getReportDataset`,
+   * which reads the campaign series and current state and the dashboard's
+   * legacy snapshot and series in one server transaction. Every CSV and each PDF are then
    * built from that one object, so a number in either PDF cannot differ from
    * its CSV cell, and `export_manifest.csv` records one collection time.
    *

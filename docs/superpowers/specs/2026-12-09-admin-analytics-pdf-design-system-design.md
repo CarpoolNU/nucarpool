@@ -233,7 +233,7 @@ heap snapshots, not a sampled peak) and are in the PR.
   population checks, replacing the three placeholders.
 - Phase 3 (SCRUM-839), done: the Executive report and its download option.
   Marketplace and geography share one section, the weekday and city charts
-  side by side. A figure that is not one CSV cell (a share, a ratio, a sum)
+  side by side. A figure that is not one CSV cell (a share or a ratio)
   logs a `derivation` naming the cells it is computed from, so its test
   recomputes it from the CSVs.
 - Phase 4 (SCRUM-840): the Detailed report, the data package with both PDFs,

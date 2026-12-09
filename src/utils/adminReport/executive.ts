@@ -65,7 +65,7 @@ import { COLOUR, RAMP, SERIES, SPACE } from "./tokens";
  * report (SCRUM-832's PDF) is unchanged beside it.
  *
  * **Every printed number traces to a CSV cell.** A count carries the cell it
- * equals; a share, a ratio or a sum carries the cells it is computed from
+ * equals; a share or a ratio carries the cells it is computed from
  * (a `derivation` in the draw log); an observation's numbers are its traced
  * quotes. Prose, notes and qualifiers carry no number that depends on the
  * data, which `executive.test.ts` checks by building the report from two
