@@ -30,6 +30,7 @@ import {
   type ReportLogo,
 } from "./document";
 import { createFlow, row, stack } from "./flow";
+import { buildObservations } from "./observations";
 import {
   bostonDateTime,
   dateLabel,
@@ -53,8 +54,8 @@ import { COLOUR, RAMP, SERIES, SPACE } from "./tokens";
  * pages with its header repeated, 6. a landscape technical appendix.
  *
  * **These are not the Executive report.** Phase 3 (SCRUM-839) builds that,
- * and phase 2 (SCRUM-838) replaces the three inline observations below with
- * the tested rule set. Nothing in the app imports this module.
+ * and the observations come from the tested rule set in `observations.ts`
+ * (SCRUM-838). Nothing in the app imports this module.
  *
  * Numbers come straight from the dataset, never recomputed with different
  * semantics; each printed count carries the trace to the CSV cell it equals,
@@ -191,41 +192,6 @@ const seriesStem = (granularity: "daily" | "weekly") =>
   granularity === "daily" ? "campaign_daily_series" : "campaign_weekly_series";
 const periodSuffix = (granularity: "daily" | "weekly") =>
   granularity === "daily" ? "on_day" : "in_week";
-
-/**
- * Placeholder observations for the sample page only; phase 2 replaces these
- * with the tested, suppressible rule set. Each is skipped when its
- * denominator is zero, and each names its population.
- */
-const sampleObservations = (dataset: AdminReportDataset): string[] => {
-  const { current: now } = dataset.campaign;
-  const out: string[] = [];
-  const onboarded = percent(now.onboardedUsers, now.countedUsers);
-  if (onboarded) {
-    out.push(
-      `${integer(now.onboardedUsers)} of ${integer(now.countedUsers)} counted users have completed onboarding, ${onboarded}.`,
-    );
-  }
-  const perDriver = ratio(now.liveSearch.RIDER, now.liveSearch.DRIVER);
-  if (perDriver) {
-    out.push(
-      `${integer(now.liveSearch.RIDER)} riders and ${integer(now.liveSearch.DRIVER)} drivers have a live search, about ${perDriver} riders per driver.`,
-    );
-  } else if (now.liveSearch.RIDER > 0) {
-    out.push(
-      `${integer(now.liveSearch.RIDER)} riders have a live search and no driver does.`,
-    );
-  }
-  const stranded = dataset.legacyStats.supplyByCity
-    .filter((city) => city.kind === "city" && city.stranded)
-    .sort((a, b) => b.riders - a.riders)[0];
-  if (stranded) {
-    out.push(
-      `${stranded.city} has ${integer(stranded.riders)} riders with a live search and no driver (staff included).`,
-    );
-  }
-  return out;
-};
 
 const overviewPage = (
   pdf: ReportDocument,
@@ -507,7 +473,7 @@ const overviewPage = (
   });
   flow.place(row([lastSeen, talk], [1.15, 1]), { before: SPACE.xl });
 
-  const statements = sampleObservations(dataset);
+  const statements = buildObservations(dataset).map((entry) => entry.text);
   if (statements.length)
     flow.place(observations(pdf, statements), { before: SPACE.xl });
 
