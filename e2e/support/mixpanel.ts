@@ -85,7 +85,10 @@ const decodePayload = (request: Request): unknown[] => {
  * {@link expectNothingEscaped} requires the two counts to agree.
  */
 export class MixpanelTraffic {
-  /** Tracked events, de-duplicated on `$insert_id`, in arrival order. */
+  /**
+   * Tracked events from requests the route answered, de-duplicated on
+   * `$insert_id`, in arrival order.
+   */
   readonly events: MixpanelEvent[] = [];
   private readonly insertIds = new Set<string>();
   /** Requests the route answered, and requests the browser issued at all. */
@@ -101,12 +104,9 @@ export class MixpanelTraffic {
 
   private async answer(route: Route): Promise<void> {
     const request = route.request();
-
-    if (new URL(request.url()).pathname.startsWith("/track")) {
-      for (const item of decodePayload(request)) {
-        this.record(item);
-      }
-    }
+    const items = new URL(request.url()).pathname.startsWith("/track")
+      ? decodePayload(request)
+      : [];
 
     // The library sends with `withCredentials`, so a cross-origin answer has
     // to name the page's origin and allow credentials, or the browser drops
@@ -123,7 +123,6 @@ export class MixpanelTraffic {
         },
         body: JSON.stringify({ status: 1, error: null }),
       });
-      this.fulfilled += 1;
     } catch {
       // The page closed while this was being answered: a flush sent on
       // unload, after the fixture's check has already run. An intercepted
@@ -131,6 +130,21 @@ export class MixpanelTraffic {
       // leaked. Counted only on success, so a failure that happens while a
       // test is still watching shows up in `expectNothingEscaped` instead of
       // being swallowed here.
+      return;
+    }
+
+    // Counted and recorded together, with no await between them, and only
+    // once the answer has gone back (SCRUM-834). Recording before the
+    // `fulfill` let `waitFor` return on an event whose request was not yet
+    // counted, so a test reading `fulfilled` straight after it saw 0. A batch
+    // whose answer never arrived is not lost: the library's request batcher
+    // removes a batch from its `localStorage` queue only in the response
+    // callback, which an unloading flush skips and a page that has gone
+    // never runs, so the next page load resends it and `$insert_id`
+    // de-duplicates.
+    this.fulfilled += 1;
+    for (const item of items) {
+      this.record(item);
     }
   }
 
