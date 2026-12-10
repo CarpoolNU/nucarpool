@@ -95,7 +95,7 @@ describe("posts.list with a search term", () => {
       caller.posts.list({ search: "parking" }),
     ).rejects.toMatchObject({
       code: "TOO_MANY_REQUESTS",
-      message: "You're doing that too often. Try again later.",
+      message: "You're doing that too often. Try again in an hour.",
     });
   });
 
