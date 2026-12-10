@@ -4,10 +4,14 @@ import {
   POST_CONTENT_MAX_LENGTH,
   POST_TITLE_MAX_LENGTH,
 } from "../../community/content/domain/textLimits";
-import { SEARCH_TERM_MAX_LENGTH } from "../../community/content/domain/searchTerm";
+import {
+  SEARCH_TERM_MAX_LENGTH,
+  isSearchTerm,
+} from "../../community/content/domain/searchTerm";
 import { MAX_PAGE_SIZE } from "../../community/shared/paging";
 import {
   budgetedMember,
+  budgetedStudent,
   communityStudentProcedure,
   mapDomainErrors,
 } from "./procedures";
@@ -15,8 +19,9 @@ import {
 /**
  * Categories and posts.
  *
- * Reads are `communityStudentProcedure` — a signed-in student may browse
- * before choosing a handle. Writes are `budgetedMember`, which builds on the
+ * Reads are on the student tier — a signed-in student may browse before
+ * choosing a handle. `list` is `budgetedStudent`, charged only when it
+ * searches. Writes are `budgetedMember`, which builds on the
  * member tier — so "eligible community user" stays a type rather than a check,
  * and the per-action cap stays a property of the procedure.
  *
@@ -41,22 +46,30 @@ export const postsRouter = router({
    * rules — so a second procedure would be a second place to remember
    * `hiddenAt`, the block filter and the keyset. The cap is the domain's own
    * constant, so the schema here cannot drift from what the service enforces.
+   *
+   * **A search is budgeted and the feed is not (SCRUM-809).** A search is a
+   * `LIKE '%term%'` over every post, and no index can serve a leading
+   * wildcard, so each call costs a full scan. The feed is a keyset read that
+   * an index can stop at the page limit (SCRUM-788). `when` charges `SEARCH` only
+   * for a call whose term `isSearchTerm` accepts, which is the same trim the
+   * service uses to decide whether to scan. So a blank box costs nothing, and
+   * each page of results costs one, because each page scans again.
    */
-  list: communityStudentProcedure
-    .input(
-      z
-        .object({
-          categorySlug: z.string().max(32).optional(),
-          search: z.string().max(SEARCH_TERM_MAX_LENGTH).optional(),
-          sort: z.enum(["new", "top"]).optional(),
-          cursor: z.string().max(256).optional(),
-          limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
-        })
-        .optional(),
-    )
-    .query(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.posts.list(ctx.actor, input ?? {})),
-    ),
+  list: budgetedStudent(
+    "SEARCH",
+    z
+      .object({
+        categorySlug: z.string().max(32).optional(),
+        search: z.string().max(SEARCH_TERM_MAX_LENGTH).optional(),
+        sort: z.enum(["new", "top"]).optional(),
+        cursor: z.string().max(256).optional(),
+        limit: z.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+      })
+      .optional(),
+    { when: (input) => isSearchTerm(input?.search) },
+  ).query(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.posts.list(ctx.actor, input ?? {})),
+  ),
 
   byId: communityStudentProcedure
     .input(z.object({ postId: z.string().min(1).max(64) }))

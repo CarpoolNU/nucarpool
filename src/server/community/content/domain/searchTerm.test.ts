@@ -2,6 +2,7 @@ import { TextTooLongError } from "../../shared/errors";
 import {
   SEARCH_TERM_MAX_LENGTH,
   escapeLikeWildcards,
+  isSearchTerm,
   normalizeSearchTerm,
 } from "./searchTerm";
 
@@ -37,6 +38,29 @@ describe("normalizeSearchTerm", () => {
     expect(normalizeSearchTerm(padded)).toBe(
       "x".repeat(SEARCH_TERM_MAX_LENGTH),
     );
+  });
+});
+
+describe("isSearchTerm", () => {
+  // The budget asks this and the service asks `normalizeSearchTerm`, so the
+  // two must agree on what is a search. If they drifted, a call could be
+  // charged for a scan that never ran, or run one without being charged
+  // (SCRUM-809).
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["all whitespace", " \t\n "],
+    ["a word", "parking"],
+    ["a padded word", "  parking  "],
+    ["a lone wildcard", "%"],
+  ])("agrees with normalizeSearchTerm on a term that is %s", (_label, raw) => {
+    expect(isSearchTerm(raw)).toBe(normalizeSearchTerm(raw) !== null);
+  });
+
+  it("counts a term over the cap as a search, so the charge is refunded as an input refusal rather than skipped", () => {
+    const tooLong = "a".repeat(SEARCH_TERM_MAX_LENGTH + 1);
+    expect(isSearchTerm(tooLong)).toBe(true);
+    expect(() => normalizeSearchTerm(tooLong)).toThrow(TextTooLongError);
   });
 });
 

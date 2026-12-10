@@ -21,6 +21,11 @@ const NON_RETRYABLE_CODES: ReadonlySet<TRPCError["code"]> = new Set([
   "PRECONDITION_FAILED",
   "PAYLOAD_TOO_LARGE",
   "UNPROCESSABLE_CONTENT",
+  // A spent budget. The retries land inside the same window the refusal came
+  // from, so each is refused again and only delays the message that says so.
+  // The first query that could be refused this way is a Community search
+  // (SCRUM-809); until then only mutations could, and they do not retry.
+  "TOO_MANY_REQUESTS",
 ]);
 
 /**

@@ -243,21 +243,35 @@ const enforceBudget = async <TResult extends NextResult>(
  * purpose and make `ctx.community.votes.vote(ctx.actor, …)` stop compiling.
  * (The schema's generic is safe for that reason: it constrains the input, and
  * the tier is still named concretely.)
+ *
+ * **`budgetedStudent` can also take `when`, which charges only the calls it
+ * accepts (SCRUM-809).** It exists for `posts.list`, which is the feed and the
+ * search in one procedure by design. Only the search is expensive enough to
+ * bound. `when` sees the parsed input, so it runs after Zod and before the
+ * claim. A call it declines goes straight to the handler: no claim, no
+ * refund, no log line. Without `when`, every call is charged, as before.
  */
 export const budgetedStudent = <TInput extends z.ZodType>(
   action: CommunityBudgetAction,
   input: TInput,
+  options: { when?: (input: z.output<TInput>) => boolean } = {},
 ) =>
   communityStudentProcedure
     .input(input)
-    .use(({ ctx, next, path, type }) =>
-      enforceBudget(
-        ctx.community.budgets,
-        ctx.actor.userId,
-        action,
-        { path, type },
-        next,
-      ),
+    .use(({ ctx, next, path, type, input: parsed }) =>
+      // tRPC types `parsed` as its own `inferParser<TInput>["out"]`, which is
+      // `z.output<TInput>` for a Zod schema but cannot be shown equal while
+      // `TInput` is generic. The only named form lives in tRPC's
+      // `unstable-core-do-not-import`, so this asserts the equality instead.
+      options.when && !options.when(parsed as z.output<TInput>)
+        ? next()
+        : enforceBudget(
+            ctx.community.budgets,
+            ctx.actor.userId,
+            action,
+            { path, type },
+            next,
+          ),
     );
 
 export const budgetedMember = <TInput extends z.ZodType>(
