@@ -24,17 +24,19 @@ export const AdminAuditAction = {
   SET_USER_TO_VIEWER: "user.admin.setUserToViewer",
   /**
    * Community moderation (SCRUM-742), written through `NucarpoolHostAdapter`
-   * in `communityHost.ts`. These three strings are fixed by Community's
+   * in `communityHost.ts`. These strings are fixed by Community's
    * `ModeratorAuditEntry["action"]`, and the adapter's type check is what
    * holds the two lists together. Note what each `targetId` is, because none
    * of them is a NUCarpool user or `Report`: `queue` stores the status filter
-   * of the page viewed, `review` a `CommunityReport` id, and `identify` either
+   * of the page viewed, `review` a `CommunityReport` id, `identify` either
    * that report id or the acting moderator's own id, depending on which half
-   * of an identity resolution wrote it.
+   * of an identity resolution wrote it, and `thread` (SCRUM-819) the
+   * `CommunityPost` id whose thread a moderator read with hidden content shown.
    */
   COMMUNITY_MODERATION_QUEUE: "community.moderation.queue",
   COMMUNITY_MODERATION_REVIEW: "community.moderation.review",
   COMMUNITY_MODERATION_IDENTIFY: "community.moderation.identify",
+  COMMUNITY_MODERATION_THREAD: "community.moderation.thread",
 } as const;
 
 export type AdminAuditAction =

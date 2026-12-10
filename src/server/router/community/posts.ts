@@ -64,17 +64,16 @@ export const postsRouter = router({
       mapDomainErrors(() => ctx.community.posts.byId(ctx.actor, input.postId)),
     ),
 
-  create: budgetedMember("POST_CREATE")
-    .input(
-      z.object({
-        categorySlug: z.string().min(1).max(32),
-        title: z.string().max(POST_TITLE_MAX_LENGTH),
-        content: z.string().max(POST_CONTENT_MAX_LENGTH),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.posts.create(ctx.actor, input)),
-    ),
+  create: budgetedMember(
+    "POST_CREATE",
+    z.object({
+      categorySlug: z.string().min(1).max(32),
+      title: z.string().max(POST_TITLE_MAX_LENGTH),
+      content: z.string().max(POST_CONTENT_MAX_LENGTH),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.posts.create(ctx.actor, input)),
+  ),
 
   /**
    * **No `categorySlug`** (spec §10): an edit rewrites the text and nothing
@@ -86,17 +85,16 @@ export const postsRouter = router({
    * with budget left; it cannot know who wrote a row it has not read, so a
    * tier is the wrong place to put the question.
    */
-  edit: budgetedMember("CONTENT_EDIT")
-    .input(
-      z.object({
-        postId: z.string().min(1).max(64),
-        title: z.string().max(POST_TITLE_MAX_LENGTH),
-        content: z.string().max(POST_CONTENT_MAX_LENGTH),
-      }),
-    )
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.posts.edit(ctx.actor, input)),
-    ),
+  edit: budgetedMember(
+    "CONTENT_EDIT",
+    z.object({
+      postId: z.string().min(1).max(64),
+      title: z.string().max(POST_TITLE_MAX_LENGTH),
+      content: z.string().max(POST_CONTENT_MAX_LENGTH),
+    }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.posts.edit(ctx.actor, input)),
+  ),
 
   /**
    * The author's own soft delete, which is a different act from moderation's
@@ -109,9 +107,10 @@ export const postsRouter = router({
    * A moderator reaching this procedure instead would record a moderation
    * decision as an author's deletion.
    */
-  delete: budgetedMember("CONTENT_DELETE")
-    .input(z.object({ postId: z.string().min(1).max(64) }))
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.posts.delete(ctx.actor, input)),
-    ),
+  delete: budgetedMember(
+    "CONTENT_DELETE",
+    z.object({ postId: z.string().min(1).max(64) }),
+  ).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.posts.delete(ctx.actor, input)),
+  ),
 });

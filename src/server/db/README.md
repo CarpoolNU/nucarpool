@@ -79,13 +79,14 @@ Legacy rows are reported by [`check-profile-coordinates.ts`](../../../scripts/ch
 
 `client.ts` uses **event-based** logging (`{ emit: "event", level }`) with its own handlers, not plain level strings. Level strings are Prisma's _stdout_ mode, where the client formats and prints its own message and nothing can intervene — a second route out of the request under no policy, while [`[trpc].ts`](../../pages/api/trpc/%5Btrpc%5D.ts) deliberately redacts the tRPC error payload in production.
 
-[`prismaLog.ts`](prismaLog.ts) holds the policy: in production a line is `{ target, message }` with the message reduced to the failure reason; outside production the raw message passes through so the code frame survives.
+[`prismaLog.ts`](prismaLog.ts) holds the policy: in production a line is `{ target, message }` with the message reduced to the failure reason; outside production the raw message passes through so the code frame and the arguments survive.
 
 Measured against Prisma 4.16.2 rather than assumed:
 
-- **Argument values are not logged** in either mode. The common suspicion — that addresses and emails leak here — is wrong.
-- What _is_ logged is the rendered invocation, plus an absolute path and an excerpt of the app's own source where Prisma can resolve it, then the reason.
-- Production gets the **frameless** spelling, because Prisma cannot read original sources out of bundled `next build` output. That is why the invocation line has two spellings (`invocation in` and `invocation:`) and why `PREAMBLE` matches both — matching only the frame-bearing one passes every test written from a local payload and still leaks in production.
+- **A validation error raised by the query engine logs every argument value.** When the client lets a value through and the engine refuses it, such as a date MySQL cannot store, the message renders the call's whole argument object. On a write that puts the author's id next to the text they wrote. Production removes that block with `stripArgumentBlock` and keeps only the reason, failing closed when no reason follows it (SCRUM-801).
+- **A connection or database error carries no argument values.** A validation error the _client_ raises does quote the value, but it is thrown rather than emitted, so it never reaches this route.
+- Every request error starts with the rendered invocation, plus an absolute path and an excerpt of the app's own source where Prisma can resolve it, then the reason.
+- Production gets the **frameless** spelling, because the client skips the code frame whenever `NODE_ENV` is `production`. That is why the invocation line has two spellings (`invocation in` and `invocation:`) and why `PREAMBLE` matches both — matching only the frame-bearing one passes every test written from a local payload and still leaks in production.
 
 `target` is kept in every environment (`user.findUnique`, `quaint::pooled`). It is the one field that makes a line actionable and holds no argument, path or source.
 

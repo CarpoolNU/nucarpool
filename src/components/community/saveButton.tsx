@@ -47,6 +47,8 @@ export const SaveButton = ({
   const error = save.error ?? unsave.error;
 
   const act = () => {
+    // The guard `disabled` used to be, for the reason `VoteButton` gives.
+    if (pending) return;
     save.reset();
     unsave.reset();
     (viewerHasSaved ? unsave : save).mutate({ postId });
@@ -57,14 +59,18 @@ export const SaveButton = ({
     // label rather than beneath it — no wrapper width to manage, which is why
     // this needs none of `VoteButton`'s gutter arithmetic.
     <span className="flex flex-wrap items-center gap-x-2">
+      {/* `aria-disabled` while pending, so focus survives the save — see
+          `VoteButton`. */}
       <button
         type="button"
-        disabled={!canSave || pending}
+        disabled={!canSave}
+        aria-disabled={pending}
+        aria-busy={pending}
         aria-pressed={viewerHasSaved}
         aria-label={viewerHasSaved ? "Remove from saved" : "Save this post"}
         title={canSave ? undefined : "Choose a handle to save posts"}
         onClick={act}
-        className={`focus-visible:outline-northeastern-red flex items-center gap-1 rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`focus-visible:outline-northeastern-red flex items-center gap-1 rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-50 ${
           viewerHasSaved
             ? "text-northeastern-red font-bold"
             : "hover:text-gray-900"

@@ -40,21 +40,26 @@ interface BarChartDaysByWeekdayProps {
  * bar. There is no time-of-day axis: schedule times were written under four
  * historical picker conventions and are not read by this chart's query.
  */
-function BarChartDaysByWeekday({ daysByWeekday }: BarChartDaysByWeekdayProps) {
-  const { days, unspecified } = daysByWeekday;
-  const unspecifiedTotal = unspecified.drivers + unspecified.riders;
+/** What the dashboard says, and the PDF report repeats, with no one to count. */
+export const DAYS_BY_WEEKDAY_EMPTY =
+  "No active drivers or riders yet, so there is nothing to show by day of the week.";
 
-  if (
-    unspecifiedTotal === 0 &&
-    days.every((row) => row.drivers === 0 && row.riders === 0)
-  ) {
-    return (
-      <p className="font-lato w-full shrink-0 text-center text-gray-500">
-        No active drivers or riders yet, so there is nothing to show by day of
-        the week.
-      </p>
-    );
-  }
+/** Nobody available on any day, and nobody unspecified either. */
+export const isDaysByWeekdayEmpty = ({
+  days,
+  unspecified,
+}: AdminDaysByWeekday) =>
+  unspecified.drivers + unspecified.riders === 0 &&
+  days.every((row) => row.drivers === 0 && row.riders === 0);
+
+/**
+ * The chart's Chart.js configuration, pure, so the PDF report (SCRUM-832)
+ * draws exactly the chart the dashboard draws.
+ */
+export const buildDaysByWeekdayChartConfig = ({
+  daysByWeekday,
+}: BarChartDaysByWeekdayProps) => {
+  const { days } = daysByWeekday;
 
   // The stranded flag decides the label. A colour would have to be one of the
   // two the series already use, so the words carry it, which is also what a
@@ -133,6 +138,25 @@ function BarChartDaysByWeekday({ daysByWeekday }: BarChartDaysByWeekdayProps) {
       },
     },
   };
+
+  return { type: "bar" as const, data: barData, options: barOptions };
+};
+
+function BarChartDaysByWeekday({ daysByWeekday }: BarChartDaysByWeekdayProps) {
+  const { unspecified } = daysByWeekday;
+  const unspecifiedTotal = unspecified.drivers + unspecified.riders;
+
+  if (isDaysByWeekdayEmpty(daysByWeekday)) {
+    return (
+      <p className="font-lato w-full shrink-0 text-center text-gray-500">
+        {DAYS_BY_WEEKDAY_EMPTY}
+      </p>
+    );
+  }
+
+  const { data: barData, options: barOptions } = buildDaysByWeekdayChartConfig({
+    daysByWeekday,
+  });
 
   return (
     /*

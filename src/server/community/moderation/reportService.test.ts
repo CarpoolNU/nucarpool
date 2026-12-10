@@ -2,6 +2,7 @@ import type { Member } from "../actor";
 import { ContentTargets } from "../content/targets";
 import type {
   ContentTarget,
+  ContentTargetHider,
   ContentTargetReader,
   TargetType,
 } from "../content/public";
@@ -10,6 +11,7 @@ import { ContentUnavailableError, TextTooLongError } from "../shared/errors";
 import { FakeCommentRepository } from "../testing/fakeCommentRepository";
 import { FakePostRepository } from "../testing/fakeContentRepositories";
 import { FakeReportRepository } from "../testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../testing/fakeReviewTransactions";
 import type { ReportRepository, StoredReport } from "./ports";
 import { REPORT_MESSAGE_MAX_LENGTH } from "./domain/reportLimits";
 import { ReportService } from "./service";
@@ -63,9 +65,13 @@ class CountingReportRepository implements ReportRepository {
   list: ReportRepository["list"] = (query) => this.inner.list(query);
   countOpenUrgent: ReportRepository["countOpenUrgent"] = () =>
     this.inner.countOpenUrgent();
+  countOpenByTarget: ReportRepository["countOpenByTarget"] = (targets) =>
+    this.inner.countOpenByTarget(targets);
   resolve: ReportRepository["resolve"] = (input) => this.inner.resolve(input);
   resolveSiblings: ReportRepository["resolveSiblings"] = (input) =>
     this.inner.resolveSiblings(input);
+  // The fake's lock is a no-op that takes no arguments; see its comment.
+  lockTarget: ReportRepository["lockTarget"] = () => this.inner.lockTarget();
 }
 
 /**
@@ -103,13 +109,51 @@ class RacingTargetReader implements ContentTargetReader {
   }
 }
 
+/**
+ * A hider that can be made to fail once, the way a dropped connection fails the
+ * hide after the report that triggered it has already committed (SCRUM-808).
+ *
+ * `failNextHide` arms a one-shot: the next `hide` throws without writing, and
+ * every call after it reaches the real hider.
+ */
+class FlakyHider implements ContentTargetHider {
+  private armed = false;
+
+  constructor(private readonly inner: ContentTargetHider) {}
+
+  failNextHide(): void {
+    this.armed = true;
+  }
+
+  async hide(type: TargetType, id: string, hiddenAt: Date): Promise<boolean> {
+    if (this.armed) {
+      this.armed = false;
+      throw new Error("injected: the hide failed after the report committed");
+    }
+    return this.inner.hide(type, id, hiddenAt);
+  }
+
+  restore(type: TargetType, id: string): Promise<boolean> {
+    return this.inner.restore(type, id);
+  }
+}
+
 const build = async () => {
   const posts = new FakePostRepository();
   const comments = new FakeCommentRepository(posts);
   const contentTargets = new ContentTargets(posts, comments);
+  const hider = new FlakyHider(contentTargets);
   const targets = new RacingTargetReader(contentTargets);
-  const reports = new CountingReportRepository(new FakeReportRepository());
+  const fakeReports = new FakeReportRepository();
+  const reports = new CountingReportRepository(fakeReports);
   const host = new FakeCommunityHost();
+  // The auto-hide runs in the review transaction (SCRUM-808). Its scope is
+  // given the counting repository and the flaky hider, so both see every call
+  // the service makes, and the rollback still covers the same fakes.
+  const transactions = new FakeReviewTransactions(
+    { reports: fakeReports, posts, comments, host },
+    (scope) => ({ ...scope, reports, hider }),
+  );
 
   const post = await posts.insert({
     authorId: AUTHOR.userId,
@@ -125,9 +169,10 @@ const build = async () => {
     reports,
     host,
     targets,
+    hider,
     post,
     postId: post.id,
-    service: new ReportService(reports, targets, contentTargets, host),
+    service: new ReportService(reports, targets, transactions, host),
   };
 };
 
@@ -199,10 +244,22 @@ describe("ReportService.create", () => {
       reviewedById: "user-mod",
       reviewNote: null,
     });
-    await service.create(REPORTER, { ...input, reason: "HARASSMENT" });
+    await expect(
+      service.create(REPORTER, {
+        ...input,
+        reason: "HARASSMENT",
+        message: "look again",
+      }),
+    ).resolves.toEqual({ acknowledged: true });
 
     expect(reports.rows).toHaveLength(1);
-    expect(reports.rows[0]!.status).toBe("REVIEWED");
+    // Acknowledged, and nothing changed: the reason and message are what the
+    // moderator ruled on (SCRUM-805).
+    expect(reports.rows[0]!).toMatchObject({
+      status: "REVIEWED",
+      reason: "SPAM",
+      message: null,
+    });
   });
 
   it("treats a post and a comment with the same id as different targets", async () => {
@@ -398,27 +455,56 @@ describe("auto-hide", () => {
     expect(await posts.findVisibleById(postId, [])).not.toBeNull();
   });
 
-  it("does not re-count on a repeat report by an existing reporter", async () => {
+  // SCRUM-808: the report commits before the hide, so a failed hide leaves a
+  // stored third report and a visible target. The reporter's retry is an
+  // amend, and the amend must re-evaluate the threshold or nothing ever will.
+  it("hides the target when the reporter retries after the threshold's hide failed", async () => {
+    const { service, hider, reports, posts, postId } = await build();
+
+    for (const r of [R1, R2]) await service.create(r, REPORT(postId));
+    hider.failNextHide();
+    await expect(service.create(R3, REPORT(postId))).rejects.toThrow(
+      "injected",
+    );
+    expect(reports.rows).toHaveLength(3);
+    expect(await posts.findVisibleById(postId, [])).not.toBeNull();
+
+    await service.create(R3, REPORT(postId));
+
+    expect(await posts.findVisibleById(postId, [])).toBeNull();
+  });
+
+  it("re-evaluates the threshold on a repeat report by an existing reporter", async () => {
     const { service, reports, postId } = await build();
 
     await service.create(R1, REPORT(postId));
     expect(reports.countsForCalls).toBe(1);
 
     await service.create(R1, { ...REPORT(postId), reason: "SPAM" });
-    expect(reports.countsForCalls).toBe(1);
+    expect(reports.countsForCalls).toBe(2);
   });
 
-  it("does not re-hide a target a moderator un-hid when an existing reporter re-reports", async () => {
-    const { service, posts, postId } = await build();
+  it("does not re-hide a target a dismissal restored when an existing reporter re-reports", async () => {
+    // The re-count on an amend must still honour the veto: two reporters stay
+    // open alongside a dismissed one, and a fourth makes three open again.
+    const { service, reports, posts, postId } = await build();
 
     for (const r of [R1, R2, R3]) await service.create(r, REPORT(postId));
     expect(await posts.findVisibleById(postId, [])).toBeNull();
 
-    // A moderator restores it without dismissing anything, so three reporters
-    // are still open. Only a re-count on an update could hide it again.
+    await reports.resolve({
+      reportId: reports.rows[0]!.id,
+      status: "DISMISSED",
+      reviewedById: "user-mod",
+      reviewNote: null,
+    });
     posts.rows.find((row) => row.id === postId)!.hiddenAt = null;
-    await service.create(R1, { ...REPORT(postId), reason: "SPAM" });
+    await service.create(R4, REPORT(postId));
+    await service.create(R2, { ...REPORT(postId), reason: "SPAM" });
 
+    expect(
+      (await reports.countsFor("POST", postId)).distinctOpenReporters,
+    ).toBe(3);
     expect(await posts.findVisibleById(postId, [])).not.toBeNull();
   });
 

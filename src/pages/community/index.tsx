@@ -30,6 +30,7 @@ import { feedHref, readFeedView } from "../../components/community/feedView";
 import { listFooterState } from "../../components/community/listFooterState";
 import { readableError } from "../../components/community/readableError";
 import { PostRow } from "../../components/community/postRow";
+import { HandlePrompt } from "../../components/community/handlePrompt";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
@@ -76,7 +77,17 @@ const Feed = () => {
   });
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the feed where the reader left it (SCRUM-798).
+    // Ready on the first render with any answer, which on a return is the
+    // cached pages. The refetch SCRUM-779 starts does not empty them.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
+      {/* Visually hidden (SCRUM-795). Every other Community page opens on a
+          heading, and the feed had none, so a screen reader moving by
+          heading skipped from the chrome straight into the first post's
+          title. Sighted readers already have the shell's "Community" above
+          this; drawing it again would only repeat it. */}
+      <h1 className="sr-only">Community</h1>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         {/* Each chip carries the current sort, and each tab the current
             category, so neither control silently resets the other. */}
@@ -112,6 +123,13 @@ const Feed = () => {
           />
         </nav>
       </div>
+
+      {/* The one way to the handle gate from the feed (SCRUM-797). Without it a
+          student's disabled vote and save were explained only by a tooltip a
+          phone cannot show. `HandlePrompt` explains why. The claim's own refetch
+          of `profiles.me` is what enables every row's controls, so nothing
+          else needs telling. */}
+      <HandlePrompt member={me.data} onClaimed={() => me.refetch()} />
 
       {footer.kind === "loading" ? (
         <p className="py-12 text-center text-sm text-gray-500">

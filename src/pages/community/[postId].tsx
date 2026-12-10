@@ -4,7 +4,9 @@
  * **Every refusal here renders the same way**, because the service makes them
  * identical on purpose: a post that is deleted, moderator-hidden, or written by
  * someone the reader has a block with all arrive as NOT_FOUND, and telling them
- * apart in the UI would undo the §7.2 reasoning the server implements.
+ * apart in the UI would undo the §7.2 reasoning the server implements. A
+ * failure that is *not* NOT_FOUND is not a refusal, and gets a retry instead
+ * (SCRUM-792).
  *
  * **Guarded on the server**, like the feed. `communityPageGuard` decides who
  * reaches this page, so the thread's queries wait only for the post id the
@@ -12,7 +14,7 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { trpc } from "../../utils/trpc";
 import { COMMENT_CONTENT_MAX_LENGTH } from "../../server/community/content/domain/textLimits";
 import {
@@ -20,9 +22,13 @@ import {
   EmptyState,
   ErrorNote,
   ListFooter,
+  LoadFailed,
 } from "../../components/community/shell";
 import { listFooterState } from "../../components/community/listFooterState";
-import { readableError } from "../../components/community/readableError";
+import {
+  isNotFound,
+  readableError,
+} from "../../components/community/readableError";
 import { newDraftState } from "../../components/community/editDraft";
 import {
   drainAfterReply,
@@ -33,7 +39,10 @@ import {
   CommentEditor,
   PostEditor,
 } from "../../components/community/authorEdit";
-import { HandleGate } from "../../components/community/handleGate";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../components/community/handleGate";
 import { HandleLink } from "../../components/community/handleLink";
 import { ReportControl } from "../../components/community/reportDialog";
 import { SaveButton } from "../../components/community/saveButton";
@@ -53,9 +62,14 @@ const CommentComposer = ({
   onPosted: () => Promise<unknown> | void;
 }) => {
   const [content, setContent] = useState("");
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
   const create = trpc.community.comments.create.useMutation({
     onSuccess: async () => {
       setContent("");
+      // Emptying the draft disables "Post reply" while it still has focus,
+      // which drops a keyboard reader to `<body>` (SCRUM-795). The empty box
+      // is where they would go next anyway.
+      fieldRef.current?.focus();
       await onPosted();
     },
   });
@@ -72,6 +86,7 @@ const CommentComposer = ({
       className="mt-6"
       onSubmit={(event) => {
         event.preventDefault();
+        if (create.isPending || !draft.canSubmit) return;
         create.mutate({ postId, content });
       }}
     >
@@ -79,6 +94,7 @@ const CommentComposer = ({
         Add a reply
       </label>
       <textarea
+        ref={fieldRef}
         id="comment"
         value={content}
         onChange={(event) => setContent(event.target.value)}
@@ -90,14 +106,18 @@ const CommentComposer = ({
             "0 / 2000" tells a person their reply is being measured before they
             have written anything. */}
         <span
-          className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-400"}`}
+          className={`text-xs ${remaining < 0 ? "text-northeastern-red" : "text-gray-500"}`}
         >
           {remaining <= 200 ? `${remaining} characters left` : ""}
         </span>
+        {/* Pending is `aria-disabled`, not `disabled`, so focus survives the
+            send — the hazard `ListFooter` documents. The submit handler is
+            what refuses a second press. */}
         <button
           type="submit"
-          disabled={create.isPending || !draft.canSubmit}
-          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+          disabled={!draft.canSubmit}
+          aria-disabled={create.isPending}
+          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40 aria-disabled:opacity-40"
         >
           {create.isPending ? "Posting…" : "Post reply"}
         </button>
@@ -124,7 +144,10 @@ const PostDetail = () => {
   const me = trpc.community.profiles.me.useQuery();
   const post = trpc.community.posts.byId.useQuery(
     { postId: postId ?? "" },
-    { enabled, retry: false, ...communityQueryOptions },
+    // No `retry` here: the app's policy already declines to retry NOT_FOUND,
+    // and turning retries off as well only gave up on a dropped connection
+    // after one attempt (SCRUM-792).
+    { enabled, ...communityQueryOptions },
   );
   // Paged, for the reason SCRUM-680 gives: a thread that fetched one page
   // could swallow the reader's own reply if it landed past the first twenty.
@@ -132,7 +155,6 @@ const PostDetail = () => {
     { postId: postId ?? "" },
     {
       enabled,
-      retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
       ...communityQueryOptions,
     },
@@ -167,6 +189,22 @@ const PostDetail = () => {
 
   if (!postId) {
     return <CommunityShell />;
+  }
+
+  // Only NOT_FOUND is the service saying the post is gone. Anything else is a
+  // request that failed, and calling that a removal is how a reader on a
+  // flaky connection comes to repost something that is still there.
+  if (post.error && !isNotFound(post.error)) {
+    return (
+      <CommunityShell>
+        <LoadFailed
+          heading="Couldn't load this post"
+          message={readableError(post.error.message)}
+          busy={post.isFetching}
+          onRetry={() => post.refetch()}
+        />
+      </CommunityShell>
+    );
   }
 
   if (post.error) {
@@ -236,7 +274,10 @@ const PostDetail = () => {
   };
 
   return (
-    <CommunityShell>
+    // Back from a profile puts a long thread where the reader left it
+    // (SCRUM-821). The replies are what make it long, so it waits for them as
+    // the lists wait for their rows.
+    <CommunityShell restoreScrollWhen={commentFooter.kind !== "loading"}>
       <Link href="/community" className="text-sm text-gray-500 hover:underline">
         Back to the community
       </Link>
@@ -251,15 +292,23 @@ const PostDetail = () => {
         />
 
         <div className="min-w-0 flex-1">
-          {editingPost ? null : (
-            <h1 className="font-montserrat text-xl leading-tight font-bold">
-              {post.data.title}
-            </h1>
-          )}
+          {/* Kept, and only hidden, while the editor is open (SCRUM-795): the
+              page is still this post, and a page with no `h1` while editing is
+              one a screen reader cannot orient in. The editor's Title field
+              shows the same text, so drawing both would repeat it. */}
+          <h1
+            className={
+              editingPost
+                ? "sr-only"
+                : "font-montserrat text-xl leading-tight font-bold"
+            }
+          >
+            {post.data.title}
+          </h1>
           <p className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-gray-500">
             <HandleLink handle={post.data.author.handle} />
             <span className="rounded bg-gray-100 px-1.5 py-0.5">
-              {post.data.categorySlug}
+              {post.data.categoryName}
             </span>
             <span>{timeAgo(post.data.dateCreated)}</span>
             {post.data.edited ? <span>edited</span> : null}
@@ -281,10 +330,11 @@ const PostDetail = () => {
                 canReport={isMember}
               />
             )}
-            {post.data.viewerIsAuthor && !editingPost ? (
+            {post.data.viewerIsAuthor ? (
               <AuthorActions
                 noun="post"
                 busy={deletePost.isPending}
+                editing={editingPost}
                 onEdit={() => setEditingPost(true)}
                 onDelete={() => deletePost.mutate({ postId })}
               />
@@ -348,9 +398,10 @@ const PostDetail = () => {
                       canReport={isMember}
                     />
                   )}
-                  {comment.viewerIsAuthor && editingCommentId !== comment.id ? (
+                  {comment.viewerIsAuthor ? (
                     <AuthorActions
                       noun="reply"
+                      editing={editingCommentId === comment.id}
                       // Scoped to the row being deleted. A shared `isPending`
                       // would grey out every reply the author wrote while one
                       // of them was being removed.
@@ -399,13 +450,20 @@ const PostDetail = () => {
           endNote="That's every reply."
         />
 
+        {/* Only `null` is "no handle". A failed `me` asks again here rather
+            than taking the thread down with it, and one still out draws
+            nothing, so the gate no longer flashes at members (SCRUM-810). */}
         {isMember ? (
           <CommentComposer postId={postId} onPosted={refresh} />
-        ) : (
+        ) : me.data === null ? (
           <div className="mt-6">
             <HandleGate reason="reply" onClaimed={refresh} />
           </div>
-        )}
+        ) : me.isError ? (
+          <div className="mt-6">
+            <MembershipLoadFailed me={me} />
+          </div>
+        ) : null}
       </section>
     </CommunityShell>
   );

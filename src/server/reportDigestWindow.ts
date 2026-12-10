@@ -2,6 +2,10 @@ import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 import timezone from "dayjs/plugin/timezone";
 import { SCHEDULE_TIMEZONE } from "../utils/scheduleTime";
+import {
+  type EasternInterval,
+  weekContaining,
+} from "./analytics/easternCalendar";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -26,56 +30,18 @@ dayjs.extend(timezone);
  * to disagree. The database README makes the same argument for schedule
  * times: "Boston is hardcoded deliberately".
  *
- * ## Why this cannot be arithmetic on a fixed number of milliseconds
+ * ## Why the boundaries are not arithmetic on milliseconds
  *
- * A week in `America/New_York` is 168 hours for most of the year, **167 hours
- * across the March transition and 169 across the November one**. Every figure
- * below was measured against this module rather than reasoned about, because
- * this is the kind of claim that is easy to get backwards.
- *
- * So a boundary cannot be found by stepping a week from the other one:
- *
- *   Mon 2026-10-26 00:00 EDT + 168h  ->  Sun 2026-11-01 23:00 EST  (an hour short)
- *   Mon 2026-03-02 00:00 EST + 168h  ->  Mon 2026-03-09 01:00 EDT  (an hour over)
- *   Mon 2026-11-02 00:00 EST - 168h  ->  Mon 2026-10-26 01:00 EDT  (an hour over)
- *
- * and the *date* a boundary falls on cannot be found that way either.
- * Subtracting six days of real time from Sunday 2026-11-01 23:00 EST — the
- * last evening of the week beginning Monday the 26th — gives Tuesday
- * 2026-10-27 00:00 EDT. The answer is Tuesday; the correct answer is Monday
- * the 26th, and the hour gained at the transition is the whole error.
- *
- * `dayjs`'s own `subtract(6, "day")` on a zone-aware instant does not make
- * that mistake, because it preserves the wall clock rather than the elapsed
- * time. It is still not what this file leans on: that behaviour is a property
- * of the timezone plugin rather than of the arithmetic, and the same call
- * returns an instant carrying the *original* offset (the measured result
- * formats as `Mon 2026-10-26 23:00 -05:00`, on a date that was actually
- * UTC-4). Correct date, hour adrift. Depending on which half of that a reader
- * needs, it is either right or wrong, and that is not a thing to build on.
- *
- * So the day arithmetic runs on a UTC-anchored plain date, where a day is
- * exactly 24 hours by definition and calendar arithmetic is exact with no
- * plugin behaviour in the way, and only the final midnight is resolved back
- * into the zone.
- *
- * ## Why midnight is safe to resolve
- *
- * `dayjs.tz("YYYY-MM-DD 00:00:00", zone)` has to pick an offset, and at a DST
- * transition one local time does not exist and another happens twice. Neither
- * can be midnight in `America/New_York`: US transitions occur at 02:00 local,
- * so 00:00 exists exactly once on every date. A zone that transitioned at
- * midnight would make this ambiguous, which is the reason this paragraph is
- * here rather than the fact being left implicit.
+ * A week in `America/New_York` is 167, 168 or 169 hours, so no boundary is
+ * found by adding a week's milliseconds to another. The day and week
+ * arithmetic, and why a Boston midnight is always safe to resolve, are
+ * documented with the code in `analytics/easternCalendar.ts`, which this
+ * module shares with the analytics baseline (SCRUM-824) so the two cannot
+ * disagree about where a Monday begins.
  */
 
 /** The half-open interval a digest covers: `start` inclusive, `end` exclusive. */
-export type ReportingWindow = {
-  /** Monday 00:00:00.000 in `SCHEDULE_TIMEZONE`, as a UTC instant. */
-  start: Date;
-  /** The *following* Monday 00:00, exclusive. */
-  end: Date;
-};
+export type ReportingWindow = EasternInterval;
 
 /**
  * How the schedule is spelled, so that the intended cadence is a value tests
@@ -119,37 +85,12 @@ export const REPORT_DIGEST_SCHEDULE = {
 } as const;
 
 /**
- * A plain calendar date in the target zone, as a UTC-anchored `dayjs`.
- *
- * The conversion to a string and back is what drops the offset: `format` reads
- * the zone-local date, and `dayjs.utc` re-anchors those digits somewhere with
- * no DST, which is the only place day arithmetic is exact. See the note above.
+ * The Monday-to-Monday window that `instant` falls inside: `start` is Monday
+ * 00:00:00.000 in `SCHEDULE_TIMEZONE`, `end` the *following* Monday 00:00,
+ * exclusive. Defined in `analytics/easternCalendar.ts` and re-exported so the
+ * digest's callers and tests import it from here as they always have.
  */
-const localCalendarDate = (instant: Date) =>
-  dayjs.utc(dayjs(instant).tz(SCHEDULE_TIMEZONE).format("YYYY-MM-DD"));
-
-/** Resolves a plain `YYYY-MM-DD` to that date's midnight in the zone. */
-const zoneMidnight = (calendarDate: string): Date =>
-  dayjs.tz(`${calendarDate} 00:00:00`, SCHEDULE_TIMEZONE).toDate();
-
-/**
- * The Monday-to-Monday window that `instant` falls inside.
- *
- * Monday is the first day, so an instant on a Sunday belongs to the window
- * that opened six days earlier, not to the one starting the next day.
- */
-export const weekContaining = (instant: Date): ReportingWindow => {
-  const date = localCalendarDate(instant);
-
-  // `day()` is 0 for Sunday, so Monday is 0 days in and Sunday is 6.
-  const daysSinceMonday = (date.day() + 6) % 7;
-  const monday = date.subtract(daysSinceMonday, "day");
-
-  return {
-    start: zoneMidnight(monday.format("YYYY-MM-DD")),
-    end: zoneMidnight(monday.add(7, "day").format("YYYY-MM-DD")),
-  };
-};
+export { weekContaining };
 
 /**
  * The most recent window that has completely finished, as of `now`.

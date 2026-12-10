@@ -40,7 +40,10 @@ const usersQueryFn = jest.fn();
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
-    "user.admin.getAuditLog": { query: () => auditLogQueryFn() },
+    "user.admin.getAuditLog": {
+      infiniteQuery: (input: unknown, context: { pageParam?: unknown }) =>
+        auditLogQueryFn(input, context.pageParam),
+    },
     "user.admin.getAllUsers": { query: () => usersQueryFn() },
   }),
 );
@@ -73,7 +76,8 @@ const NEW_ROW = row("log-2", "user.admin.updateUserPermission");
  * The Action cell shows wording, not the procedure path the row stores — see
  * `utils/adminAuditLabels`. Spelled out rather than imported from there: this
  * suite is about whether the refetch happened, so it wants a locator that
- * stays fixed even if the label mapping is rewritten.
+ * stays fixed even if the label mapping is rewritten. Read as a table cell,
+ * because the action filter lists every label as an option too.
  */
 const OLD_ROW_LABEL = "Report resolved";
 const NEW_ROW_LABEL = "Permission changed";
@@ -89,8 +93,8 @@ describe("the admin audit log across a tab change", () => {
     // The log as it stood when the admin left the tab, and as it stands when
     // they come back - one row longer, because their own action is now in it.
     auditLogQueryFn
-      .mockResolvedValueOnce([OLD_ROW])
-      .mockResolvedValue([NEW_ROW, OLD_ROW]);
+      .mockResolvedValueOnce({ entries: [OLD_ROW], nextCursor: null })
+      .mockResolvedValue({ entries: [NEW_ROW, OLD_ROW], nextCursor: null });
 
     const client = new QueryClient({
       defaultOptions: { queries: defaultQueryOptions },
@@ -104,11 +108,13 @@ describe("the admin audit log across a tab change", () => {
     const first = render(withClient);
     // Settle the first visit before counting anything, so the remount's fetch
     // cannot be confused with the initial one still in flight.
-    expect(await screen.findByText(OLD_ROW_LABEL)).toBeVisible();
+    expect(
+      await screen.findByRole("cell", { name: OLD_ROW_LABEL }),
+    ).toBeVisible();
     // The admin's action is genuinely absent to begin with. Without this the
     // closing assertion could pass against a component that had shown it all
     // along.
-    expect(screen.queryByText(NEW_ROW_LABEL)).toBeNull();
+    expect(screen.queryByRole("cell", { name: NEW_ROW_LABEL })).toBeNull();
     await waitFor(() => expect(auditLogQueryFn).toHaveBeenCalledTimes(1));
 
     const logCallsBefore = auditLogQueryFn.mock.calls.length;
@@ -141,6 +147,8 @@ describe("the admin audit log across a tab change", () => {
 
     // And the point of all of it: the row written while the admin was on
     // another tab is on screen.
-    expect(await screen.findByText(NEW_ROW_LABEL)).toBeVisible();
+    expect(
+      await screen.findByRole("cell", { name: NEW_ROW_LABEL }),
+    ).toBeVisible();
   });
 });

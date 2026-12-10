@@ -28,7 +28,10 @@ import {
 import { listFooterState } from "../../components/community/listFooterState";
 import { readableError } from "../../components/community/readableError";
 import { drainWhileEmpty } from "../../components/community/drainPages";
-import { HandleGate } from "../../components/community/handleGate";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../components/community/handleGate";
 import { PostRow } from "../../components/community/postRow";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
@@ -98,15 +101,21 @@ const Saved = () => {
     });
   }, [draining, posts.length, saved]);
 
-  if (me.isLoading) {
+  // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
+  // failed one is not a reason to ask a member for a handle (SCRUM-810).
+  if (me.data === undefined) {
     return (
       <CommunityShell>
-        <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        {me.isError ? (
+          <MembershipLoadFailed me={me} />
+        ) : (
+          <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        )}
       </CommunityShell>
     );
   }
 
-  if (!isMember) {
+  if (me.data === null) {
     return (
       <CommunityShell>
         <h1 className="font-montserrat text-lg font-bold">Saved</h1>
@@ -139,7 +148,11 @@ const Saved = () => {
   });
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the list where the reader left it (SCRUM-821).
+    // `footer` counts the drain as loading, which keeps the restore out of a
+    // column that holds only "Loading…": it runs once, and a browser would
+    // clamp it to the top there.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       <h1 className="font-montserrat text-lg font-bold">Saved</h1>
       <p className="mt-1 text-sm text-gray-500">
         Newest save first. Unsaving a post removes it from this list.

@@ -183,6 +183,16 @@ const adminProcedures: Array<{
         end: new Date("2024-02-01"),
       }),
   },
+  // The export dataset (SCRUM-832): platform-wide aggregates, like the
+  // dashboard it is built from.
+  {
+    path: "getReportDataset",
+    invoke: (c) =>
+      c.user.admin.getReportDataset({
+        range: { startDate: "2024-01-01", endDate: "2024-02-01" },
+        legacySeries: true,
+      }),
+  },
   {
     path: "updateUserPermission",
     invoke: (c) =>

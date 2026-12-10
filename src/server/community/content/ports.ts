@@ -153,6 +153,25 @@ export interface PostReader {
 }
 
 export interface PostRepository extends PostReader, PostBatchReader {
+  /**
+   * One post as a moderator reviewing a report sees it: hidden or not, and
+   * whoever wrote it (SCRUM-819).
+   *
+   * **Only the author's own delete removes it.** `hiddenAt` is the moderation
+   * decision under review, so leaving it out would hide the very content the
+   * moderator came to judge. The block filter is the moderator's private
+   * relationship with a member, and must not decide what a report review can
+   * see. `deletedAt` is the author withdrawing their writing, which is not the
+   * moderator's to reverse.
+   *
+   * **Never reached from a student-tier read.** {@link PostReader.findVisibleById}
+   * is that path, and its four-reasons-one-answer rule (spec §7.2) is
+   * untouched by this method existing beside it. The one caller is
+   * `ModeratorThreadService`, which requires the moderator tier before it
+   * reads and audits what it read.
+   */
+  findForModeratorById(postId: string): Promise<StoredPost | null>;
+
   insert(input: {
     authorId: string;
     categoryId: string;
@@ -373,15 +392,51 @@ export interface CommentRepository {
   ): Promise<StoredComment | null>;
 
   /**
+   * One page of a thread as a moderator sees it: hidden replies included,
+   * author-deleted ones not, and no block filter (SCRUM-819).
+   *
+   * The same predicate as {@link PostRepository.findForModeratorById}, for the
+   * same reasons, and the same keyset and ordering as {@link list} — oldest
+   * first, served by `@@index([postId, dateCreated, id])`. Like that method,
+   * it is reached only through `ModeratorThreadService`.
+   */
+  listForModerator(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+  ): Promise<readonly StoredComment[]>;
+
+  /**
+   * The post each comment belongs to, keyed by comment id. An id with no row
+   * is absent from the map.
+   *
+   * **No visibility filter, on purpose.** The one caller is the moderation
+   * queue, which links a reported reply to its thread (SCRUM-796), and the
+   * replies it most needs to place are the hidden ones — auto-hidden by the
+   * threshold, or hidden by a moderator. A post id is in every thread URL and
+   * says nothing about the comment, so answering for a hidden or deleted row
+   * opens no probe. Whether the thread itself can be read is the thread page's
+   * question, not this one's.
+   */
+  findPostIds(
+    commentIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>>;
+
+  /**
    * Sets `hiddenAt`, once. Returns whether a row moved. The same contract as
    * {@link PostRepository.hide}: idempotent, first hide wins, row kept.
+   *
+   * **And it lowers the parent's `commentCount`, in the same transaction**
+   * (SCRUM-806): the count is of comments a reader can see, so a hidden one
+   * leaves it. Only when a row moved, so a second hide cannot walk the count
+   * down; never for a comment already deleted, which a soft delete took out;
+   * floored at zero, as {@link softDeleteByAuthor}'s decrement is.
    */
   hide(commentId: string, hiddenAt: Date): Promise<boolean>;
 
   /**
    * Clears `hiddenAt`. Returns whether a row moved. The same contract as
    * {@link PostRepository.unhide}: idempotent, `false` for a visible or absent
-   * row.
+   * row. Raises the parent's `commentCount` on the terms {@link hide} lowers
+   * it.
    */
   unhide(commentId: string): Promise<boolean>;
 
@@ -408,8 +463,9 @@ export interface CommentRepository {
    * `commentCount`, atomically. Returns whether a row moved.
    *
    * **The counter moves with the row, in one transaction** — spec §9.2.1 and
-   * §9.2.5: `commentCount` counts non-deleted comments, so a soft delete that
-   * left it alone would overstate every thread it touched. The decrement is
+   * §9.2.5: `commentCount` counts comments neither deleted nor hidden
+   * (SCRUM-806 added the second half), so a soft delete that left it alone
+   * would overstate every thread it touched. The decrement is
    * relative (`comment_count - 1`), never a read-modify-write, and is
    * **floored at zero** (§9.2.4) so that drift from a purge or a manual edit
    * can never render as a negative.

@@ -1,87 +1,146 @@
 import { render, screen } from "@testing-library/react";
-import type { ChartData } from "chart.js";
+import type { ChartData, ChartOptions } from "chart.js";
 import LineChartCount from "./LineChartCount";
-import { buildLineChartCSV } from "../../utils/adminDashboardCsv";
+import { buildCampaignWeeklyCSV } from "../../utils/campaignExportCsv";
 import { IMPORTED_SIGNUP_DATE_NOTE } from "../../utils/adminDashboardLabels";
+import { SERIES_COLUMNS } from "../../utils/analyticsMetricDefinitions";
+import type { AdminCampaignSeries } from "../../utils/types";
 
 /**
- * The growth chart and its CSV export must name their series from the same
- * source, not separately: this pins the CSV headers to the labels the chart
- * actually hands Chart.js, not to a shared constant, so a label written
- * inline in the component again would fail here.
+ * The growth chart and the weekly campaign CSV must name and fill their
+ * series from the same source (SCRUM-829; the pairing check began with the
+ * legacy chart). This pins each legend label to the CSV column of the same
+ * metric and checks the numbers behind them agree, so a label fed the wrong
+ * series, or a label written inline again, fails here.
  *
  * Canvas is unreachable from jsdom, so `Line` is replaced with a stub that
- * records the data it was given.
+ * records what it was given.
  */
 
 let rendered: ChartData<"line"> | undefined;
+let renderedOptions: ChartOptions<"line"> | undefined;
 
 jest.mock("react-chartjs-2", () => ({
-  Line: ({ data }: { data: ChartData<"line"> }) => {
+  Line: ({
+    data,
+    options,
+  }: {
+    data: ChartData<"line">;
+    options: ChartOptions<"line">;
+  }) => {
     rendered = data;
+    renderedOptions = options;
     return null;
   },
 }));
 
-const SERIES = {
-  weekLabels: [new Date(2026, 0, 4), new Date(2026, 0, 11)],
-  signupCount: [3, 5],
-  groupCounts: [0, 1],
-  // Every first-week value distinct, so a label fed the wrong series shows.
-  requestCount: [9, 12],
-  driverRequestCount: [1, 2],
-  riderRequestCount: [6, 8],
-};
+const counts = (base: number) => ({
+  signups: base,
+  profilesCreated: base + 10,
+  requestsCreated: base + 20,
+  mixedRoleGroupsCreated: base + 30,
+  messagesSent: base + 40,
+});
+
+const WEEKLY: AdminCampaignSeries["weekly"] = [
+  {
+    weekStart: "2026-11-23",
+    weekEnd: "2026-11-29",
+    daysInRange: 7,
+    complete: true,
+    counts: counts(1),
+    cumulative: counts(100),
+  },
+  {
+    weekStart: "2026-11-30",
+    weekEnd: "2026-12-06",
+    daysInRange: 7,
+    complete: true,
+    counts: counts(2),
+    cumulative: counts(102),
+  },
+];
 
 beforeEach(() => {
   rendered = undefined;
+  renderedOptions = undefined;
 });
 
 describe("LineChartCount", () => {
-  it("uses exactly the CSV's column headers as its series labels", () => {
-    render(<LineChartCount {...SERIES} />);
+  it("labels each line for its metric and feeds it that metric's cumulative totals", () => {
+    render(<LineChartCount weekly={WEEKLY} />);
 
-    const chartLabels = rendered?.datasets.map((dataset) => dataset.label);
-    const [, ...csvHeaders] = buildLineChartCSV(SERIES)
-      .split("\n")[0]
-      .split(",");
-
-    expect(chartLabels).toHaveLength(csvHeaders.length);
-    expect([...(chartLabels ?? [])].sort()).toEqual([...csvHeaders].sort());
-  });
-
-  it("labels the signup series without claiming an active/inactive split", () => {
-    render(<LineChartCount {...SERIES} />);
-
-    const chartLabels = rendered?.datasets.map((dataset) => dataset.label);
-
-    expect(chartLabels).toContain("Users Signed Up");
-    expect(chartLabels?.join(" ")).not.toMatch(/active/i);
-  });
-
-  it("feeds each label the series of the same name", () => {
-    // A matching label set is no use if the data behind a label is another
-    // series, so check the pairing the CSV relies on as well.
-    render(<LineChartCount {...SERIES} />);
-
-    const byLabel = Object.fromEntries(
-      (rendered?.datasets ?? []).map((dataset) => [
-        dataset.label,
-        dataset.data,
-      ]),
-    );
-    const [header, row] = buildLineChartCSV(SERIES).split("\n");
+    const [header, ...rows] = buildCampaignWeeklyCSV({
+      daily: [],
+      weekly: WEEKLY,
+    }).split("\n");
     const columns = header.split(",");
-    const values = row.split(",");
+    const datasets = rendered?.datasets ?? [];
 
-    columns.slice(1).forEach((column, index) => {
-      expect(String(byLabel[column][0])).toBe(values[index + 1]);
+    expect(datasets).toHaveLength(Object.keys(SERIES_COLUMNS).length);
+    for (const meaning of Object.values(SERIES_COLUMNS)) {
+      const dataset = datasets.find((d) => d.label === meaning.chartLabel);
+      expect(dataset).toBeDefined();
+      const column = columns.indexOf(`${meaning.column}_cumulative`);
+      expect(column).toBeGreaterThan(-1);
+      expect(dataset!.data.map(String)).toEqual(
+        rows.map((row) => row.split(",")[column]),
+      );
+    }
+  });
+
+  it("labels each week by its Boston Monday, not by an instant", () => {
+    render(<LineChartCount weekly={WEEKLY} />);
+
+    expect(rendered?.labels).toEqual(["Nov 23", "Nov 30"]);
+    expect(renderedOptions?.scales?.x?.type).toBe("category");
+  });
+
+  it("says the totals exclude staff and count from the beginning", () => {
+    render(<LineChartCount weekly={WEEKLY} />);
+
+    const title = renderedOptions?.plugins?.title?.text;
+    expect(title).toMatch(/cumulative/i);
+    expect(title).toMatch(/staff excluded/i);
+    expect(renderedOptions?.scales?.y?.title).toMatchObject({
+      text: expect.stringMatching(/since the beginning/),
     });
   });
 
-  it("says that signup dates before the import are not real", () => {
-    render(<LineChartCount {...SERIES} />);
+  it("starts messages hidden so the other lines stay readable", () => {
+    render(<LineChartCount weekly={WEEKLY} />);
 
+    const hidden = (rendered?.datasets ?? [])
+      .filter((d) => d.hidden)
+      .map((d) => d.label);
+    expect(hidden).toEqual([SERIES_COLUMNS.messagesSent.chartLabel]);
+  });
+
+  it("says when the last week is still in progress", () => {
+    const { rerender } = render(<LineChartCount weekly={WEEKLY} />);
+    expect(screen.queryByText(/not over yet/)).not.toBeInTheDocument();
+
+    rerender(
+      <LineChartCount
+        weekly={[...WEEKLY.slice(0, 1), { ...WEEKLY[1], complete: false }]}
+      />,
+    );
+    expect(screen.getByText(/not over yet/)).toBeInTheDocument();
+  });
+
+  it("says that surviving-record lines can fall and that early signup dates are not real", () => {
+    render(<LineChartCount weekly={WEEKLY} />);
+
+    expect(screen.getByText(/surviving records only/)).toBeInTheDocument();
     expect(screen.getByText(IMPORTED_SIGNUP_DATE_NOTE)).toBeInTheDocument();
+  });
+
+  it("says so when the range holds no weeks", () => {
+    render(<LineChartCount weekly={[]} />);
+
+    expect(
+      screen.getByText("No data available for the selected date range."),
+    ).toBeInTheDocument();
+    expect(rendered).toBeUndefined();
   });
 });

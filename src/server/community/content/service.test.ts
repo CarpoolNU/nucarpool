@@ -95,6 +95,8 @@ describe("PostService.create", () => {
 
     expect(post.title).toBe("Best lot near ISEC?");
     expect(post.categorySlug).toBe("parking");
+    // The label a reader sees, from the same row as the slug (SCRUM-814).
+    expect(post.categoryName).toBe("Parking");
     expect(post.author).toEqual({ handle: "HuskyCommuter" });
     expect(post.edited).toBe(false);
     // The platform identity must not ride along on a public DTO.
@@ -547,13 +549,14 @@ describe("PostService.byId", () => {
     return { ...harness, post };
   };
 
-  it("returns the post with its category slug and author handle", async () => {
+  it("returns the post with its category slug, name and author handle", async () => {
     const { service, post } = await seedOne();
 
     const found = await service.byId(READER, post.id);
 
     expect(found.title).toBe("Best lot near ISEC?");
     expect(found.categorySlug).toBe("parking");
+    expect(found.categoryName).toBe("Parking");
     expect(found.author.handle).toBe("HuskyCommuter");
     expect(found).not.toHaveProperty("authorId");
   });
@@ -687,29 +690,33 @@ describe("PostService with a retired category", () => {
     return { ...harness, post };
   };
 
-  it("keeps the real category slug on the feed", async () => {
+  // The name rides with the slug (SCRUM-814): the reader sees the name, and a
+  // retired category is no longer in the list the client could look it up in.
+  const LABEL = { categorySlug: "parking", categoryName: "Parking" };
+
+  it("keeps the real category slug and name on the feed", async () => {
     const { service } = await seedThenRetire();
 
     const page = await service.list(READER);
 
-    expect(page.posts.map((p) => p.categorySlug)).toEqual(["parking"]);
+    expect(page.posts).toEqual([expect.objectContaining(LABEL)]);
   });
 
-  it("keeps the real category slug on the detail page", async () => {
+  it("keeps the real category slug and name on the detail page", async () => {
     const { service, post } = await seedThenRetire();
 
-    expect((await service.byId(READER, post.id)).categorySlug).toBe("parking");
+    expect(await service.byId(READER, post.id)).toMatchObject(LABEL);
   });
 
-  it("keeps the real category slug on the saved list", async () => {
+  it("keeps the real category slug and name on the saved list", async () => {
     const { service, post } = await seedThenRetire();
 
     const [saved] = await service.visibleByIds(READER, [post.id]);
 
-    expect(saved?.categorySlug).toBe("parking");
+    expect(saved).toMatchObject(LABEL);
   });
 
-  it("keeps the real category slug on a profile", async () => {
+  it("keeps the real category slug and name on a profile", async () => {
     // The fourth caller of `hydrate`, and the one a shared fix is easiest to
     // forget: it reads through `listByAuthor`, not through the feed's query.
     const { service } = await seedThenRetire();
@@ -718,7 +725,7 @@ describe("PostService with a retired category", () => {
       handle: "HuskyCommuter",
     });
 
-    expect(page.posts.map((p) => p.categorySlug)).toEqual(["parking"]);
+    expect(page.posts).toEqual([expect.objectContaining(LABEL)]);
   });
 
   it("still serves the category as a filter, which the composer refuses", async () => {

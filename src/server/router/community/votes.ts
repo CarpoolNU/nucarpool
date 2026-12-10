@@ -25,17 +25,11 @@ import { budgetedMember, mapDomainErrors } from "./procedures";
 const postIdInput = z.object({ postId: z.string().min(1).max(64) });
 
 export const votesRouter = router({
-  vote: budgetedMember("VOTE")
-    .input(postIdInput)
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() => ctx.community.votes.vote(ctx.actor, input.postId)),
-    ),
+  vote: budgetedMember("VOTE", postIdInput).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.votes.vote(ctx.actor, input.postId)),
+  ),
 
-  unvote: budgetedMember("VOTE")
-    .input(postIdInput)
-    .mutation(({ ctx, input }) =>
-      mapDomainErrors(() =>
-        ctx.community.votes.unvote(ctx.actor, input.postId),
-      ),
-    ),
+  unvote: budgetedMember("VOTE", postIdInput).mutation(({ ctx, input }) =>
+    mapDomainErrors(() => ctx.community.votes.unvote(ctx.actor, input.postId)),
+  ),
 });

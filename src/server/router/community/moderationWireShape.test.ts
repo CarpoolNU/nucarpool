@@ -1,6 +1,7 @@
 import superjson from "superjson";
 import type { Member } from "../../community/actor";
 import type { CommunityServices } from "../../community/composition";
+import { ModeratorThreadService } from "../../community/content/moderatorThread";
 import { ContentTargets } from "../../community/content/targets";
 import { FakeCommunityHost } from "../../community/host/fakeHost";
 import {
@@ -12,9 +13,13 @@ import {
   ReportService,
 } from "../../community/moderation/service";
 import { FakeCommentRepository } from "../../community/testing/fakeCommentRepository";
-import { FakePostRepository } from "../../community/testing/fakeContentRepositories";
+import {
+  FakeCategoryRepository,
+  FakePostRepository,
+} from "../../community/testing/fakeContentRepositories";
 import { FakeProfileRepository } from "../../community/testing/fakeProfileRepository";
 import { FakeReportRepository } from "../../community/testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../../community/testing/fakeReviewTransactions";
 import type { Context } from "../context";
 import { communityRouter } from "./index";
 
@@ -136,18 +141,31 @@ const build = async () => {
 
   // Filed through the service, so the stored row is the one a real report
   // produces rather than one the test shaped.
-  await new ReportService(reports, contentTargets, contentTargets, host).create(
-    REPORTER,
-    { targetType: "POST", targetId: post.id, reason: "SPAM" },
-  );
+  await new ReportService(
+    reports,
+    contentTargets,
+    new FakeReviewTransactions({ reports, posts, comments, host }),
+    host,
+  ).create(REPORTER, { targetType: "POST", targetId: post.id, reason: "SPAM" });
 
-  const community: Pick<CommunityServices, "profiles" | "moderation"> = {
+  const community: Pick<
+    CommunityServices,
+    "profiles" | "moderation" | "moderatorThreads"
+  > = {
     profiles: new ProfileService(profileRepo, host),
-    moderation: new ModerationService(
-      reports,
-      contentTargets,
+    moderatorThreads: new ModeratorThreadService(
+      posts,
+      comments,
+      FakeCategoryRepository.withDefaults(),
       asProfileReader(profileRepo),
       host,
+    ),
+    moderation: new ModerationService(
+      reports,
+      asProfileReader(profileRepo),
+      contentTargets,
+      host,
+      new FakeReviewTransactions({ reports, posts, comments, host }),
     ),
   };
   const ctx = {
@@ -155,7 +173,13 @@ const build = async () => {
     community,
   } as unknown as Context;
 
-  return { caller: communityRouter.createCaller(ctx), reports };
+  return {
+    caller: communityRouter.createCaller(ctx),
+    reports,
+    posts,
+    comments,
+    post,
+  };
 };
 
 const IDENTITY_OF = (handle: string) => ({
@@ -284,6 +308,44 @@ describe("moderation.identify on the wire", () => {
       IDENTITY_OF(REPORTER.profile.handle).name,
       IDENTITY_OF(REPORTER.profile.handle).email,
     ]) {
+      expect(strings).not.toContain(forbidden);
+    }
+  });
+});
+
+/**
+ * What `moderation.thread` puts on the wire (SCRUM-819).
+ *
+ * The moderator view reads rows the student path never returns — hidden ones,
+ * and ones by the moderator's block counterparts — and maps them through its
+ * own shape rather than through `toPublicPost` and `toPublicComment`. That is
+ * a second serializer standing between a stored `authorId` and the browser,
+ * so it gets the same walk the queue does. The reply is the reporter's, so a
+ * leak of the replier's id would name the person who filed the report.
+ */
+describe("moderation.thread on the wire", () => {
+  it("serializes hidden content by handle, with no user id anywhere", async () => {
+    const { caller, posts, comments, post } = await build();
+    await posts.hide(post.id, new Date("2026-02-02T00:00:00.000Z"));
+    const reply = (await comments.insert({
+      postId: post.id,
+      authorId: REPORTER.userId,
+      content: "Reported you for this.",
+      dateCreated: new Date("2026-02-01T00:01:00.000Z"),
+    }))!;
+    await comments.hide(reply.id, new Date("2026-02-02T00:00:00.000Z"));
+
+    const thread = await caller.moderation.thread({ postId: post.id });
+    const { keys, strings } = onTheWire(thread);
+
+    // The hidden rows did reach the payload, or this would assert nothing.
+    expect(thread.post.hidden).toBe(true);
+    expect(thread.comments.map((c) => c.hidden)).toEqual([true]);
+    expect(strings).toContain(AUTHOR.profile.handle);
+    for (const forbidden of FORBIDDEN_KEYS) {
+      expect(keys).not.toContain(forbidden);
+    }
+    for (const forbidden of FORBIDDEN_VALUES) {
       expect(strings).not.toContain(forbidden);
     }
   });

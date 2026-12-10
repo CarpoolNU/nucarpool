@@ -131,6 +131,7 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
    * procedure path, but Details deliberately falls back to the stored JSON:
    * the moderator UI that gives these rows sentences is a later phase of
    * SCRUM-741, and a raw cell is the documented fallback rather than a blank.
+   * One identify row is the exception, and says why below.
    */
   "community.moderation.queue": {
     label: "Community queue viewed",
@@ -145,6 +146,39 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
   "community.moderation.identify": {
     label: "Community identity revealed",
     targetKind: "community",
+    /*
+     * The one exception to the raw fallback above (SCRUM-804): an unmasking
+     * justified by a report the moderator filed themselves. Reporting any
+     * visible post and then identifying it is how a moderator could unmask
+     * whoever they liked, so that row is put in words while its neighbours
+     * stay JSON, and the contrast is what makes it visible at a glance.
+     *
+     * Strictly `=== true`, so a malformed row is not accused of anything; and
+     * every other identify row — someone else's report, the host's
+     * `{ userIds }` disclosure row, a row from before the flag existed —
+     * still falls back to its stored string.
+     */
+    describe: (metadata) => {
+      const reason = stringField(metadata, "reason");
+      const targetType = stringField(metadata, "targetType");
+      const contentId = stringField(metadata, "contentId");
+      if (metadata.selfFiled !== true || !reason || !targetType || !contentId) {
+        return null;
+      }
+      return cellForId(
+        contentId,
+        (short) => `Self-filed report · ${reason} on ${targetType} ${short}`,
+      );
+    },
+  },
+  /*
+   * SCRUM-819: a moderator opened a reported thread from the queue, with its
+   * hidden post and replies shown. Details falls back to the stored JSON
+   * (`postHidden`, `hiddenCommentIds`), as its queue and review neighbours do.
+   */
+  "community.moderation.thread": {
+    label: "Community thread viewed",
+    targetKind: "community",
     describe: () => null,
   },
 };
@@ -152,6 +186,20 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
 /** `undefined` for an action this build has no wording for. */
 const displayFor = (action: string): AuditDisplay | undefined =>
   DISPLAY[action as AdminAuditAction];
+
+/**
+ * The audit page's action filter, one option per action, in `DISPLAY`'s
+ * order. Derived from `DISPLAY` rather than listed again, so an action added
+ * there — which `yarn tsc` already insists on — is filterable without a second
+ * edit. The values are what `getAuditLog`'s `action` input accepts.
+ */
+export const AUDIT_ACTION_FILTERS: readonly {
+  action: AdminAuditAction;
+  label: string;
+}[] = (Object.keys(DISPLAY) as AdminAuditAction[]).map((action) => ({
+  action,
+  label: DISPLAY[action].label,
+}));
 
 /** The Action cell. An unmapped action prints verbatim rather than blank. */
 export const describeAuditAction = (action: string): string =>

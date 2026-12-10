@@ -64,7 +64,11 @@ ChartJS.register(
  */
 type BarChartOnboardingProps = AdminUserCounts;
 
-function BarChartUserCounts({
+/**
+ * The chart's Chart.js configuration, pure, so the PDF report (SCRUM-832)
+ * draws exactly the chart the dashboard draws.
+ */
+export const buildUserCountsChartConfig = ({
   totalAO,
   totalANO,
   totalIO,
@@ -83,7 +87,7 @@ function BarChartUserCounts({
   viewerANO,
   viewerIO,
   viewerINO,
-}: BarChartOnboardingProps) {
+}: BarChartOnboardingProps) => {
   const labels = ["Total", "Driver", "Rider", "Viewer"];
 
   const barData: ChartData<"bar"> = {
@@ -179,6 +183,13 @@ function BarChartUserCounts({
       },
     },
   };
+
+  return { type: "bar" as const, data: barData, options: barOptions };
+};
+
+function BarChartUserCounts(props: BarChartOnboardingProps) {
+  const { data: barData, options: barOptions } =
+    buildUserCountsChartConfig(props);
 
   return (
     <div className="relative min-h-[600px] w-full">

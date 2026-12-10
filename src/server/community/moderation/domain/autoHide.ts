@@ -13,11 +13,21 @@
 /**
  * How many distinct reporters with an open report hide a target.
  *
- * **This is an assumption, on the same footing as the rate limits** — there is
- * no traffic yet to say whether three is too eager or too slow for a community
- * this size. It is recorded here, next to the value, so that tuning it is the
- * one-line edit it should be: change this number and the rule, its tests and
- * every caller follow.
+ * **Decided: keep three.** Owner: Jonathan Cho, 2026-12-09, SCRUM-747, before
+ * the community flag is enabled in production. Raising the number, and scaling
+ * it with the audience of the content, were both considered and not chosen.
+ *
+ * The risk with a low number is that a few users working together can hide a
+ * post. Two things already limit that (see `shouldAutoHide` below). A hide is
+ * reversible. A moderator's dismissal restores the target and vetoes any later
+ * automatic hide. So abuse costs at most one moderator decision per target.
+ * A higher number would leave harassment visible for longer. In a community
+ * this small, few people see each post, so the extra reports might never come.
+ *
+ * This is still not based on traffic data, because there is none yet. Revisit
+ * it once there are report and dismissal counts from real use. A change is a
+ * one-line edit here, plus the literal boundary values in `autoHide.test.ts`,
+ * which fail if this number changes on its own.
  */
 export const COMMUNITY_AUTOHIDE_REPORTERS = 3;
 

@@ -67,9 +67,30 @@ export const DUPLICATE_REPORT_MESSAGE =
 const REPORT_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REPORTS_PER_WINDOW = 20;
 
-/** What filing past the per-reporter rate limit is refused with. */
-export const REPORT_RATE_LIMIT_MESSAGE =
-  "You've filed a lot of reports recently. Try again later.";
+/**
+ * What filing past the per-reporter rate limit is refused with.
+ *
+ * **It names the wait and not the limit**, as Community's `RateLimitedError`
+ * has done since SCRUM-810. How long to wait is something the reporter can act
+ * on. The count, and the moment a slot frees up, would only help a script
+ * pace itself under the limit. "Later" told them nothing, and the person who
+ * reaches the limit may be reporting a real problem.
+ *
+ * The wait is the whole window, worked out from `REPORT_RATE_LIMIT_WINDOW_MS`
+ * so the copy cannot drift from the check, and rounded up to whole hours. The
+ * check is a rolling `count`: waiting a full window always lets the oldest
+ * counted report age out. That makes the wait a true upper bound, though a
+ * slot often frees sooner.
+ */
+const REPORT_RATE_LIMIT_WAIT_HOURS = Math.max(
+  1,
+  Math.ceil(REPORT_RATE_LIMIT_WINDOW_MS / (60 * 60 * 1000)),
+);
+export const REPORT_RATE_LIMIT_MESSAGE = `You've filed a lot of reports recently. Try again in ${
+  REPORT_RATE_LIMIT_WAIT_HOURS === 1
+    ? "an hour"
+    : `${REPORT_RATE_LIMIT_WAIT_HOURS} hours`
+}.`;
 
 /** What a report naming someone else's conversation is refused with. */
 export const REPORT_REQUEST_MISMATCH_MESSAGE =

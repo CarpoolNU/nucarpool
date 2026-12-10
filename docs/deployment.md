@@ -96,7 +96,47 @@ Outside Amplify every field reads `unknown`.
 
 ## Turning Community on
 
-The rollout order is §15.4 of the Community design spec, in the `nucarpool-community` repository. SCRUM-781 is correcting its flag and rollback steps. This section adds a step the spec does not have.
+The rollout order is §15.4 of the Community design spec, in the `nucarpool-community` repository. SCRUM-781 is correcting its flag and rollback steps. This section is authoritative for two things: how step 5's soak is run, and a moderator step the spec does not have.
+
+### The pre-production soak (§15.4 step 5)
+
+The spec says to deploy to staging with the flag on and soak. **No deployed staging environment exists** (see [Checking what is live](#checking-what-is-live)), so the soak is a flag-on production build of the release commit, **run locally against the PlanetScale staging branch**. SCRUM-782 decided this.
+
+**What it adds to CI.** CI's `e2e-community` job builds and boots the flag-on app and drives the Community journeys, but against an empty, disposable MySQL. The soak is the only run against the schema as PlanetScale holds it after step 4's `db push`, the categories as provisioned there, and data at real volume.
+
+**What it does not cover is Amplify.** The build is local, so Amplify's environment handling (`amplify.yml` copying variables into `.env.production`), its compute runtime and CloudFront first meet a flag-on build at step 7, in production. `yarn check:amplify` is the only check on the first of those. Check `/api/version` and walk the feed in production straight after step 7.
+
+**It is a walk-through on real data, not a soak in time.** No traffic reaches a local build, so it cannot show how Community behaves under load or over days. It ends when the walk below finishes with no `[trpc-error]` line.
+
+**Before you start:**
+
+- Step 4 is done: the schema is pushed to the staging branch and its categories are provisioned.
+- You have the staging branch's connection string. It is a credential, so keep it in your shell and never in a file the repository tracks.
+- Staging holds production-derived personal data. The soak writes Community rows and admin audit rows into it. A moderator's Identify shows a real account's name and email, so **report only posts written by the accounts doing the soak.**
+- Deploy Requests carry schema, not rows, so nothing the soak writes reaches production.
+
+**Run it** from a checkout of the release commit:
+
+```bash
+export DATABASE_URL='<the staging branch connection string>'
+export NEXT_PUBLIC_COMMUNITY_ENABLED=true
+export NEXT_PUBLIC_ENV=staging
+yarn build && yarn start
+```
+
+Exported variables win over `.env`, which still supplies everything else envsafe requires. `NEXT_PUBLIC_ENV=staging` is deliberate: it restricts email recipients, so no mail path the walk touches can reach a real student. Sign in as you do against `yarn dev`.
+
+**Walk it** with at least two accounts, one of them `ADMIN` or `MANAGER` on staging:
+
+1. Each account claims a handle. The moderator claims theirs from **Admin → Community**.
+2. Post in every provisioned category. Reply, vote, save, and search for a word from a post.
+3. Edit and delete a post and a reply. Check the feed, the saved list and the profile page after each.
+4. Report the other soak account's post. As the moderator, identify the author and hide the post. Report a second post and dismiss that report.
+5. Watch the terminal throughout. A `[trpc-error]` line whose `path` starts with `community.` is a failure. A `[community-rate-limit]` line is expected only where you hit a limit on purpose.
+
+**Record it** as a comment on SCRUM-741 with the commit SHA, who walked it, and anything that failed. As with the ops scripts, a run is recorded in Jira and never in the repository.
+
+### Every moderator claims a handle
 
 **Every `ADMIN` and `MANAGER` claims a Community handle after the flag is on in production, and before Community is announced.** The moderator tier needs a handle as well as the permission. Until a staff member has claimed one, `community.moderation.*` refuses them with "Claim a community handle before moderating." No one has a handle at launch, because the tables are new. So if this step is skipped, the first report waits until a moderator finds the claim on their own. That includes a `SAFETY_CONCERN` report.
 
@@ -112,6 +152,68 @@ WHERE u.permission IN ('ADMIN', 'MANAGER') AND p.id IS NULL;
 ```
 
 Anyone promoted to `ADMIN` or `MANAGER` later meets the same claim the first time they open that tab.
+
+## Watching Community after launch
+
+The server writes two kinds of line that matter for Community. Neither one names a user.
+
+- **`[trpc-error]`** is a server fault: one JSON line per INTERNAL_SERVER_ERROR, from [`errorLog.ts`](../src/server/router/errorLog.ts). Community faults are the ones whose `path` starts with `community.`.
+- **`[community-rate-limit]`** is a refused budget claim: one JSON line per refused call, at warn level, from [`rateLimitLog.ts`](../src/server/router/community/rateLimitLog.ts). It carries `path`, `type`, `code` and `action`, and nothing else.
+
+No other Community refusal writes a line. That includes `FORBIDDEN` and `NOT_FOUND`.
+
+**Where to look.** Amplify Hosting sends server output to CloudWatch Logs, in the app's compute log group. Amplify's documentation names that group `/aws/amplify/<app-id>`, but nobody has confirmed it for this app. Nobody has confirmed its retention either, and no alarm exists on it. SCRUM-793 records the state of all three.
+
+**Log lines are not anchored.** The runtime puts a timestamp and an invocation id in front of each line, so each query below matches on the prefix anywhere in the line.
+
+Community server faults by procedure (CloudWatch Logs Insights):
+
+```
+filter @message like "[trpc-error]" and @message like '"path":"community.'
+| parse @message /"path":"(?<path>[^"]+)"/
+| stats count(*) as faults by path, bin(5m)
+```
+
+Rate-limit refusals by action:
+
+```
+filter @message like "[community-rate-limit]"
+| parse @message /"path":"(?<path>[^"]+)".*"action":"(?<action>[A-Z_]+)"/
+| stats count(*) as refusals by action, path, bin(15m)
+```
+
+For an alarm, a metric filter on the pattern `"[trpc-error]" "community."` counts Community faults. The pattern `"[community-rate-limit]"` counts refusals.
+
+**A refusal count measures calls, not people.** The line carries no user id by design, so one client hammering a limit looks the same as many users who each reach it. The budget table can tell the two apart without naming anyone. Run the query read-only, on the reader role:
+
+```sql
+-- How many users drew on each budget in the last day, and the highest count
+-- any one of them reached. Compare max_count with the limits in BUDGET_RULES
+-- (src/server/community/budget/policy.ts).
+SELECT action, COUNT(*) AS users, MAX(count) AS max_count
+FROM community_action_budget
+WHERE window_start >= NOW() - INTERVAL 1 DAY
+GROUP BY action;
+```
+
+Suppose refusals for one action are high. If few users reached the limit, it is probably abuse. If many did, the limit may be set too tight, which is SCRUM-746.
+
+Report volume, also read-only:
+
+```sql
+SELECT reason, status, COUNT(*) AS reports
+FROM community_report
+WHERE date_created >= NOW() - INTERVAL 1 DAY
+GROUP BY reason, status;
+
+-- Open safety reports waiting for a moderator. Nothing notifies anyone of these
+-- yet (SCRUM-751). The admin tab's urgent count is the only other place they show.
+SELECT COUNT(*) AS open_safety_reports
+FROM community_report
+WHERE reason = 'SAFETY_CONCERN' AND status = 'OPEN';
+```
+
+These queries return counts only. Do not widen them to select `message` or `content_snapshot`. Those columns hold text written by users, and a count is enough to answer the question.
 
 ## Two things that stay true
 

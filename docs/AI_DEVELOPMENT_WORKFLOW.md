@@ -229,7 +229,7 @@ Step 14 of the lifecycle is "inspect CI", and what there is to inspect is not un
 
 | Check           | Trigger                                  | What it runs                                                          |
 | --------------- | ---------------------------------------- | --------------------------------------------------------------------- |
-| `lint`          | PR + push to `main`                      | `eslint --max-warnings=0` over `src/`                                 |
+| `lint`          | PR + push to `main`                      | `eslint --max-warnings=0` over `src/`, `e2e/` and `scripts/`          |
 | `tsc`           | PR + push to `main`                      | Type check                                                            |
 | `test`          | PR + push to `main`                      | Jest, mocks only, in three timezones                                  |
 | `test-db`       | PR + push to `main`                      | The database suite against a disposable MySQL, in three timezones     |
@@ -251,7 +251,7 @@ Two of those are not gates on your PR, and both absences are deliberate:
   gh workflow run e2e.yml --ref <your-branch>
   ```
 
-  What it covers is five journeys wide and is listed in [the testing docs](testing.md#the-end-to-end-suite). A green `e2e` is not whole-app assurance and should not be reported as any.
+  It runs as two jobs, `e2e` with Community off and `e2e-community` with it on, because the flag is compiled into the build. What it covers is listed in [the testing docs](testing.md#the-end-to-end-suite). A green `e2e` is not whole-app assurance and should not be reported as any.
 
 ## Discovered-issue workflow
 
@@ -321,4 +321,4 @@ Controlled by GitHub org/repo admins, and not fixable by a PR here:
 - PlanetScale deploy-request permissions.
 - **Dependabot security updates.** [`.github/dependabot.yml`](../.github/dependabot.yml) enables scheduled _version_ updates by itself, but vulnerability-driven _security_ updates are a repository setting under Settings → Code security. Until an admin enables them, the repository gets routine upgrades and no alert-triggered patches.
 
-Open items a future developer may pick up: confirm and document branch protection; widen the end-to-end suite, which now exists but covers five journeys and no more — the map, onboarding, messaging and the admin console are all outside it. For what the current suites do and do not cover, see [the testing docs](testing.md).
+Open items a future developer may pick up: confirm and document branch protection; widen the end-to-end suite, which now exists but covers only the journeys listed in the testing docs — the map, onboarding, messaging and most of the admin console are all outside it. For what the current suites do and do not cover, see [the testing docs](testing.md).

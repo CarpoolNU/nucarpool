@@ -124,6 +124,53 @@ describe("ProfileService.create", () => {
   });
 });
 
+describe("ProfileService.requireStanding", () => {
+  it("admits an account in good standing", async () => {
+    const { service } = build();
+
+    await expect(service.requireStanding("user-1")).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["an unknown account", { exists: false }, "Account not found."],
+    [
+      "an un-onboarded account",
+      { isOnboarded: false },
+      "Finish setting up your profile first.",
+    ],
+    [
+      "an account whose terms are not accepted",
+      { termsAccepted: false },
+      "Accept the terms of use first.",
+    ],
+  ])(
+    "refuses %s with a readable message",
+    async (_label, standing, message) => {
+      const host = new FakeCommunityHost().withAccount("user-1", standing);
+      const service = new ProfileService(new FakeProfileRepository(), host);
+
+      const refusal = service.requireStanding("user-1");
+
+      await expect(refusal).rejects.toThrow(NotEligibleError);
+      await expect(refusal).rejects.toThrow(message);
+    },
+  );
+
+  /**
+   * A member whose terms went stale after the claim (SCRUM-803). The claim
+   * checked standing once; holding a profile must not stand in for it later.
+   */
+  it("refuses a member whose terms went stale after the claim", async () => {
+    const { service, host } = build();
+    await service.create(STUDENT, "husky");
+    host.withAccount("user-1", { termsAccepted: false });
+
+    await expect(service.requireStanding("user-1")).rejects.toThrow(
+      "Accept the terms of use first.",
+    );
+  });
+});
+
 describe("ProfileService.me", () => {
   it("returns null before a handle is claimed", async () => {
     const { service } = build();
@@ -185,7 +232,7 @@ describe("ProfileService.byHandle", () => {
 
   it.each([
     ["a handle with a space in it", "no spaces"],
-    ["a reserved handle", "admin"],
+    ["a reserved handle nobody holds", "admin"],
     ["a handle past the column width", "x".repeat(25)],
   ])("refuses %s as absent rather than as invalid", async (_label, handle) => {
     const { service } = build();
@@ -196,6 +243,23 @@ describe("ProfileService.byHandle", () => {
     await expect(service.byHandle(VIEWER, handle)).rejects.toThrow(
       ContentUnavailableError,
     );
+  });
+
+  it("still resolves a handle claimed before its word was reserved", async () => {
+    const { service, profiles } = build();
+    // Straight into the repository: `create` would now refuse this handle,
+    // which is the point. It stands for a row stored before SCRUM-799.
+    await profiles.insert({
+      userId: "user-1",
+      handle: "Moderator1",
+      handleNormalized: "moderator1",
+      dateCreated: new Date("2026-10-01T00:00:00Z"),
+    });
+
+    expect(await service.byHandle(VIEWER, "moderator1")).toEqual({
+      handle: "Moderator1",
+      memberSince: "2026-10",
+    });
   });
 
   it("refuses a handle the viewer has a block with, identically to an absent one", async () => {

@@ -14,15 +14,22 @@ import type {
  * **No `$transaction`, unlike {@link VoteStore}.** Every write here is one
  * statement against one row or one target's rows, and the only things that
  * arbitrate are the unique triple and a `WHERE` clause — neither needs a lock
- * held across two statements.
+ * held across two statements. A moderator's review does hold locks across
+ * statements, but the transaction is opened by the composition root, which
+ * builds this repository over the transaction client (SCRUM-791); a
+ * transaction client has no `$transaction`, so declaring one here would claim
+ * a nested transaction that is not there.
  *
  * `findMany` is declared once and called twice; the `select` in `countsFor`
  * narrows what actually comes back to `reporterId` and `status`, which are the
  * only fields that call reads.
  *
- * **`updateMany` is here for {@link PrismaReportRepository.upsert} alone**,
- * whose update carries no guard. A write whose `WHERE` decides something goes
- * through `$executeRaw`; see {@link PrismaReportRepository.resolve} for why.
+ * **No `updateMany`.** Every update here has a `WHERE` that decides
+ * something, so every one goes through `$executeRaw`; see
+ * {@link PrismaReportRepository.resolve} for why. The amend in
+ * {@link PrismaReportRepository.upsert} was the last `updateMany` until
+ * SCRUM-805 guarded it, and leaving the method off this type keeps a new
+ * one from arriving unnoticed.
  */
 export type ReportStore = {
   communityReport: {
@@ -30,13 +37,18 @@ export type ReportStore = {
     findUnique(args: Record<string, unknown>): Promise<StoredReport | null>;
     findMany(args: Record<string, unknown>): Promise<StoredReport[]>;
     count(args: Record<string, unknown>): Promise<number>;
-    updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
   };
   /** The guarded writes; see {@link PrismaReportRepository.resolve}. Resolves to the affected-row count. */
   $executeRaw(
     query: TemplateStringsArray,
     ...values: unknown[]
   ): Promise<number>;
+  /**
+   * Raw SQL, for the `FOR UPDATE` in {@link PrismaReportRepository.lockTarget},
+   * which Prisma cannot express. The `?` placeholders are bound by the driver;
+   * "unsafe" names the unchecked query string, as in `CommentTxStore`.
+   */
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
 };
 
 /**
@@ -64,12 +76,36 @@ export class PrismaReportRepository implements ReportRepository {
    *
    * **The update names `reason` and `message` and nothing else, and that
    * omission is the guarantee.** `status`, `reviewedById`, `contentSnapshot`
-   * and `dateCreated` are the first report's. Adding `status: "OPEN"` here
+   * and `dateCreated` are the first report's. Setting `status = 'OPEN'` here
    * would let a reporter re-queue something a moderator already dismissed,
    * which is exactly what the port forbids; replacing the snapshot would let a
    * later report overwrite the evidence of what the content said when it was
-   * first reported. `FakeReportRepository` makes the same two writes and no
-   * others.
+   * first reported.
+   *
+   * **And it writes them only while the report is OPEN (SCRUM-805).** Once a
+   * moderator has ruled, the reason and message are part of the record of
+   * what was ruled on, and a dismissal makes the content visible again, so
+   * the same reporter can report it again. The decision is to acknowledge a
+   * re-report of a resolved report and change nothing; reopening it is ruled
+   * out above. `FakeReportRepository` makes the same two writes under the
+   * same condition.
+   *
+   * **One raw `UPDATE`, for the reason {@link resolve} gives**: under
+   * `relationMode = "prisma"`, `updateMany` reads matching ids and then updates
+   * by id alone, so a `status: "OPEN"` there would be checked against a read
+   * taken before a racing moderator committed. Here MySQL evaluates the
+   * predicate against the row it is changing. Raw SQL bypasses `@map` and
+   * `@updatedAt`, so the column names are raw and `date_modified` is written
+   * explicitly, as the `updateMany` did implicitly.
+   *
+   * **The affected-row count is not read, so it does not tell an amend from a
+   * refusal.** The P2002 proved the row exists, and "hide, never delete" is
+   * what keeps it there; that is all `"updated"` claims. The service no longer
+   * reads the outcome at all, since it re-counts on every filing (SCRUM-808).
+   * Reading the count would also bet on `CLIENT_FOUND_ROWS`: an OPEN
+   * report re-filed with the same reason and message matches the row without
+   * changing it. A future delete path would turn this silent `"updated"` into
+   * a lost report.
    */
   async upsert(
     input: Omit<StoredReport, "id" | "status" | "reviewedById" | "reviewNote">,
@@ -83,17 +119,16 @@ export class PrismaReportRepository implements ReportRepository {
       }
     }
 
-    // The count is not checked: the P2002 proved the row exists, and "hide,
-    // never delete" is what keeps it there. A future delete path would turn
-    // this silent "updated" into a lost report.
-    await this.store.communityReport.updateMany({
-      where: {
-        reporterId: input.reporterId,
-        targetType: input.targetType,
-        targetId: input.targetId,
-      },
-      data: { reason: input.reason, message: input.message },
-    });
+    await this.store.$executeRaw`
+      UPDATE \`community_report\`
+      SET \`reason\` = ${input.reason},
+          \`message\` = ${input.message},
+          \`date_modified\` = ${new Date()}
+      WHERE \`reporter_id\` = ${input.reporterId}
+        AND \`target_type\` = ${input.targetType}
+        AND \`target_id\` = ${input.targetId}
+        AND \`status\` = 'OPEN'
+    `;
     return "updated";
   }
 
@@ -193,6 +228,45 @@ export class PrismaReportRepository implements ReportRepository {
   }
 
   /**
+   * One read for the page, grouped here rather than by `groupBy`, which
+   * `ReportStore` would have to type for no gain: the rows are bounded (see
+   * the port) and only the two key columns come back.
+   *
+   * **The `OR` of `(targetType, targetId)` pairs is what
+   * `@@index([targetType, targetId])` serves.** A bare `targetId IN (...)`
+   * would skip the index's leading column.
+   */
+  async countOpenByTarget(
+    targets: ReadonlyArray<{ targetType: TargetType; targetId: string }>,
+  ): Promise<readonly number[]> {
+    if (targets.length === 0) return [];
+    const key = (type: TargetType, id: string) => `${type}:${id}`;
+    const unique = [
+      ...new Map(
+        targets.map((t) => [key(t.targetType, t.targetId), t]),
+      ).values(),
+    ];
+
+    const rows = await this.store.communityReport.findMany({
+      where: {
+        status: "OPEN",
+        OR: unique.map((t) => ({
+          targetType: t.targetType,
+          targetId: t.targetId,
+        })),
+      },
+      select: { targetType: true, targetId: true },
+    });
+
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const k = key(row.targetType, row.targetId);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return targets.map((t) => counts.get(key(t.targetType, t.targetId)) ?? 0);
+  }
+
+  /**
    * Resolves one report, once.
    *
    * **The `status = 'OPEN'` in the `WHERE` is the whole concurrency guard.**
@@ -244,6 +318,32 @@ export class PrismaReportRepository implements ReportRepository {
         AND \`status\` = 'OPEN'
     `;
     return resolved === 1;
+  }
+
+  /**
+   * Locks every report on one target, whatever its status.
+   *
+   * **Every status, not only `OPEN`.** The lock is there to make two reviews
+   * of one target take turns, and the report a review was given may already
+   * be resolved — the loser of a race still takes the lock before its
+   * `resolve` matches nothing. Filtering on status would let a review whose
+   * own report was swept skip the queue.
+   *
+   * Served by `@@index([targetType, targetId])`. Under REPEATABLE READ the
+   * scan takes next-key locks on that range, so a report being *filed* on the
+   * same target waits for the review to commit too, and the wait is one review
+   * long. The insert is not what keeps the filer's count honest, though: a
+   * filer that inserted before the review began has to wait too, so its
+   * auto-hide takes this same lock before it counts (SCRUM-808).
+   *
+   * **Raw column names**, because raw SQL bypasses `@map`.
+   */
+  async lockTarget(targetType: TargetType, targetId: string): Promise<void> {
+    await this.store.$queryRawUnsafe(
+      "SELECT `id` FROM `community_report` WHERE `target_type` = ? AND `target_id` = ? FOR UPDATE",
+      targetType,
+      targetId,
+    );
   }
 
   /**

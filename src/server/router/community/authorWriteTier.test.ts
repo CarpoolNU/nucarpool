@@ -72,7 +72,12 @@ const contextFor = async (session: Session) => {
   const comments = new FakeCommentRepository(posts);
   const categories = FakeCategoryRepository.withDefaults();
   const profileRepo = new FakeProfileRepository();
-  const host = new FakeCommunityHost();
+  // Both in good standing, so the member tier's standing check (SCRUM-803)
+  // passes and any refusal below is the authorship check's. Without the
+  // non-author's account, "refuses another member" would pass on standing.
+  const host = new FakeCommunityHost()
+    .withAccount(AUTHOR_ID)
+    .withAccount(session.id);
   const budgets = new BudgetService(new FakeBudgetRepository(), host);
 
   await profileRepo.insert({

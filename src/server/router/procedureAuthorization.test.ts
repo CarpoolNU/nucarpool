@@ -3,6 +3,16 @@ import type { Session } from "next-auth";
 import { appRouter } from "./index";
 import { adminRouter, protectedRouter } from "./createRouter";
 import type { Context } from "./context";
+import {
+  communityMemberProcedure,
+  communityModeratorProcedure,
+  communityStudentProcedure,
+} from "./community/procedures";
+import type { CommunityServices } from "../community/composition";
+import type { AccountStanding } from "../community/host/CommunityHostPort";
+import { FakeCommunityHost } from "../community/host/fakeHost";
+import { ProfileService } from "../community/identity/service";
+import { FakeProfileRepository } from "../community/testing/fakeProfileRepository";
 
 /**
  * Every tRPC procedure is classified, and every classification is enforced.
@@ -108,6 +118,13 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "user.admin.getAllUsers": "admin",
   "user.admin.getDateRange": "admin",
   "user.admin.getDashboardSeries": "admin",
+  // SCRUM-829: aggregate campaign series and export. Admin-only, like the
+  // dashboard they feed; a student must not read platform-wide counts.
+  "user.admin.getCampaignSeries": "admin",
+  "user.admin.getCampaignExport": "admin",
+  // SCRUM-832: the report export's one-transaction dataset, the union of
+  // the campaign export and the dashboard's legacy aggregates.
+  "user.admin.getReportDataset": "admin",
   "user.admin.getDashboardStats": "admin",
   "user.admin.updateUserPermission": "admin",
   // `admin` is the class, but the resolver additionally requires MANAGER —
@@ -125,7 +142,9 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   // Community (SCRUM-742). Every tier in `router/community/procedures.ts`
   // extends `protectedRouter`, so `protected` is the class all of these carry.
   // What a tier adds on top is not an authorization *class* in this file's
-  // sense, and is tested where it lives: the member tier (a claimed handle) in
+  // sense. Which tier each procedure carries is pinned in `COMMUNITY_TIER`
+  // below, along with what each tier does with account standing (SCRUM-803).
+  // The tiers' other rules are tested where they live: the author check in
   // `authorWriteTier.test.ts`, and the moderator tier in
   // `moderationTier.test.ts`. That tier demands a handle *and* the same
   // `permission !== "USER"` predicate `adminRouter` applies, so the moderation
@@ -156,6 +175,7 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "community.moderation.queue": "protected",
   "community.moderation.review": "protected",
   "community.moderation.identify": "protected",
+  "community.moderation.thread": "protected",
 };
 
 /**
@@ -377,4 +397,290 @@ describe("a USER-permission caller", () => {
   it.each(pathsOfClass("admin"))("is rejected by %s", async (path) => {
     await expectGateRejection(buildSession(Permission.USER), path);
   });
+});
+
+/**
+ * The Community tier of every `community.*` procedure, and what each tier does
+ * with account standing (SCRUM-803).
+ *
+ * `PROCEDURE_AUTHORIZATION` can only say these are `protected`, which is true
+ * and not enough: the tier decides who may call a procedure once signed in.
+ * This map is checked against the tier middleware each procedure was really
+ * built with, the same way the classes above are checked against the gates.
+ *
+ * **What each tier does with standing (onboarded and terms accepted):**
+ *
+ *   - `member`    re-reads it on every call and refuses a member who has lost
+ *                 it. A handle is claimed once, so a member whose terms went
+ *                 stale afterwards used to keep writing.
+ *   - `student`   does not read it, **by decision**. A never-onboarded account
+ *                 may read the feed through the API although the page guard
+ *                 sends it to `/profile/setup`. The reasons are recorded on
+ *                 `communityStudentProcedure`. `profiles.create` is
+ *                 student-tier and checks standing in the service, because
+ *                 claiming a handle is how someone becomes a member.
+ *   - `moderator` does not read it either: moderating is platform-admin work,
+ *                 and `adminRouter` checks no terms. The note is on
+ *                 `communityModeratorProcedure`.
+ *
+ * Both halves are swept below, so changing the decision means changing a test
+ * that says it out loud.
+ */
+type CommunityTier = "student" | "member" | "moderator";
+
+const COMMUNITY_TIER: Record<string, CommunityTier> = {
+  "community.profiles.me": "student",
+  "community.profiles.create": "student",
+  "community.profiles.byHandle": "member",
+  "community.profiles.posts": "member",
+  "community.posts.categories": "student",
+  "community.posts.list": "student",
+  "community.posts.byId": "student",
+  "community.posts.create": "member",
+  "community.posts.edit": "member",
+  "community.posts.delete": "member",
+  "community.comments.list": "student",
+  "community.comments.create": "member",
+  "community.comments.edit": "member",
+  "community.comments.delete": "member",
+  "community.votes.vote": "member",
+  "community.votes.unvote": "member",
+  "community.saved.list": "member",
+  "community.saved.save": "member",
+  "community.saved.unsave": "member",
+  "community.reports.create": "member",
+  "community.moderation.queue": "moderator",
+  "community.moderation.review": "moderator",
+  "community.moderation.identify": "moderator",
+  "community.moderation.thread": "moderator",
+};
+
+/**
+ * The middleware each tier adds, taken from the exported builders as
+ * `gateOf` takes the gates: the last middleware on each builder is the one
+ * that tier contributed. The member and moderator tiers both extend the
+ * student tier, so the student middleware is on every community procedure, and
+ * a procedure's tier is the most specific one it carries.
+ */
+const lastMiddlewareOf = (builder: unknown) =>
+  (builder as ProcedureInternals)._def.middlewares.at(-1);
+
+const STUDENT_TIER = lastMiddlewareOf(communityStudentProcedure);
+const MEMBER_TIER = lastMiddlewareOf(communityMemberProcedure);
+const MODERATOR_TIER = lastMiddlewareOf(communityModeratorProcedure);
+
+const tierOf = (procedure: ProcedureInternals): CommunityTier | "none" => {
+  const middlewares = procedure._def.middlewares;
+  if (middlewares.includes(MEMBER_TIER)) {
+    return "member";
+  }
+  if (middlewares.includes(MODERATOR_TIER)) {
+    return "moderator";
+  }
+  return middlewares.includes(STUDENT_TIER) ? "student" : "none";
+};
+
+const communityPaths = Object.keys(COMMUNITY_TIER);
+
+const communityPathsOfTier = (wanted: CommunityTier) =>
+  communityPaths.filter((path) => COMMUNITY_TIER[path] === wanted);
+
+/** Thrown by any service a sweep below did not expect the call to reach. */
+class ReachedPastTheTier extends Error {}
+
+const COMMUNITY_USER = "community-user";
+
+/**
+ * A caller with a claimed handle and the given standing.
+ *
+ * `profiles` is the real `ProfileService`, because `profileRef` and
+ * `requireStanding` are what the tiers call. Every other service throws
+ * {@link ReachedPastTheTier} on first touch and records the touch. A call that
+ * gets that far got through its tier, and a call the tier refused touched
+ * nothing.
+ */
+const invokeCommunity = async (
+  path: string,
+  options: {
+    permission: Permission;
+    standing: Partial<AccountStanding>;
+  },
+) => {
+  const profileRepo = new FakeProfileRepository();
+  await profileRepo.insert({
+    userId: COMMUNITY_USER,
+    handle: "HuskyCommuter",
+    handleNormalized: "huskycommuter",
+    dateCreated: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const host = new FakeCommunityHost().withAccount(
+    COMMUNITY_USER,
+    options.standing,
+  );
+  const standingLookups = jest.spyOn(host, "getAccountStanding");
+
+  const touched: string[] = [];
+  const refusing = (name: string) =>
+    new Proxy(
+      {},
+      {
+        get: (_target, property) => {
+          touched.push(`${name}.${String(property)}`);
+          throw new ReachedPastTheTier(`reached ${name}.${String(property)}`);
+        },
+      },
+    );
+  const community = {
+    profiles: new ProfileService(profileRepo, host),
+    posts: refusing("posts"),
+    comments: refusing("comments"),
+    votes: refusing("votes"),
+    saved: refusing("saved"),
+    reports: refusing("reports"),
+    moderation: refusing("moderation"),
+    budgets: refusing("budgets"),
+  } as unknown as CommunityServices;
+
+  const caller = appRouter.createCaller({
+    req: undefined,
+    res: undefined,
+    session: {
+      expires: "2099-01-01T00:00:00.000Z",
+      user: {
+        id: COMMUNITY_USER,
+        isOnboarded: options.standing.isOnboarded ?? true,
+        tutorialCompleted: true,
+        permission: options.permission,
+      },
+    },
+    prisma: refusingPrisma().prisma,
+    sesClient: { send: jest.fn() },
+    community,
+  } as unknown as Context);
+
+  const procedure = path
+    .replace(/^community\./, "")
+    .split(".")
+    .reduce<Record<string, unknown>>(
+      (node, key) => node[key] as Record<string, unknown>,
+      caller.community as unknown as Record<string, unknown>,
+    ) as unknown as (input?: unknown) => Promise<unknown>;
+
+  return { call: () => procedure(undefined), touched, standingLookups };
+};
+
+/**
+ * Whether a call got through its tier.
+ *
+ * Called with no input, a procedure that got through is in one of three
+ * states: it resolved, its input schema refused it (`.input()` runs after the
+ * tier), or its handler reached a service. Anything else, FORBIDDEN above all,
+ * means the tier stopped it.
+ */
+const settle = async (call: () => Promise<unknown>) => {
+  try {
+    await call();
+    return "resolved";
+  } catch (error) {
+    const { code, cause } = error as { code?: string; cause?: unknown };
+    if (code === "BAD_REQUEST" || cause instanceof ReachedPastTheTier) {
+      return "passed-tier";
+    }
+    return code ?? "unknown";
+  }
+};
+
+describe("COMMUNITY_TIER", () => {
+  it("names a tier for every community procedure, and no other", () => {
+    expect(communityPaths.slice().sort()).toEqual(
+      classifiedPaths.filter((path) => path.startsWith("community.")).sort(),
+    );
+  });
+
+  it("can tell the three tiers apart", () => {
+    expect(new Set([STUDENT_TIER, MEMBER_TIER, MODERATOR_TIER]).size).toBe(3);
+  });
+
+  it.each(communityPaths)("builds %s with the tier its row names", (path) => {
+    expect(tierOf(routerProcedures()[path]!)).toBe(COMMUNITY_TIER[path]);
+  });
+});
+
+describe("a member who has lost their standing", () => {
+  /*
+   * Every member-tier procedure, reads included, with no exceptions list. Called
+   * with no input, so FORBIDDEN rather than BAD_REQUEST also pins that the
+   * check runs before `.input()`, and an empty `touched` pins that it runs
+   * before a budget is claimed.
+   */
+  describe.each([
+    ["stale terms", { termsAccepted: false }, "Accept the terms of use first."],
+    [
+      "never onboarded",
+      { isOnboarded: false },
+      "Finish setting up your profile first.",
+    ],
+  ])("(%s)", (_label, standing, message) => {
+    it.each(communityPathsOfTier("member"))(
+      "is refused by %s, readably, before anything is touched",
+      async (path) => {
+        const { call, touched } = await invokeCommunity(path, {
+          permission: Permission.USER,
+          standing,
+        });
+
+        await expect(call()).rejects.toMatchObject({
+          code: "FORBIDDEN",
+          message,
+        });
+        expect(touched).toEqual([]);
+      },
+    );
+  });
+
+  it.each(communityPathsOfTier("member"))(
+    "is let through %s once in good standing",
+    async (path) => {
+      // The control for the sweep above: the same caller in good standing
+      // gets past the tier, so the refusal there is the standing's.
+      const { call } = await invokeCommunity(path, {
+        permission: Permission.USER,
+        standing: {},
+      });
+
+      expect(await settle(call)).not.toBe("FORBIDDEN");
+    },
+  );
+});
+
+describe("the recorded decision: tiers that do not read standing", () => {
+  const NO_STANDING = { isOnboarded: false, termsAccepted: false };
+
+  it.each(communityPathsOfTier("student"))(
+    "lets a never-onboarded caller with stale terms through %s's tier",
+    async (path) => {
+      const { call, standingLookups } = await invokeCommunity(path, {
+        permission: Permission.USER,
+        standing: NO_STANDING,
+      });
+
+      expect(["resolved", "passed-tier"]).toContain(await settle(call));
+      // `profiles.create` reads standing in its service, after parsing input;
+      // with no input it never gets there. No student-tier *tier* reads it.
+      expect(standingLookups).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(communityPathsOfTier("moderator"))(
+    "lets a moderator with stale terms through %s's tier",
+    async (path) => {
+      const { call, standingLookups } = await invokeCommunity(path, {
+        permission: Permission.ADMIN,
+        standing: { termsAccepted: false },
+      });
+
+      expect(["resolved", "passed-tier"]).toContain(await settle(call));
+      expect(standingLookups).not.toHaveBeenCalled();
+    },
+  );
 });

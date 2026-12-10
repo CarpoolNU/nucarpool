@@ -61,6 +61,9 @@ describe("every Community page exports communityPageGuard", () => {
         path.join("src", "pages", "community", "index.tsx"),
         path.join("src", "pages", "community", "search.tsx"),
         path.join("src", "pages", "community", "u", "[handle].tsx"),
+        // SCRUM-819. Its procedure refuses a non-moderator on its own; the
+        // guard is what keeps the page itself a 404 while Community is off.
+        path.join("src", "pages", "community", "moderate", "[postId].tsx"),
       ]),
     );
   });

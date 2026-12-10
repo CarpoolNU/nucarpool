@@ -1,33 +1,65 @@
 import { adminRouter, router } from "../createRouter";
 import { z } from "zod";
-import {
-  Permission,
-  Prisma,
-  ReportStatus,
-  RequestStatus,
-  Role,
-  Status,
-} from "@prisma/client";
+import { Permission, ReportStatus, Role } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
-import { addWeeks, startOfWeek } from "date-fns";
-import {
-  buildLineChartData,
-  generateWeekLabels,
-  MAX_DASHBOARD_WEEKS,
-  summariseConversations,
-  summariseSupplyByCity,
-  summariseUsers,
-  weeksSpanned,
-} from "../../adminDataUtils";
-import { AdminSupplyQueryRow, AdminUserRow } from "../../../utils/types";
+import { MAX_DASHBOARD_WEEKS, weeksSpanned } from "../../adminDataUtils";
 import { AdminAuditAction, writeAuditLog } from "../../adminAuditLog";
 import { parseConversationSnapshot } from "../../reportSnapshot";
-import { coopIsLiveSql } from "../../db/coopLiveness";
+// "A carpool" for dashboard purposes, shared with the analytics baseline so the
+// two cannot disagree about what one is (SCRUM-824).
+import { MIXED_ROLE_GROUP } from "../../analytics/definitions";
+import {
+  campaignRangeProblem,
+  collectCampaignExport,
+  collectCampaignSeries,
+} from "../../analytics/campaign";
+import {
+  assembleDashboardSeries,
+  assembleDashboardStats,
+  dashboardSeriesQueries,
+  dashboardStatsQueries,
+  readConcurrently,
+} from "../../analytics/dashboardLegacy";
+import { collectReportDataset } from "../../analytics/reportDataset";
 
-/** How many rows the audit log's list view reads back. Static — there is no
- * client-supplied window here, unlike `dashboardWindow` above, so a fixed
- * ceiling is sufficient rather than a validated one. */
+/** How many rows one `getAuditLog` page carries. Static — there is no
+ * client-supplied `limit`, unlike `getReports`, because nothing needs a
+ * different size; "Load more" is how an admin reaches further back. */
 const AUDIT_LOG_PAGE_SIZE = 500;
+
+/**
+ * The input `getAuditLog` accepts. All optional, so the bare call reads the
+ * newest page of every action.
+ *
+ * **Why paging and a filter exist at all** (SCRUM-807): Community moderation
+ * audits every queue page a moderator loads, which spec §13.3 asks for —
+ * access is recorded, not merely allowed. A busy moderation day therefore
+ * writes far more rows than every other admin action put together, and with
+ * a single 500-row page an older permission change or report resolution
+ * dropped out of reach. Recording less was the other way out, and it was
+ * rejected: it would make the audit trail answer fewer questions in order to
+ * make one page easier to read.
+ *
+ * `action` is validated against `AdminAuditAction`, so a filter can only name
+ * an action this build writes. `direction` is declared for the reason
+ * `getReportsInput` gives: tRPC's `useInfiniteQuery` adds it to every page's
+ * input, and `.strict()` would otherwise reject the very first request.
+ */
+const getAuditLogInput = z
+  .object({
+    action: z
+      .enum(
+        Object.values(AdminAuditAction) as [
+          AdminAuditAction,
+          ...AdminAuditAction[],
+        ],
+      )
+      .optional(),
+    cursor: z.string().optional(),
+    direction: z.enum(["forward", "backward"]).optional(),
+  })
+  .strict()
+  .optional();
 
 /**
  * The default and maximum number of reports one `getReports` page carries.
@@ -102,18 +134,6 @@ const getReportsInput = z
  * (`daysWorking` is a comma-separated bitmask string). Both run over projections
  * that are already narrow, and both emit O(weeks) or O(1) numbers on the wire.
  */
-
-/**
- * A "carpool" for dashboard purposes: a group with at least one driver and at
- * least one rider. Every such group necessarily has two or more members, which
- * is why `groupCount` can be a plain `count` rather than a filter over rows.
- */
-const MIXED_ROLE_GROUP: Prisma.CarpoolGroupWhereInput = {
-  AND: [
-    { carpoolSearches: { some: { role: Role.DRIVER } } },
-    { carpoolSearches: { some: { role: Role.RIDER } } },
-  ],
-};
 
 /** The code assumes one CarpoolSearch per user, as the rest of the app does. */
 const FIRST_SEARCH = { take: 1 } as const;
@@ -206,6 +226,31 @@ const dashboardWindow = z
     }
   });
 
+/**
+ * The range `getCampaignSeries` and `getCampaignExport` accept: two Boston
+ * calendar dates, both inclusive (SCRUM-829).
+ *
+ * Plain `YYYY-MM-DD` strings rather than `Date`s, because the range *is* a
+ * pair of Boston days and an instant would make the client choose a zone.
+ * Bounded here, before any query, for the reason `dashboardWindow` gives:
+ * the span decides how much the handler allocates, so it cannot be left to
+ * the client. At most `MAX_LOOKBACK_DAYS` days, in order, and ending no
+ * later than today in America/New_York.
+ */
+const campaignRange = z
+  .object({ startDate: z.string(), endDate: z.string() })
+  .strict()
+  .superRefine((data, ctx) => {
+    const problem = campaignRangeProblem(data, new Date());
+    if (problem !== null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["endDate"],
+        message: problem,
+      });
+    }
+  });
+
 export const adminDataRouter = router({
   /**
    * The user list behind `UserManagement`. Deliberately only what that screen
@@ -293,54 +338,74 @@ export const adminDataRouter = router({
   getDashboardSeries: adminRouter
     .input(dashboardWindow)
     .query(async ({ ctx, input }) => {
-      const weekLabels = generateWeekLabels([input.start, input.end]);
-      const dateCreated = {
-        gte: startOfWeek(input.start),
-        lt: addWeeks(startOfWeek(input.end), 1),
-      };
-
-      const [users, groups, requests] = await Promise.all([
-        ctx.prisma.user.findMany({
-          where: { email: { not: null }, dateCreated },
-          select: { dateCreated: true },
-        }),
-        ctx.prisma.carpoolGroup.findMany({
-          where: { ...MIXED_ROLE_GROUP, dateCreated },
-          select: { dateCreated: true },
-        }),
-        ctx.prisma.request.findMany({
-          where: { dateCreated },
-          select: {
-            dateCreated: true,
-            fromUser: {
-              select: {
-                carpoolSearches: { select: { role: true }, ...FIRST_SEARCH },
-              },
-            },
-          },
-        }),
-      ]);
-
-      // The sender's role *today*: a Request row does not record the role it
-      // was sent under. See `buildLineChartData`.
-      const requestsByRole = (role: Role) =>
-        requests.filter(
-          (request) =>
-            (request.fromUser.carpoolSearches[0]?.role ?? Role.VIEWER) === role,
-        );
-
-      return {
-        weekLabels,
-        ...buildLineChartData(
-          users,
-          groups,
-          requests,
-          requestsByRole(Role.DRIVER),
-          requestsByRole(Role.RIDER),
-          weekLabels,
-        ),
-      };
+      // The reads live in `analytics/dashboardLegacy.ts` (SCRUM-832), so the
+      // report export can run the very same queries inside one transaction.
+      const rows = await readConcurrently(
+        dashboardSeriesQueries(ctx.prisma, input),
+      );
+      return assembleDashboardSeries(rows, input);
     }),
+
+  /**
+   * The growth chart's series on the shared campaign definitions
+   * (SCRUM-829): staff excluded, Monday-start weeks in America/New_York, and
+   * cumulative totals that count from the beginning rather than from the
+   * left edge of the range. Five series, daily and weekly, and nothing else.
+   *
+   * Read-only, through `src/server/analytics/campaign.ts`, which runs the
+   * same reads the daily baseline does. The server reads one timestamp per
+   * row it counts and no id, email or text; only counts reach the browser.
+   *
+   * `getDashboardSeries` above is kept, unchanged, for the legacy
+   * `line_chart` CSV in the export, so a spreadsheet built on that file keeps
+   * working.
+   */
+  getCampaignSeries: adminRouter
+    .input(campaignRange)
+    .query(({ ctx, input }) =>
+      collectCampaignSeries(ctx.prisma, input, new Date()),
+    ),
+
+  /**
+   * The campaign files in the dashboard export: the series above plus the
+   * current-state snapshot the daily baseline records, read in one
+   * transaction so every number in them is as of `metadata.capturedAt`.
+   *
+   * Aggregates only: counts, Boston dates, a version and an ISO timestamp.
+   * Never reads the past-pairing or message-contact records (SCRUM-636).
+   */
+  getCampaignExport: adminRouter
+    .input(campaignRange)
+    .query(({ ctx, input }) =>
+      collectCampaignExport(ctx.prisma, input, new Date()),
+    ),
+
+  /**
+   * Everything one Data-tab export holds, read in **one** transaction
+   * (SCRUM-832): the campaign export above, the legacy snapshot
+   * `getDashboardStats` returns and, when asked for, the legacy series
+   * `getDashboardSeries` returns for the same range. The PDF report and
+   * every CSV in a download are built from one call, so a number in the PDF
+   * cannot differ from its CSV cell.
+   *
+   * `legacySeries: false` is the empty-database case: the dashboard then has
+   * no slider, and the legacy `line_chart` CSV has always been its header
+   * row alone.
+   *
+   * Aggregates only, read-only, through `analytics/reportDataset.ts`.
+   */
+  getReportDataset: adminRouter
+    .input(
+      z.object({ range: campaignRange, legacySeries: z.boolean() }).strict(),
+    )
+    .query(({ ctx, input }) =>
+      collectReportDataset(
+        ctx.prisma,
+        input.range,
+        input.legacySeries,
+        new Date(),
+      ),
+    ),
 
   /**
    * The dashboard's date-independent aggregates: the user-counts matrix, the
@@ -360,155 +425,11 @@ export const adminDataRouter = router({
    * whose driver has no request of their own; see `RequestFunnel`.
    */
   getDashboardStats: adminRouter.query(async ({ ctx }) => {
-    const [
-      users,
-      groupCount,
-      totalConversationCount,
-      messageCounts,
-      requestsSent,
-      requestsAccepted,
-      ridersInGroup,
-      supplyByCity,
-    ] = await Promise.all([
-      ctx.prisma.user.findMany({
-        where: { email: { not: null } },
-        select: {
-          isOnboarded: true,
-          carpoolSearches: {
-            select: {
-              role: true,
-              status: true,
-              daysWorking: true,
-              carpoolId: true,
-            },
-            ...FIRST_SEARCH,
-          },
-        },
-      }),
-      ctx.prisma.carpoolGroup.count({ where: MIXED_ROLE_GROUP }),
-      ctx.prisma.conversation.count(),
-      // Aggregated in MySQL: one row per conversation that has messages, and
-      // no message row or body crosses the client boundary.
-      ctx.prisma.message.groupBy({
-        by: ["conversationId"],
-        _count: { _all: true },
-      }),
-      ctx.prisma.request.count(),
-      ctx.prisma.request.count({
-        where: { status: RequestStatus.ACCEPTED },
-      }),
-      // One `CarpoolSearch` per user, so this counts distinct users.
-      ctx.prisma.carpoolSearch.count({
-        where: { role: Role.RIDER, carpoolId: { not: null } },
-      }),
-      // Grouped in MySQL, one row per distinct city, because Prisma's
-      // `groupBy` cannot group by a column on a related table.
-      //
-      // The population is a user with an email whose search is ACTIVE, whose
-      // role is DRIVER or RIDER, and **whose co-op is live**. VIEWERs are
-      // about a third of production and are not demand. `LEFT JOIN location`
-      // and `COALESCE` keep a search whose home location is missing or has no
-      // city in the totals as `Unknown` rather than dropping it.
-      //
-      // `coopIsLiveSql` is the same predicate `buildCandidateWhere` applies,
-      // shared so this chart and the match pool cannot disagree about who is
-      // live (SCRUM-631, extended by SCRUM-699 to reject an `end_date` beyond
-      // `coopYearBounds`). It is the reason the rows no longer sum to
-      // `summariseUsers`' `driverAO + driverANO` and
-      // `riderAO + riderANO`: those quadrants are an *onboarding* breakdown
-      // of stored `status` and deliberately keep counting ended co-ops, since
-      // "how many accounts are switched on" is a different question from
-      // "who could be matched today". This chart answers the second, which is
-      // what it is read for — it tells ops where drivers are short, and a
-      // city whose riders graduated in 2024 is not a shortage.
-      //
-      // On production (2026-10-27) this query's own population went from
-      // 1,597 rows to 466. That is not the same pair as the candidate-pool
-      // figures in `coopLiveness.ts` and `CANDIDATE_LIMIT`, and the gap is
-      // the join above: this one takes any user with an email, where the
-      // candidate query takes `user.isOnboarded`. Quoting one as the other is
-      // the mistake the `staging`-for-production note on `candidateLimit-
-      // Warning` records in its own form.
-      //
-      // SCRUM-633 moved it again, and this chart is where that change is most
-      // visible: excluding a dateless `end_date` takes the population from
-      // **467 rows to 325** and open seats from **65 to 58** (measured
-      // 2026-10-29). The 142 rows that leave are 138 riders and 4 drivers, and
-      // **not one of them has signed in within 120 days** — the most recent
-      // sign-in in that cohort is about nine months old. They were counted as
-      // demand in whichever city they sit, which is exactly the "a city whose
-      // riders graduated in 2024 is not a shortage" failure this chart's
-      // liveness rule exists to prevent; they were escaping it only because a
-      // null cannot be compared. Expect the chart to read lower after this
-      // ships, and note that the drop is removed noise rather than lost data.
-      //
-      // `seats_avail` is what is left of the driver's seats - `reserveSeat`
-      // decrements it - so the sum is open seats already, and `> 0` only
-      // guards against a negative value pulling a city's total down. The
-      // counts are cast to SIGNED because MySQL returns COUNT as a BigInt and
-      // SUM as a Decimal, neither of which is a plain number.
-      //
-      // Raw SQL bypasses Prisma's field mapping: `seats_avail` is mapped,
-      // `userId`, `homeLocationId`, `role` and `status` are not.
-      ctx.prisma.$queryRaw<
-        {
-          city: string;
-          drivers: bigint;
-          riders: bigint;
-          openSeats: bigint;
-        }[]
-      >`
-          SELECT
-            LOWER(TRIM(COALESCE(l.city, ''))) AS city,
-            CAST(SUM(cs.role = ${Role.DRIVER}) AS SIGNED) AS drivers,
-            CAST(SUM(cs.role = ${Role.RIDER}) AS SIGNED) AS riders,
-            CAST(
-              SUM(CASE WHEN cs.role = ${Role.DRIVER} AND cs.seats_avail > 0
-                THEN cs.seats_avail ELSE 0 END) AS SIGNED
-            ) AS openSeats
-          FROM carpool_search cs
-          INNER JOIN user u ON u.id = cs.userId AND u.email IS NOT NULL
-          LEFT JOIN location l ON l.id = cs.homeLocationId
-          WHERE cs.status = ${Status.ACTIVE}
-            AND cs.role IN (${Role.DRIVER}, ${Role.RIDER})
-            AND ${coopIsLiveSql("cs")}
-          GROUP BY LOWER(TRIM(COALESCE(l.city, '')))
-        `,
-    ]);
-
-    const rows: AdminUserRow[] = users.map((user) => {
-      const search = user.carpoolSearches[0];
-      return {
-        isOnboarded: user.isOnboarded,
-        role: search?.role ?? Role.VIEWER,
-        status: search?.status ?? Status.INACTIVE,
-        daysWorking: search?.daysWorking ?? "",
-        carpoolId: search?.carpoolId ?? null,
-      };
-    });
-
-    const { userCounts, daysFrequency, daysByWeekday, membership } =
-      summariseUsers(rows);
-
-    const supplyRows: AdminSupplyQueryRow[] = supplyByCity.map((row) => ({
-      city: row.city,
-      drivers: Number(row.drivers),
-      riders: Number(row.riders),
-      openSeats: Number(row.openSeats),
-    }));
-
-    return {
-      userCounts,
-      daysFrequency,
-      daysByWeekday,
-      supplyByCity: summariseSupplyByCity(supplyRows),
-      groups: { groupCount, ...membership },
-      conversations: summariseConversations(
-        totalConversationCount,
-        messageCounts.map((group) => group._count._all),
-      ),
-      requestFunnel: { requestsSent, requestsAccepted, ridersInGroup },
-    };
+    // Concurrent and outside a transaction, as it has always been; the
+    // reads are in `analytics/dashboardLegacy.ts` (SCRUM-832), shared with
+    // the report export, which runs them in one transaction instead.
+    const rows = await readConcurrently(dashboardStatsQueries(ctx.prisma));
+    return assembleDashboardStats(rows);
   }),
 
   updateUserPermission: adminRouter
@@ -727,9 +648,20 @@ export const adminDataRouter = router({
     }),
 
   /**
-   * The audit log's list view. Most recent first, and bounded rather than
-   * paginated — a simple list view is all that's needed here, and admin
-   * mutations are rare enough that a static ceiling is sufficient for now.
+   * The audit log's list view. Most recent first, cursor-paged, and
+   * optionally narrowed to one action; `getAuditLogInput` says why both are
+   * needed.
+   *
+   * Ordered by `(dateCreated, id)`, not `dateCreated` alone, for the reason
+   * `getReports` gives: rows written in one request can share a timestamp —
+   * a moderation `identify` writes two — and a cursor over a non-total order
+   * can skip or repeat a row across pages.
+   *
+   * **No index serves the action filter.** The table is indexed on `actorId`
+   * and `targetId` only, so a filtered page is a scan of `admin_audit_log`
+   * and a sort, as the unfiltered page already was. That is acceptable at an
+   * admin page's request rate and the table's size; an index on
+   * `(action, dateCreated)` is a schema change this ticket does not make.
    *
    * Returns raw ids; the client resolves them to emails through
    * `getAllUsers`, which it already fetches for `UserManagement`, rather than
@@ -748,44 +680,57 @@ export const adminDataRouter = router({
    * the page's report ids, so the query count does not grow with the number
    * of resolution rows.
    */
-  getAuditLog: adminRouter.query(async ({ ctx }) => {
-    const entries = await ctx.prisma.adminAuditLog.findMany({
-      orderBy: { dateCreated: "desc" },
-      take: AUDIT_LOG_PAGE_SIZE,
-    });
+  getAuditLog: adminRouter
+    .input(getAuditLogInput)
+    .query(async ({ ctx, input }) => {
+      // One extra row, to learn whether another page exists without a count.
+      const rows = await ctx.prisma.adminAuditLog.findMany({
+        where: input?.action ? { action: input.action } : undefined,
+        orderBy: [{ dateCreated: "desc" }, { id: "desc" }],
+        take: AUDIT_LOG_PAGE_SIZE + 1,
+        ...(input?.cursor
+          ? { cursor: { id: input.cursor }, skip: 1 }
+          : undefined),
+      });
 
-    const reportIds = [
-      ...new Set(
-        entries
-          .filter((entry) => entry.action === AdminAuditAction.RESOLVE_REPORT)
-          .map((entry) => entry.targetId),
-      ),
-    ];
+      const hasMore = rows.length > AUDIT_LOG_PAGE_SIZE;
+      const entries = hasMore ? rows.slice(0, AUDIT_LOG_PAGE_SIZE) : rows;
 
-    // `in: []` is a statement with no possible match, so a page with no
-    // resolution rows asks nothing.
-    const reportedUserByReport = new Map<string, string>(
-      reportIds.length === 0
-        ? []
-        : (
-            await ctx.prisma.report.findMany({
-              where: { id: { in: reportIds } },
-              select: { id: true, reportedUserId: true },
-            })
-          ).map((report) => [report.id, report.reportedUserId]),
-    );
+      const reportIds = [
+        ...new Set(
+          entries
+            .filter((entry) => entry.action === AdminAuditAction.RESOLVE_REPORT)
+            .map((entry) => entry.targetId),
+        ),
+      ];
 
-    return entries.map((entry) => ({
-      ...entry,
-      /*
-       * `null` for a row whose target is a user already — the client reads
-       * `targetId` for those — and for a report id with no surviving row,
-       * which the Target column renders differently from a user it cannot
-       * name.
-       */
-      targetUserId: reportedUserByReport.get(entry.targetId) ?? null,
-    }));
-  }),
+      // `in: []` is a statement with no possible match, so a page with no
+      // resolution rows asks nothing.
+      const reportedUserByReport = new Map<string, string>(
+        reportIds.length === 0
+          ? []
+          : (
+              await ctx.prisma.report.findMany({
+                where: { id: { in: reportIds } },
+                select: { id: true, reportedUserId: true },
+              })
+            ).map((report) => [report.id, report.reportedUserId]),
+      );
+
+      return {
+        entries: entries.map((entry) => ({
+          ...entry,
+          /*
+           * `null` for a row whose target is a user already — the client reads
+           * `targetId` for those — and for a report id with no surviving row,
+           * which the Target column renders differently from a user it cannot
+           * name.
+           */
+          targetUserId: reportedUserByReport.get(entry.targetId) ?? null,
+        })),
+        nextCursor: hasMore ? entries[entries.length - 1].id : null,
+      };
+    }),
 
   /**
    * The report queue. Most recent first, cursor-paged. Resolving a report is

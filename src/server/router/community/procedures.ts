@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import type { CommunityBudgetAction } from "@prisma/client";
+import type { z } from "zod";
 import { protectedRouter } from "../createRouter";
 import {
   requireMember,
@@ -12,6 +13,7 @@ import type { BudgetService } from "../../community/budget/service";
 import { resolveActor } from "./actorResolution";
 import { runWithClaim } from "./budgetEnforcement";
 import { toTRPCError } from "./errorMapping";
+import { logRateLimited } from "./rateLimitLog";
 
 /**
  * The community procedure tiers.
@@ -47,14 +49,51 @@ const withActor = protectedRouter.use(async ({ ctx, next }) => {
   return next({ ctx: { ...ctx, actor } });
 });
 
-/** Any signed-in student. Reads only. */
+/**
+ * Any signed-in student. Reads only.
+ *
+ * **It does not check onboarding or terms, by decision (SCRUM-803).** A
+ * never-onboarded account can call `posts.list` and get the feed, although
+ * `communityPageGuard` sends that account to `/profile/setup` instead of
+ * rendering the page. That gap is intended:
+ *
+ *   - Onboarding is carpool setup (role, schedule, the two locations) and says
+ *     nothing about whether someone may read Community.
+ *   - Community content is written for any signed-in Northeastern account, so
+ *     refusing one of them hides nothing.
+ *   - No other platform read gates on onboarding; `protectedRouter` is the whole
+ *     check across `user.*`.
+ *   - The page guard routes people; it is not policy.
+ *
+ * Taking part is where standing matters, and it is checked there: when a
+ * handle is claimed (`ProfileService.create`), and on every member-tier call
+ * below. `procedureAuthorization.test.ts` pins both halves.
+ */
 export const communityStudentProcedure = withActor;
 
-/** Has claimed a handle. Every write path builds on this. */
-export const communityMemberProcedure = withActor.use(({ ctx, next }) => {
+/**
+ * Has claimed a handle, and is still in good standing. Every write path builds
+ * on this.
+ *
+ * **The standing is re-read on every call (SCRUM-803).** A handle is claimed
+ * once, but terms can go stale after that, so passing the check at claim time
+ * proves nothing later. The check covers the member-tier reads
+ * (`profiles.byHandle`, `profiles.posts`, `saved.list`) as well as the writes,
+ * so "member" means a participant in good standing. A user in that state is
+ * already behind `ComplianceGate` on every page.
+ *
+ * **The order is the cheap refusal first, then the read.** A student gets the
+ * handle prompt without a `user` read. Both checks run here, before `.input()`
+ * parses anything and before a budgeted tier claims a slot, so a refused call
+ * costs no budget.
+ *
+ * The moderator tier does not call this; see the note there.
+ */
+export const communityMemberProcedure = withActor.use(async ({ ctx, next }) => {
   let member: Member;
   try {
     member = requireMember(ctx.actor satisfies CommunityActor);
+    await ctx.community.profiles.requireStanding(member.userId);
   } catch (error) {
     return toTRPCError(error);
   }
@@ -86,6 +125,12 @@ export const communityMemberProcedure = withActor.use(({ ctx, next }) => {
  * sentence changes, and `ctx.actor` is unchanged. The distinction cannot be
  * made from the actor alone, which collapses "admin without a handle" and
  * "student" into one `kind` by design.
+ *
+ * **It does not re-read standing, unlike the member tier (SCRUM-803).**
+ * Moderating is platform-admin work, and `adminRouter` checks no terms either,
+ * so a moderator with stale terms can still clear the queue. Anything a
+ * moderator *posts* still goes through the member tier, because a `Moderator`
+ * is a `Member`.
  */
 export const communityModeratorProcedure = withActor.use(({ ctx, next }) => {
   let moderator: Moderator;
@@ -138,11 +183,18 @@ const enforceBudget = async <TResult extends NextResult>(
   budgets: BudgetService,
   userId: string,
   action: CommunityBudgetAction,
+  procedure: { path: string; type: string },
   next: () => Promise<TResult>,
 ): Promise<TResult> => {
   const claim = await budgets.claim(userId, action);
+  if (!claim.claimed) {
+    // The one place a refusal is known together with its action, and reached
+    // once per call — so one refused call is one line (SCRUM-793). `userId`
+    // is deliberately not passed; see `rateLimitLog.ts`.
+    logRateLimited({ path: procedure.path, type: procedure.type, action });
+  }
   try {
-    return await runWithClaim(claim, async () => {
+    return await runWithClaim(claim, action, async () => {
       const result = await next();
       if (!result.ok) {
         throw result.error;
@@ -173,21 +225,56 @@ const enforceBudget = async <TResult extends NextResult>(
  * all three tiers extend `protectedRouter`, so anonymous traffic never reaches
  * the budget table.
  *
+ * **They take the input schema, and parse it before claiming (SCRUM-802).**
+ * tRPC runs `.input()` and `.use()` in the order they are chained, so
+ * `budgetedMember(action).input(schema)` claimed first — and a request Zod
+ * refused had already spent a slot, which a student who fixed a typo found
+ * when their tenth post of the hour came back 429. Taking the schema here makes
+ * the order a property of the builder rather than of each call site. **Do not
+ * chain a further `.input()` onto the result**: tRPC would merge it, but parse
+ * it after the claim, which is the bug this fixes. The claim still precedes
+ * the handler, and so every database write. Why a free validation probe is
+ * acceptable is in `budgetEnforcement.ts`.
+ *
  * **The two differ only in which tier they call `.use()` on**, and that is not
  * stylistic. Factoring the builder out behind a generic parameter widens
  * `ctx.actor` back to `CommunityActor`, because a generic body resolves `.use()`
  * against its constraint — which would quietly undo the member tier's whole
  * purpose and make `ctx.community.votes.vote(ctx.actor, …)` stop compiling.
+ * (The schema's generic is safe for that reason: it constrains the input, and
+ * the tier is still named concretely.)
  */
-export const budgetedStudent = (action: CommunityBudgetAction) =>
-  communityStudentProcedure.use(({ ctx, next }) =>
-    enforceBudget(ctx.community.budgets, ctx.actor.userId, action, next),
-  );
+export const budgetedStudent = <TInput extends z.ZodType>(
+  action: CommunityBudgetAction,
+  input: TInput,
+) =>
+  communityStudentProcedure
+    .input(input)
+    .use(({ ctx, next, path, type }) =>
+      enforceBudget(
+        ctx.community.budgets,
+        ctx.actor.userId,
+        action,
+        { path, type },
+        next,
+      ),
+    );
 
-export const budgetedMember = (action: CommunityBudgetAction) =>
-  communityMemberProcedure.use(({ ctx, next }) =>
-    enforceBudget(ctx.community.budgets, ctx.actor.userId, action, next),
-  );
+export const budgetedMember = <TInput extends z.ZodType>(
+  action: CommunityBudgetAction,
+  input: TInput,
+) =>
+  communityMemberProcedure
+    .input(input)
+    .use(({ ctx, next, path, type }) =>
+      enforceBudget(
+        ctx.community.budgets,
+        ctx.actor.userId,
+        action,
+        { path, type },
+        next,
+      ),
+    );
 
 /**
  * Runs a service call, translating domain errors at the boundary.

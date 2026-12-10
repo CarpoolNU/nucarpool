@@ -13,6 +13,7 @@ import useIsMobile from "../../utils/useIsMobile";
 import { readFeedView, searchSubmitHref } from "./feedView";
 import type { ListFooterState } from "./listFooterState";
 import { readableError } from "./readableError";
+import { useScrollMemory } from "./scrollMemory";
 
 /** The query parameter the box reads and writes. `feedView.ts` owns the rest. */
 const SEARCH_FIELD = "q";
@@ -95,16 +96,29 @@ export const SearchBox = () => {
  */
 export const CommunityShell = ({
   children,
+  restoreScrollWhen = false,
 }: {
   /** Optional, so a page can render the frame while its first query resolves. */
   children?: ReactNode;
+  /**
+   * True once the page's list is on screen at full length, which is when Back
+   * can put the column where the reader left it (SCRUM-798). Leave it unset
+   * and the page always opens at the top. The position is still saved when
+   * the page is left. See `useScrollMemory` for why the timing matters.
+   */
+  restoreScrollWhen?: boolean;
 }) => {
   const isMobile = useIsMobile();
+  // This column, not the window, is what scrolls, so the browser's and
+  // Next's scroll restoration never see it move.
+  const column = useRef<HTMLDivElement>(null);
+  useScrollMemory(column, restoreScrollWhen);
 
   return (
     <div className="font-lato flex h-full flex-col bg-white text-gray-900">
       <Header community />
       <div
+        ref={column}
         className="min-h-0 flex-1 overflow-y-auto"
         style={isMobile ? { paddingBottom: MOBILE_NAV_SPACE } : undefined}
       >
@@ -252,6 +266,49 @@ export const EmptyState = ({
 );
 
 /**
+ * A whole-page read that failed for a reason other than the content being
+ * gone, with the control that asks again.
+ *
+ * **Not an `EmptyState`**, which is the shape of an answer. This is the
+ * absence of one, and the next thing to do is retry rather than leave
+ * (SCRUM-792). `aria-disabled` rather than `disabled` while the retry is in
+ * flight, for the focus reason `ListFooter` gives.
+ */
+export const LoadFailed = ({
+  heading,
+  message,
+  busy,
+  onRetry,
+}: {
+  heading: string;
+  message: string | null;
+  busy: boolean;
+  onRetry: () => void;
+}) => (
+  <div className="py-12 text-center">
+    <p className="font-montserrat text-base font-bold text-gray-900">
+      {heading}
+    </p>
+    {message ? <p className="mt-1 text-sm text-gray-500">{message}</p> : null}
+    <button
+      type="button"
+      onClick={() => {
+        if (!busy) onRetry();
+      }}
+      aria-disabled={busy}
+      aria-busy={busy}
+      className={`font-montserrat focus-visible:outline-northeastern-red mt-4 rounded-md border px-6 py-2 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+        busy
+          ? "cursor-wait border-gray-200 text-gray-400"
+          : "hover:border-northeastern-red hover:text-northeastern-red border-gray-300 text-gray-700"
+      }`}
+    >
+      {busy ? "Loading…" : "Try again"}
+    </button>
+  </div>
+);
+
+/**
  * The bottom of a keyset-paged list.
  *
  * **Renders only the two kinds that belong at the end of a list** — the
@@ -334,7 +391,7 @@ export const ListFooter = ({
         // stop on the way down the page.
         tabIndex={-1}
         role="status"
-        className="mt-8 text-center text-xs text-gray-400 focus:outline-none"
+        className="mt-8 text-center text-xs text-gray-500 focus:outline-none"
       >
         {endNote}
       </p>

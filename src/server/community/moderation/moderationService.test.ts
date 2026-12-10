@@ -12,7 +12,9 @@ import { FakeCommentRepository } from "../testing/fakeCommentRepository";
 import { FakePostRepository } from "../testing/fakeContentRepositories";
 import { FakeProfileRepository } from "../testing/fakeProfileRepository";
 import { FakeReportRepository } from "../testing/fakeReportRepository";
+import { FakeReviewTransactions } from "../testing/fakeReviewTransactions";
 import { REVIEW_NOTE_MAX_LENGTH } from "./domain/reportLimits";
+import type { ReviewScope } from "./ports";
 import type { QueuedReport, ReportReason } from "./public";
 import { ModerationService, ReportService } from "./service";
 
@@ -65,15 +67,22 @@ const build = async () => {
   const reportService = new ReportService(
     reports,
     contentTargets,
-    contentTargets,
+    new FakeReviewTransactions({ reports, posts, comments, host }),
     host,
   );
-  const service = new ModerationService(
-    reports,
-    contentTargets,
-    asProfileReader(profileRepo),
-    host,
-  );
+  /**
+   * The service over the same fakes, with part of each review's transaction
+   * scope replaced — how the fault-injection tests make one write fail.
+   */
+  const serviceWith = (wrap?: (scope: ReviewScope) => ReviewScope) =>
+    new ModerationService(
+      reports,
+      asProfileReader(profileRepo),
+      contentTargets,
+      host,
+      new FakeReviewTransactions({ reports, posts, comments, host }, wrap),
+    );
+  const service = serviceWith();
 
   await reportService.create(REPORTER, {
     targetType: "POST",
@@ -109,6 +118,7 @@ const build = async () => {
     reports,
     host,
     service,
+    serviceWith,
     reportService,
     file,
     post,
@@ -430,19 +440,23 @@ describe("ModerationService.queue", () => {
 
   it("has already written the audit when the handle lookup throws", async () => {
     const { reports, host } = await build();
+    const posts = new FakePostRepository();
     const failing = new ModerationService(
       reports,
-      new ContentTargets(
-        new FakePostRepository(),
-        new FakeCommentRepository(new FakePostRepository()),
-      ),
       {
         findManyByUserIds: async () => {
           throw new Error("profile store down");
         },
         findByHandleNormalized: async () => null,
       },
+      new ContentTargets(posts, new FakeCommentRepository(posts)),
       host,
+      new FakeReviewTransactions({
+        reports,
+        posts,
+        comments: new FakeCommentRepository(posts),
+        host,
+      }),
     );
 
     await expect(failing.queue(MODERATOR)).rejects.toThrow(
@@ -472,6 +486,77 @@ describe("ModerationService.queue", () => {
     await expect(service.queue(STUDENT)).rejects.toThrow();
 
     expect(host.auditEntries).toHaveLength(0);
+  });
+
+  it("places each report in its thread: a post in its own, a reply in its parent's, hidden or not", async () => {
+    const { service, comments, reports, postId } = await build();
+    const comment = (await comments.insert({
+      postId,
+      authorId: AUTHOR.userId,
+      content: "Rude remark.",
+      dateCreated: AT("2026-02-03T00:00:00.000Z"),
+    }))!;
+    // Hidden, as the threshold or a moderator would leave it: the reply a
+    // moderator most needs to find is the one the thread no longer shows.
+    await comments.hide(comment.id, AT("2026-02-04T00:00:00.000Z"));
+    await reports.upsert({
+      reporterId: R2.userId,
+      reportedUserId: AUTHOR.userId,
+      targetType: "COMMENT",
+      targetId: comment.id,
+      reason: "HARASSMENT",
+      message: null,
+      contentSnapshot: comment.content,
+      dateCreated: AT("2026-10-10T00:00:00.000Z"),
+    });
+    // A reply whose row is not there at all.
+    await reports.upsert({
+      reporterId: R3.userId,
+      reportedUserId: AUTHOR.userId,
+      targetType: "COMMENT",
+      targetId: "comment-with-no-row",
+      reason: "SPAM",
+      message: null,
+      contentSnapshot: null,
+      dateCreated: AT("2026-10-11T00:00:00.000Z"),
+    });
+
+    const page = await service.queue(MODERATOR);
+
+    expect(
+      page.reports.map((r) => [r.targetType, r.targetId, r.postId]),
+    ).toEqual([
+      ["COMMENT", "comment-with-no-row", null],
+      ["COMMENT", comment.id, postId],
+      ["POST", postId, postId],
+    ]);
+  });
+
+  it("counts the open reports on each target across the queue, not just the page", async () => {
+    const { service, reports, file, reportId } = await build();
+    await file(R2.userId, AT("2026-10-20T00:00:00.000Z"));
+    await file(R3.userId, AT("2026-10-21T00:00:00.000Z"));
+    await file(R2.userId, AT("2026-10-22T00:00:00.000Z"), "post-elsewhere");
+
+    const first = await service.queue(MODERATOR, { limit: 1 });
+    expect(first.reports.map((r) => r.openReportCount)).toEqual([1]);
+
+    const second = await service.queue(MODERATOR, {
+      limit: 1,
+      cursor: first.nextCursor!,
+    });
+    // Three reports on the post, though this page shows one of them.
+    expect(second.reports.map((r) => r.openReportCount)).toEqual([3]);
+
+    // A resolved report stops counting, on its own card too.
+    await reports.resolve({
+      reportId,
+      status: "DISMISSED",
+      reviewedById: MODERATOR.userId,
+      reviewNote: null,
+    });
+    const dismissed = await service.queue(MODERATOR, { status: "DISMISSED" });
+    expect(dismissed.reports.map((r) => r.openReportCount)).toEqual([2]);
   });
 
   it("shows an unknown handle rather than failing when the reported user has no profile", async () => {
@@ -941,8 +1026,9 @@ describe("ModerationService.review restoring an automatically hidden target", ()
     // **Not an ordinary state.** A HIDE resolves every sibling and
     // `ReportService.create` refuses a hidden target, so no open report can sit
     // on a moderator-hidden target except through a race. The fixture goes
-    // around the service with `file` to build it; the interleaving test below
-    // is what shows it arising.
+    // around the service with `file` to build it. Under the target lock even the
+    // race cannot produce it any more; `reportResolution.db.test.ts` forces
+    // both orders of a DISMISS against a HIDE on one auto-hidden target.
     await file("user-9", AT("2026-10-09T13:00:00.000Z"));
     const lateReportId = (await service.queue(MODERATOR)).reports[0]!.id;
 
@@ -991,147 +1077,6 @@ describe("ModerationService.review restoring an automatically hidden target", ()
     expect(before).toBeNull();
     expect(posts.rowFor(postId).hiddenAt).toBeNull();
     expect(await posts.findVisibleById(postId, [])).not.toBeNull();
-  });
-
-  // The interleaving the REVIEWED guard exists for, and the only way to reach
-  // it: the guard has no sequential job, since a moderator hide leaves no open
-  // report behind and the service refuses new ones on a hidden target.
-  it("re-hides when a moderator's hide lands between the counts read and the restore", async () => {
-    const { service, reportService, posts, reports, host, postId, reportId } =
-      await build();
-    await fileThree(reportService, postId);
-    const [, second] = reports.rows;
-    expect(posts.rowFor(postId).hiddenAt).not.toBeNull();
-
-    // Moderator B's `resolve` for a different report commits after A's counts
-    // read answered "no REVIEWED report", and before A's restore. B's own hide
-    // finds the target already down and moves nothing, so only A's compensation
-    // can put the decision back.
-    const counted = reports.countsFor.bind(reports);
-    let reads = 0;
-    reports.countsFor = async (targetType, targetId) => {
-      const counts = await counted(targetType, targetId);
-      reads += 1;
-      if (reads === 1) {
-        await reports.resolve({
-          reportId: second!.id,
-          status: "REVIEWED",
-          reviewedById: OTHER_MODERATOR.userId,
-          reviewNote: null,
-        });
-      }
-      return counts;
-    };
-
-    const result = await service.review(MODERATOR, {
-      reportId,
-      action: "DISMISS",
-    });
-
-    expect(reads).toBe(2);
-    expect(result.targetRestored).toBe(false);
-    expect(await posts.findVisibleById(postId, [])).toBeNull();
-    expect(posts.rowFor(postId).hiddenAt).not.toBeNull();
-    expect(host.auditEntries.at(-1)!.metadata).toMatchObject({
-      targetRestored: false,
-    });
-  });
-
-  it("keeps a moderator's hide that lands after the restore", async () => {
-    const { service, reportService, posts, reports, postId, reportId } =
-      await build();
-    await fileThree(reportService, postId);
-    const [, second] = reports.rows;
-
-    // The other order: B's resolve and hide land right after A's restore. B's
-    // hide finds a visible row and wins, and A's re-read then re-hides a row
-    // that is already down, which must move nothing.
-    const restore = posts.unhide.bind(posts);
-    posts.unhide = async (id) => {
-      const moved = await restore(id);
-      await reports.resolve({
-        reportId: second!.id,
-        status: "REVIEWED",
-        reviewedById: OTHER_MODERATOR.userId,
-        reviewNote: null,
-      });
-      await posts.hide(id, AT("2026-10-09T12:30:00.000Z"));
-      return moved;
-    };
-
-    const result = await service.review(MODERATOR, {
-      reportId,
-      action: "DISMISS",
-    });
-
-    // The re-read sees REVIEWED and re-hides, which finds B's hide in place
-    // and moves nothing: the target is down either way, B's decision stands.
-    // This pins the idempotent no-op and the reported outcome; it is the
-    // interleaving test above that proves the compensation is needed.
-    expect(result.targetRestored).toBe(false);
-    expect(await posts.findVisibleById(postId, [])).toBeNull();
-    expect(posts.rowFor(postId).hiddenAt).toEqual(
-      AT("2026-10-09T12:30:00.000Z"),
-    );
-  });
-
-  // The compensation is a write after a committed restore, so it can fail with
-  // nothing left to undo it: the moderator's decision is reversed, and the
-  // only thing that can still be made true is the record of it.
-  it("audits the reversal, and rethrows, when the compensating hide fails", async () => {
-    const { service, reportService, posts, reports, host, postId, reportId } =
-      await build();
-    await fileThree(reportService, postId);
-    const [, second] = reports.rows;
-
-    const counted = reports.countsFor.bind(reports);
-    let reads = 0;
-    reports.countsFor = async (targetType, targetId) => {
-      const counts = await counted(targetType, targetId);
-      reads += 1;
-      if (reads === 1) {
-        await reports.resolve({
-          reportId: second!.id,
-          status: "REVIEWED",
-          reviewedById: OTHER_MODERATOR.userId,
-          reviewNote: null,
-        });
-      }
-      return counts;
-    };
-    posts.hide = async () => {
-      throw new Error("database unavailable");
-    };
-
-    await expect(
-      service.review(MODERATOR, { reportId, action: "DISMISS" }),
-    ).rejects.toThrow("database unavailable");
-
-    // The content is visible: the restore committed and the re-hide did not.
-    expect(await posts.findVisibleById(postId, [])).not.toBeNull();
-    // And the reversal is on the record, marked so an auditor can tell it from
-    // an ordinary restore.
-    expect(host.auditEntries.at(-1)).toMatchObject({
-      moderatorId: MODERATOR.userId,
-      action: "community.moderation.review",
-      targetId: reportId,
-    });
-    expect(host.auditEntries.at(-1)!.metadata).toMatchObject({
-      decision: "DISMISS",
-      outcome: "DISMISSED",
-      targetRestored: true,
-      compensationFailed: true,
-    });
-  });
-
-  it("audits compensationFailed false on an ordinary review", async () => {
-    const { service, host, reportId } = await build();
-
-    await service.review(MODERATOR, { reportId, action: "DISMISS" });
-
-    expect(host.auditEntries.at(-1)!.metadata).toMatchObject({
-      compensationFailed: false,
-    });
   });
 
   // The test that makes the change worth having: without the restore the veto
@@ -1224,6 +1169,225 @@ describe("ModerationService.review restoring an automatically hidden target", ()
       targetHidden: true,
       targetRestored: false,
     });
+  });
+});
+
+/**
+ * `inner` with some members replaced, and every other member still bound to
+ * `inner` — so a fake can be made to fail at exactly one call.
+ */
+const overriding = <T extends object>(inner: T, overrides: Partial<T>): T =>
+  new Proxy(inner, {
+    get: (target, key) => {
+      if (key in overrides) {
+        return overrides[key as keyof T];
+      }
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+/**
+ * A review is one transaction (SCRUM-791): a fault at any write leaves
+ * nothing behind, and the moderator's retry goes through.
+ *
+ * Each fault is injected *after* the faulting write has landed where the
+ * write itself allows it — a hide that sets `hiddenAt` and then throws, as a
+ * connection dropped before the acknowledgement would — so the test proves
+ * the write was rolled back, not merely never made. `FakeReviewTransactions`
+ * does the rolling back here; `reportResolution.db.test.ts` proves MySQL does
+ * the same.
+ */
+describe("ModerationService.review as one transaction", () => {
+  const decisionsIn = (host: FakeCommunityHost) =>
+    host.auditEntries.filter(
+      (entry) =>
+        entry.action === "community.moderation.review" &&
+        entry.metadata?.outcome !== "ALREADY_RESOLVED",
+    );
+
+  it("leaves the report open, the content up and nothing audited when the hide fails after writing, and a retry succeeds", async () => {
+    const {
+      service,
+      serviceWith,
+      posts,
+      reports,
+      host,
+      file,
+      postId,
+      reportId,
+    } = await build();
+    await file(R2.userId, AT("2026-10-01T00:00:00.000Z"));
+    const failing = serviceWith((scope) => ({
+      ...scope,
+      hider: overriding(scope.hider, {
+        hide: async (type, id, hiddenAt) => {
+          await scope.hider.hide(type, id, hiddenAt);
+          throw new Error("connection lost");
+        },
+      }),
+    }));
+
+    await expect(
+      failing.review(MODERATOR, { reportId, action: "HIDE" }),
+    ).rejects.toThrow("connection lost");
+
+    expect(reports.rows.map((row) => row.status)).toEqual(["OPEN", "OPEN"]);
+    expect(reports.rows[0]!.reviewedById).toBeNull();
+    expect(posts.rowFor(postId).hiddenAt).toBeNull();
+    expect(decisionsIn(host)).toEqual([]);
+
+    // Not ALREADY_RESOLVED: nothing was resolved.
+    const retried = await service.review(MODERATOR, {
+      reportId,
+      action: "HIDE",
+    });
+
+    expect(retried).toMatchObject({ status: "REVIEWED", targetHidden: true });
+    expect(reports.rows.map((row) => row.status)).toEqual([
+      "REVIEWED",
+      "REVIEWED",
+    ]);
+    expect(decisionsIn(host)).toHaveLength(1);
+  });
+
+  it("rolls the resolution and the hide back when the sibling sweep fails", async () => {
+    const { serviceWith, posts, reports, host, file, postId, reportId } =
+      await build();
+    await file(R2.userId, AT("2026-10-01T00:00:00.000Z"));
+    const failing = serviceWith((scope) => ({
+      ...scope,
+      reports: overriding(scope.reports, {
+        resolveSiblings: async () => {
+          throw new Error("lock wait timeout");
+        },
+      }),
+    }));
+
+    await expect(
+      failing.review(MODERATOR, { reportId, action: "HIDE" }),
+    ).rejects.toThrow("lock wait timeout");
+
+    expect(reports.rows.map((row) => row.status)).toEqual(["OPEN", "OPEN"]);
+    expect(posts.rowFor(postId).hiddenAt).toBeNull();
+    expect(decisionsIn(host)).toEqual([]);
+  });
+
+  it("rolls the whole review back when the audit write fails, so no decision stands unrecorded", async () => {
+    const { serviceWith, posts, reports, host, postId, reportId } =
+      await build();
+    const failing = serviceWith((scope) => ({
+      ...scope,
+      audit: {
+        recordModeratorAction: async () => {
+          throw new Error("audit log unavailable");
+        },
+      },
+    }));
+
+    await expect(
+      failing.review(MODERATOR, { reportId, action: "HIDE" }),
+    ).rejects.toThrow("audit log unavailable");
+
+    expect(reports.rows[0]!.status).toBe("OPEN");
+    expect(posts.rowFor(postId).hiddenAt).toBeNull();
+    expect(host.auditEntries).toEqual([]);
+  });
+
+  it("leaves the report open and the target hidden when a dismissal's restore fails after writing, and a retry restores it", async () => {
+    const {
+      service,
+      serviceWith,
+      reportService,
+      posts,
+      reports,
+      host,
+      postId,
+      reportId,
+    } = await build();
+    for (const reporter of [R2, R3]) {
+      await reportService.create(reporter, {
+        targetType: "POST",
+        targetId: postId,
+        reason: "SPAM",
+      });
+    }
+    const hiddenAt = posts.rowFor(postId).hiddenAt;
+    expect(hiddenAt).not.toBeNull();
+    const failing = serviceWith((scope) => ({
+      ...scope,
+      hider: overriding(scope.hider, {
+        restore: async (type, id) => {
+          await scope.hider.restore(type, id);
+          throw new Error("connection lost");
+        },
+      }),
+    }));
+
+    await expect(
+      failing.review(MODERATOR, { reportId, action: "DISMISS" }),
+    ).rejects.toThrow("connection lost");
+
+    expect(reports.rows[0]!.status).toBe("OPEN");
+    expect(posts.rowFor(postId).hiddenAt).toEqual(hiddenAt);
+    expect(decisionsIn(host)).toEqual([]);
+
+    const retried = await service.review(MODERATOR, {
+      reportId,
+      action: "DISMISS",
+    });
+
+    expect(retried).toMatchObject({
+      status: "DISMISSED",
+      targetRestored: true,
+    });
+    expect(posts.rowFor(postId).hiddenAt).toBeNull();
+  });
+
+  it("keeps the loser's ALREADY_RESOLVED entry, which it commits before refusing", async () => {
+    const { service, host, reportId } = await build();
+    await service.review(MODERATOR, { reportId, action: "DISMISS" });
+
+    await expect(
+      service.review(OTHER_MODERATOR, { reportId, action: "HIDE" }),
+    ).rejects.toBeInstanceOf(AlreadyResolvedError);
+
+    expect(host.auditEntries.at(-1)).toMatchObject({
+      moderatorId: OTHER_MODERATOR.userId,
+      metadata: { outcome: "ALREADY_RESOLVED" },
+    });
+  });
+
+  it("locks the target's reports before it writes anything", async () => {
+    const { serviceWith, postId, reportId } = await build();
+    const calls: string[] = [];
+    const recorded = serviceWith((scope) => ({
+      ...scope,
+      reports: new Proxy(scope.reports, {
+        get: (target, key) => {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== "function") {
+            return value;
+          }
+          return (...args: unknown[]) => {
+            calls.push(
+              key === "lockTarget"
+                ? `lockTarget:${String(args[1])}`
+                : String(key),
+            );
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }),
+    }));
+
+    await recorded.review(MODERATOR, { reportId, action: "HIDE" });
+
+    expect(calls).toEqual([
+      `lockTarget:${postId}`,
+      "resolve",
+      "resolveSiblings",
+    ]);
   });
 });
 
@@ -1325,11 +1489,38 @@ describe("ModerationService.identify", () => {
     });
   });
 
+  it("records that a moderator is identifying a report they filed themselves", async () => {
+    const { service, reportService, reports, host, postId } = await build();
+    await reportService.create(MODERATOR, {
+      targetType: "POST",
+      targetId: postId,
+      reason: "SPAM",
+    });
+    const own = reports.rows.find((r) => r.reporterId === MODERATOR.userId)!;
+
+    await service.identify(MODERATOR, { reportId: own.id });
+
+    const justification = host.auditEntries.find(
+      (entry) => entry.targetId === own.id,
+    );
+    expect(justification?.metadata).toMatchObject({ selfFiled: true });
+  });
+
+  it("records selfFiled false when identifying a report someone else filed", async () => {
+    const { service, host, reportId } = await build();
+
+    await service.identify(MODERATOR, { reportId });
+
+    const justification = host.auditEntries.find(
+      (entry) => entry.targetId === reportId,
+    );
+    expect(justification?.metadata).toMatchObject({ selfFiled: false });
+  });
+
   it("writes the justification before the host is reached", async () => {
     const host = new RefusingHost();
     const posts = new FakePostRepository();
     const comments = new FakeCommentRepository(posts);
-    const contentTargets = new ContentTargets(posts, comments);
     const reports = new FakeReportRepository();
     const profileRepo = new FakeProfileRepository();
     const post = await posts.insert({
@@ -1351,9 +1542,10 @@ describe("ModerationService.identify", () => {
     });
     const service = new ModerationService(
       reports,
-      contentTargets,
       asProfileReader(profileRepo),
+      new ContentTargets(posts, comments),
       host,
+      new FakeReviewTransactions({ reports, posts, comments, host }),
     );
     const reportId = reports.rows[0]!.id;
 

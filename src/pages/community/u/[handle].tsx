@@ -33,10 +33,17 @@ import {
   CommunityShell,
   EmptyState,
   ListFooter,
+  LoadFailed,
 } from "../../../components/community/shell";
 import { listFooterState } from "../../../components/community/listFooterState";
-import { readableError } from "../../../components/community/readableError";
-import { HandleGate } from "../../../components/community/handleGate";
+import {
+  isNotFound,
+  readableError,
+} from "../../../components/community/readableError";
+import {
+  HandleGate,
+  MembershipLoadFailed,
+} from "../../../components/community/handleGate";
 import { PostRow } from "../../../components/community/postRow";
 import {
   memberSinceLabel,
@@ -63,15 +70,16 @@ const Profile = () => {
 
   const profile = trpc.community.profiles.byHandle.useQuery(
     { handle: handle ?? "" },
-    // **`retry: false`.** The error this page expects is NOT_FOUND, the one
-    // refusal rendered below, and a second attempt gets the same answer.
-    { enabled, retry: false },
+    // No `retry` here. This used to set `retry: false` on the grounds that
+    // NOT_FOUND gets the same answer twice — but the app's policy already
+    // declines to retry NOT_FOUND, so all the flag did was give up on a
+    // dropped connection after one attempt (SCRUM-792).
+    { enabled },
   );
   const posts = trpc.community.profiles.posts.useInfiniteQuery(
     { handle: handle ?? "" },
     {
       enabled,
-      retry: false,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
       ...communityQueryOptions,
     },
@@ -81,15 +89,21 @@ const Profile = () => {
     return <CommunityShell />;
   }
 
-  if (me.isLoading) {
+  // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
+  // failed one is not a reason to ask a member for a handle (SCRUM-810).
+  if (me.data === undefined) {
     return (
       <CommunityShell>
-        <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        {me.isError ? (
+          <MembershipLoadFailed me={me} />
+        ) : (
+          <p className="py-12 text-center text-sm text-gray-500">Loading…</p>
+        )}
       </CommunityShell>
     );
   }
 
-  if (!isMember) {
+  if (me.data === null) {
     return (
       <CommunityShell>
         <h1 className="font-montserrat text-lg font-bold">Profiles</h1>
@@ -117,6 +131,23 @@ const Profile = () => {
   // what decides, because it is the one that resolves the handle; the post
   // list refuses on exactly the same grounds and would say exactly the same
   // thing.
+  //
+  // **A failure that is not NOT_FOUND is not a refusal.** A 500 or a dropped
+  // connection says nothing about the handle, and "No one is posting under
+  // that handle" over one is a false statement about a person (SCRUM-792).
+  if (profile.error && !isNotFound(profile.error)) {
+    return (
+      <CommunityShell>
+        <LoadFailed
+          heading="Couldn't load this profile"
+          message={readableError(profile.error.message)}
+          busy={profile.isFetching}
+          onRetry={() => profile.refetch()}
+        />
+      </CommunityShell>
+    );
+  }
+
   if (profile.error) {
     return (
       <CommunityShell>
@@ -156,7 +187,10 @@ const Profile = () => {
   const isSelf = me.data?.handle === profile.data.handle;
 
   return (
-    <CommunityShell>
+    // Back from a thread puts the posts where the reader left them
+    // (SCRUM-821). Only this return opts in: every one above it is a state
+    // with no list to scroll.
+    <CommunityShell restoreScrollWhen={footer.kind !== "loading"}>
       <Link href="/community" className="text-sm text-gray-500 hover:underline">
         Back to the community
       </Link>

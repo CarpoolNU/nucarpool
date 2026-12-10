@@ -1,5 +1,10 @@
 import { HandleInvalidError } from "../../shared/errors";
-import { HANDLE_MAX_LENGTH, parseHandle } from "./handle";
+import {
+  HANDLE_MAX_LENGTH,
+  MISSING_PROFILE_HANDLE,
+  normalizeHandle,
+  parseHandle,
+} from "./handle";
 
 describe("parseHandle", () => {
   it("preserves display casing and lowercases the normalized form", () => {
@@ -54,4 +59,65 @@ describe("parseHandle", () => {
   it("accepts an interior underscore and digits", () => {
     expect(parseHandle("husky_42").normalized).toBe("husky_42");
   });
+
+  it("reserves the label the UI shows for a missing profile", () => {
+    // SCRUM-799: if a member could hold this, a report the queue labels
+    // "unknown" could be pinned on them.
+    expect(MISSING_PROFILE_HANDLE).toBe("unknown");
+    expect(() => parseHandle("unknown")).toThrow(/reserved/i);
+    expect(() => parseHandle("Unknown")).toThrow(/reserved/i);
+  });
+
+  describe("role words inside a handle", () => {
+    it.each([
+      ["a trailing digit", "Moderator1", "moderator"],
+      ["two role words", "admin_official", "admin"],
+      ["the platform name and a suffix", "NUCarpool_Team", "nucarpool"],
+      ["a role word at the end", "campus_staff", "staff"],
+      ["a role word between digits", "2mod4u", "mod"],
+      ["the university name", "Northeastern_Rides", "northeastern"],
+      ["a support account", "support_desk", "support"],
+      ["a full title", "Administrator_99", "administrator"],
+    ])("refuses %s (%s), naming the word", (_label, input, word) => {
+      expect(() => parseHandle(input)).toThrow(HandleInvalidError);
+      expect(() => parseHandle(input)).toThrow(`"${word}"`);
+    });
+
+    it.each([
+      // `mod` and `staff` as substrings of ordinary words: a token rule, not a
+      // substring rule, is what lets these through.
+      "modern_art",
+      "Staffordshire",
+      "admiral_42",
+      "officially_late",
+      // Words that are reserved whole but are not role words, so a handle
+      // merely containing one is fine.
+      "help_me",
+      "neu_2027",
+      "system_of_a_carpool",
+    ])("accepts %s", (input) => {
+      expect(() => parseHandle(input)).not.toThrow();
+    });
+  });
+});
+
+describe("normalizeHandle", () => {
+  it("normalizes exactly as parseHandle does", () => {
+    expect(normalizeHandle("HuskyCommuter")).toEqual(
+      parseHandle("HuskyCommuter"),
+    );
+  });
+
+  it("applies the shape rules", () => {
+    expect(() => normalizeHandle("no spaces")).toThrow(HandleInvalidError);
+  });
+
+  it.each(["Moderator1", "admin", MISSING_PROFILE_HANDLE])(
+    "does not apply the reservation policy to %s",
+    (input) => {
+      // The lookup path. A handle claimed before its word was reserved still
+      // belongs to someone, so looking it up must not refuse it.
+      expect(normalizeHandle(input).normalized).toBe(input.toLowerCase());
+    },
+  );
 });

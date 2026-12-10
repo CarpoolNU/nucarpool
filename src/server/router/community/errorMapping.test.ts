@@ -9,6 +9,7 @@ import {
   NotModeratorError,
   RateLimitedError,
 } from "../../community/shared/errors";
+import { BUDGET_RULES, DAY_MS, HOUR_MS } from "../../community/budget/policy";
 import { DOMAIN_ERROR_CODES, toTRPCError } from "./errorMapping";
 
 describe("toTRPCError", () => {
@@ -60,16 +61,28 @@ describe("toTRPCError", () => {
     );
   });
 
-  it("maps a rate-limited refusal to TOO_MANY_REQUESTS", () => {
-    expect(() => toTRPCError(new RateLimitedError())).toThrow(
-      expect.objectContaining({ code: "TOO_MANY_REQUESTS" }),
-    );
+  it("maps only input-shape rules to BAD_REQUEST", () => {
+    // `isInputRefusal` refunds every BAD_REQUEST (SCRUM-802), on the grounds
+    // that these rules are static and public, so a free probe of them
+    // discloses nothing. Mapping a code here that answers a question about
+    // stored data — whether a handle is taken, whether a post is there — would
+    // make probing it free, the channel `HANDLE_CLAIM`'s limit exists to bound.
+    // Adding a code to this list is that decision; make it on purpose.
+    const badRequest = Object.entries(DOMAIN_ERROR_CODES)
+      .filter(([, code]) => code === "BAD_REQUEST")
+      .map(([domainCode]) => domainCode)
+      .sort();
+    expect(badRequest).toEqual([
+      "HANDLE_INVALID",
+      "TEXT_EMPTY",
+      "TEXT_TOO_LONG",
+    ]);
   });
 
-  it("names no limit and no reset time in the message", () => {
-    // A limit disclosed is a limit designed around. See the spec, §9.2.
-    const message = new RateLimitedError().message;
-    expect(message).not.toMatch(/\d/);
+  it("maps a rate-limited refusal to TOO_MANY_REQUESTS", () => {
+    expect(() => toTRPCError(new RateLimitedError(HOUR_MS))).toThrow(
+      expect.objectContaining({ code: "TOO_MANY_REQUESTS" }),
+    );
   });
 
   it("maps a non-moderator refusal to FORBIDDEN", () => {
@@ -97,6 +110,43 @@ describe("toTRPCError", () => {
       const message = new DuplicateContentError(kind).message;
       expect(message).toMatch(/already/i);
       expect(message).not.toMatch(/\d/);
+    }
+  });
+});
+
+describe("RateLimitedError", () => {
+  // Written out rather than built from the constants, so a change to the
+  // wording or to how the window is rounded fails here instead of passing by
+  // construction (SCRUM-810).
+  it("says how long to wait for an hourly budget", () => {
+    expect(new RateLimitedError(HOUR_MS).message).toBe(
+      "You're doing that too often. Try again in an hour.",
+    );
+  });
+
+  it("says how long to wait for a daily budget, such as a handle claim", () => {
+    expect(new RateLimitedError(DAY_MS).message).toBe(
+      "You're doing that too often. Try again in 24 hours.",
+    );
+  });
+
+  it("rounds a window up to whole hours, so the wait it names is never short", () => {
+    // Waiting one full window always lands in a later bucket, so naming the
+    // window is a true upper bound. Rounding down would not be.
+    expect(new RateLimitedError(30 * 60 * 1000).message).toBe(
+      "You're doing that too often. Try again in an hour.",
+    );
+    expect(new RateLimitedError(HOUR_MS + 1).message).toBe(
+      "You're doing that too often. Try again in 2 hours.",
+    );
+  });
+
+  it("names no action's limit", () => {
+    // A limit disclosed is a limit designed around (spec §9.2). The window is
+    // now said, the count still is not.
+    for (const rule of Object.values(BUDGET_RULES)) {
+      const message = new RateLimitedError(rule.windowMs).message;
+      expect(message).not.toMatch(new RegExp(`\\b${rule.limit}\\b`));
     }
   });
 });

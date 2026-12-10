@@ -106,6 +106,9 @@ const mockRouter = {
   isReady: true,
   push: jest.fn(),
   replace: jest.fn(),
+  // `CommunityShell` subscribes to `routeChangeStart` to save its scroll
+  // position (SCRUM-798). Inert here: no case navigates.
+  events: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
 };
 jest.mock("next/router", () => ({ useRouter: () => mockRouter }));
 
@@ -128,6 +131,7 @@ const post = (overrides: Partial<PublicPost> = {}): PublicPost => ({
   title: "Rides to Kendall on Mondays",
   content: "Leaving Huntington at 8.",
   categorySlug: "rides",
+  categoryName: "Rides",
   author: { handle: "avery" },
   voteCount: 3,
   commentCount: 0,
@@ -158,6 +162,8 @@ const report = (contentSnapshot: string) => ({
   reportedHandle: "QuietOtter",
   dateCreated: new Date("2026-11-20T15:00:00Z"),
   urgent: false,
+  postId: "post-1",
+  openReportCount: 1,
 });
 
 beforeEach(() => {
@@ -256,8 +262,12 @@ describe("the Community feed across a write made on another page", () => {
 
     await remount(<FeedPage />, fns.list, STALE_TITLE);
 
+    // The voted state is `aria-pressed`, not the name (SCRUM-795).
     expect(
-      await screen.findByRole("button", { name: "Remove your upvote" }),
+      await screen.findByRole("button", {
+        name: "Upvote, 4 votes",
+        pressed: true,
+      }),
     ).toHaveTextContent("4");
   });
 });

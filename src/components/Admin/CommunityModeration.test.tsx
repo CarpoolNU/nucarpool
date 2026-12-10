@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import CommunityModeration from "./CommunityModeration";
 import { resetTrpcSpies, trpcSpies } from "../../testing/trpcHarness";
-import type {
-  QueuedReport,
-  ReportQueuePage,
+import {
+  UNKNOWN_REPORTED_HANDLE,
+  type QueuedReport,
+  type ReportQueuePage,
 } from "../../server/community/moderation/public";
 
 /**
@@ -81,6 +82,8 @@ const report = (overrides: Partial<QueuedReport> = {}): QueuedReport => ({
   reportedHandle: "QuietOtter",
   dateCreated: new Date("2026-11-20T15:00:00Z"),
   urgent: false,
+  postId: "post-1",
+  openReportCount: 1,
   ...overrides,
 });
 
@@ -97,6 +100,19 @@ const cardFor = (handle: string) => {
     .find((item) => within(item).queryByRole("link", { name: handle }));
   if (!card) throw new Error(`No report card for ${handle}`);
   return card;
+};
+
+/**
+ * Hide, then "Yes, hide": the two deliberate presses a hide takes (SCRUM-796).
+ * The confirm replaces the card's buttons, so the second lookup is scoped to
+ * the same card after the first press.
+ */
+const hideThrough = async (
+  user: ReturnType<typeof userEvent.setup>,
+  card: HTMLElement,
+) => {
+  await user.click(within(card).getByRole("button", { name: "Hide" }));
+  await user.click(within(card).getByRole("button", { name: "Yes, hide" }));
 };
 
 /** Lets a mutation React Query would start off a microtask actually start. */
@@ -187,9 +203,7 @@ describe("CommunityModeration", () => {
     await screen.findByRole("link", { name: "LoudHeron" });
     expect(queueFn).toHaveBeenCalledTimes(1);
 
-    await user.click(
-      within(cardFor("LoudHeron")).getByRole("button", { name: "Hide" }),
-    );
+    await hideThrough(user, cardFor("LoudHeron"));
 
     expect(
       await screen.findByText(
@@ -238,7 +252,7 @@ describe("CommunityModeration", () => {
     await screen.findByRole("link", { name: "QuietOtter" });
     expect(queueFn).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "Hide" }));
+    await hideThrough(user, cardFor("QuietOtter"));
 
     expect(
       await screen.findByText("Someone else reviewed this report."),
@@ -264,9 +278,7 @@ describe("CommunityModeration", () => {
     renderQueue();
     await screen.findByRole("link", { name: "LoudHeron" });
 
-    await user.click(
-      within(cardFor("CalmFinch")).getByRole("button", { name: "Hide" }),
-    );
+    await hideThrough(user, cardFor("CalmFinch"));
 
     expect(
       await within(cardFor("CalmFinch")).findByRole("alert"),
@@ -446,6 +458,8 @@ describe("CommunityModeration", () => {
     );
     expect(screen.queryByRole("button", { name: "Hide" })).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    // The error state's way back is "Try again"; Refresh is for a loaded page.
+    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
 
     queueFn.mockResolvedValueOnce(
       page([report({ id: "report-1", reportedHandle: "LoudHeron" })], "c1"),
@@ -468,8 +482,11 @@ describe("CommunityModeration", () => {
       queueFn.mockRejectedValueOnce(trpcError("FORBIDDEN", NO_HANDLE));
       meFn
         .mockResolvedValueOnce(null)
-        .mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
-      claimFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+        .mockResolvedValue({ handle: "desk_heron", memberSince: "2026-12" });
+      claimFn.mockResolvedValue({
+        handle: "desk_heron",
+        memberSince: "2026-12",
+      });
       const user = userEvent.setup();
 
       renderQueue();
@@ -495,12 +512,12 @@ describe("CommunityModeration", () => {
 
       await user.type(
         screen.getByRole("textbox", { name: "Handle" }),
-        "desk_mod",
+        "desk_heron",
       );
       await user.click(screen.getByRole("button", { name: "Claim handle" }));
 
       await waitFor(() => expect(queueFn).toHaveBeenCalledTimes(2));
-      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_mod" });
+      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_heron" });
       expect(meFn).toHaveBeenCalledTimes(2);
       // The handle is in hand and the queue has not answered yet. The refusal
       // must not come back here, even for one round trip.
@@ -536,7 +553,7 @@ describe("CommunityModeration", () => {
       queueFn.mockRejectedValue(
         trpcError("FORBIDDEN", "Only moderators can do that."),
       );
-      meFn.mockResolvedValue({ handle: "desk_mod", memberSince: "2026-12" });
+      meFn.mockResolvedValue({ handle: "desk_heron", memberSince: "2026-12" });
 
       renderQueue();
 
@@ -548,6 +565,277 @@ describe("CommunityModeration", () => {
           name: "Choose a handle to moderate reports",
         }),
       ).toBeNull();
+    });
+  });
+
+  describe("the hide confirm, Refresh and the card's link (SCRUM-796)", () => {
+    const hidden = async (input: { reportId: string }) => ({
+      reportId: input.reportId,
+      status: "REVIEWED",
+      targetHidden: true,
+      targetRestored: false,
+    });
+
+    it("hides nothing on the first press, and backs out from the confirm to Hide", async () => {
+      queueFn.mockResolvedValue(page([report({ openReportCount: 3 })]));
+      reviewFn.mockImplementation(hidden);
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+      const card = cardFor("QuietOtter");
+
+      await user.click(within(card).getByRole("button", { name: "Hide" }));
+      await drain();
+
+      expect(reviewFn).not.toHaveBeenCalled();
+      // The question says what the hide sweeps, so the count is not a surprise
+      // after the fact.
+      expect(
+        within(card).getByText(
+          "Hide this post and resolve 2 other open reports on it?",
+        ),
+      ).toBeVisible();
+      // Dismiss is out of reach while the question is open, so a hide cannot
+      // be half-answered with the other decision.
+      expect(
+        within(card).queryByRole("button", { name: "Dismiss" }),
+      ).toBeNull();
+      // The safe answer has focus, not the destructive one.
+      expect(
+        within(card).getByRole("button", { name: "Keep it" }),
+      ).toHaveFocus();
+
+      await user.click(within(card).getByRole("button", { name: "Keep it" }));
+
+      expect(within(card).getByRole("button", { name: "Hide" })).toHaveFocus();
+      expect(
+        within(card).getByRole("button", { name: "Dismiss" }),
+      ).toBeVisible();
+      expect(reviewFn).not.toHaveBeenCalled();
+    });
+
+    it("does not hide when the key that opened the confirm is pressed again", async () => {
+      queueFn.mockResolvedValue(page([report()]));
+      reviewFn.mockImplementation(hidden);
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+      const card = cardFor("QuietOtter");
+
+      within(card).getByRole("button", { name: "Hide" }).focus();
+      await user.keyboard("{Enter}");
+      await user.keyboard("{Enter}");
+      await drain();
+
+      // The second Enter landed on "Keep it" and backed out.
+      expect(reviewFn).not.toHaveBeenCalled();
+      expect(within(card).getByRole("button", { name: "Hide" })).toHaveFocus();
+    });
+
+    it("hides on the second deliberate press, with the note, and asks only about this post", async () => {
+      queueFn.mockResolvedValue(page([report()]));
+      reviewFn.mockImplementation(hidden);
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+      const card = cardFor("QuietOtter");
+
+      await user.type(
+        within(card).getByRole("textbox", { name: /Note/ }),
+        "  repeat spam  ",
+      );
+      await user.click(within(card).getByRole("button", { name: "Hide" }));
+      // One open report is this one, so there is nothing else to sweep.
+      expect(within(card).getByText("Hide this post?")).toBeVisible();
+      await user.click(within(card).getByRole("button", { name: "Yes, hide" }));
+
+      await waitFor(() => expect(reviewFn).toHaveBeenCalledTimes(1));
+      expect(reviewFn).toHaveBeenLastCalledWith({
+        reportId: "report-1",
+        action: "HIDE",
+        note: "repeat spam",
+      });
+    });
+
+    it("keeps Refresh on a loaded queue, and shows reports filed since", async () => {
+      queueFn.mockResolvedValueOnce(
+        page([report({ id: "report-old", reportedHandle: "QuietOtter" })]),
+      );
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+      expect(queueFn).toHaveBeenCalledTimes(1);
+
+      queueFn.mockResolvedValueOnce(
+        page(
+          [
+            report({
+              id: "report-new",
+              reportedHandle: "UrgentHeron",
+              reason: "SAFETY_CONCERN",
+              urgent: true,
+            }),
+            report({ id: "report-old", reportedHandle: "QuietOtter" }),
+          ],
+          null,
+          1,
+        ),
+      );
+      await user.click(screen.getByRole("button", { name: "Refresh" }));
+
+      expect(
+        await screen.findByRole("link", { name: "UrgentHeron" }),
+      ).toBeVisible();
+      expect(queueFn).toHaveBeenCalledTimes(2);
+      // Same filters, so the same query: a refetch, not a new one.
+      expect(queueFn.mock.calls[1]?.[0]).toEqual(queueFn.mock.calls[0]?.[0]);
+      // Focus stays on Refresh through the read, as it does for every
+      // pending control in Community.
+      expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
+    });
+
+    it("offers Refresh on an empty queue too, which is where new reports are most missed", async () => {
+      queueFn.mockResolvedValueOnce(page([]));
+      const user = userEvent.setup();
+
+      renderQueue();
+      expect(await screen.findByText("Nothing here")).toBeVisible();
+
+      queueFn.mockResolvedValueOnce(page([report()]));
+      await user.click(screen.getByRole("button", { name: "Refresh" }));
+
+      expect(
+        await screen.findByRole("link", { name: "QuietOtter" }),
+      ).toBeVisible();
+    });
+
+    it("refuses a second Refresh while the first is still reading", async () => {
+      queueFn.mockResolvedValueOnce(page([report()]));
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+
+      let answer: (value: ReportQueuePage) => void = () => undefined;
+      queueFn.mockImplementationOnce(
+        () =>
+          new Promise<ReportQueuePage>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      await user.click(screen.getByRole("button", { name: "Refresh" }));
+      const pending = await screen.findByRole("button", {
+        name: "Refreshing…",
+      });
+      expect(pending).toHaveAttribute("aria-disabled", "true");
+      await user.click(pending);
+      expect(queueFn).toHaveBeenCalledTimes(2);
+
+      await act(async () => answer(page([report()])));
+      expect(
+        await screen.findByRole("button", { name: "Refresh" }),
+      ).toBeVisible();
+    });
+
+    it("shows a report on a user with no profile as plain text, not a profile link", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-known", reportedHandle: "LoudHeron" }),
+          report({
+            id: "report-orphan",
+            reportedHandle: UNKNOWN_REPORTED_HANDLE,
+          }),
+        ]),
+      );
+
+      renderQueue();
+      // Positive control: a real handle is still a link to its profile.
+      expect(
+        await screen.findByRole("link", { name: "LoudHeron" }),
+      ).toHaveAttribute("href", "/community/u/LoudHeron");
+
+      // SCRUM-799: the fallback names nobody, so it must not send a moderator
+      // to `/community/u/unknown` looking for someone.
+      const orphan = screen
+        .getAllByRole("listitem")
+        .find((item) =>
+          within(item).queryByText(new RegExp(`by ${UNKNOWN_REPORTED_HANDLE}`)),
+        );
+      expect(orphan).toBeDefined();
+      expect(
+        within(orphan!).queryByRole("link", { name: UNKNOWN_REPORTED_HANDLE }),
+      ).toBeNull();
+      expect(
+        Array.from(orphan!.querySelectorAll("a")).map((a) =>
+          a.getAttribute("href"),
+        ),
+      ).not.toContain(`/community/u/${UNKNOWN_REPORTED_HANDLE}`);
+    });
+
+    it("links each card to the thread its target is in, and says how many reports are open on it", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({
+            id: "report-post",
+            reportedHandle: "LoudHeron",
+            targetType: "POST",
+            targetId: "post-7",
+            postId: "post-7",
+            openReportCount: 1,
+          }),
+          report({
+            id: "report-reply",
+            reportedHandle: "CalmFinch",
+            targetType: "COMMENT",
+            targetId: "comment-9",
+            postId: "post-3",
+            openReportCount: 4,
+          }),
+          report({
+            id: "report-lost",
+            reportedHandle: "LostWren",
+            targetType: "COMMENT",
+            targetId: "comment-gone",
+            postId: null,
+            openReportCount: 0,
+            status: "DISMISSED",
+          }),
+        ]),
+      );
+
+      renderQueue();
+      await screen.findByRole("link", { name: "LoudHeron" });
+
+      const postLink = within(cardFor("LoudHeron")).getByRole("link", {
+        name: /View post/,
+      });
+      // The moderator view, not the student thread page, which refuses a
+      // hidden post and drops a hidden reply (SCRUM-819).
+      expect(postLink).toHaveAttribute("href", "/community/moderate/post-7");
+      // A new tab, said out loud, so the queue the moderator is working
+      // through survives the look.
+      expect(postLink).toHaveAttribute("target", "_blank");
+      expect(postLink).toHaveAccessibleName("View post (opens in a new tab)");
+      expect(
+        within(cardFor("LoudHeron")).getByText("1 open report on this post"),
+      ).toBeVisible();
+
+      // A reply links to its parent's thread, not to its own id.
+      expect(
+        within(cardFor("CalmFinch")).getByRole("link", { name: /View thread/ }),
+      ).toHaveAttribute("href", "/community/moderate/post-3");
+      expect(
+        within(cardFor("CalmFinch")).getByText("4 open reports on this reply"),
+      ).toBeVisible();
+
+      // Nowhere to send the moderator, and nothing open: neither is invented.
+      const lost = cardFor("LostWren");
+      expect(within(lost).queryByRole("link", { name: /View/ })).toBeNull();
+      expect(within(lost).queryByText(/open report/)).toBeNull();
     });
   });
 });

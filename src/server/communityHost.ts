@@ -4,6 +4,7 @@ import {
   createCommunityServices,
   type CommunityServices,
   type CommunityStore,
+  type ReviewAuditIn,
 } from "./community/composition";
 import type {
   AccountStanding,
@@ -51,9 +52,9 @@ const ABSENT: AccountStanding = {
 };
 
 /**
- * Community's three audit strings, mapped onto `AdminAuditAction`.
+ * Community's audit strings, mapped onto `AdminAuditAction`.
  *
- * Typed by `ModeratorAuditEntry["action"]`, so a fourth Community action fails
+ * Typed by `ModeratorAuditEntry["action"]`, so a new Community action fails
  * `yarn tsc` here until NUCarpool's list gains it too, rather than writing a
  * row the admin log has no wording for.
  */
@@ -62,6 +63,7 @@ const AUDIT_ACTION: Record<ModeratorAuditEntry["action"], AdminAuditAction> = {
   "community.moderation.review": AdminAuditAction.COMMUNITY_MODERATION_REVIEW,
   "community.moderation.identify":
     AdminAuditAction.COMMUNITY_MODERATION_IDENTIFY,
+  "community.moderation.thread": AdminAuditAction.COMMUNITY_MODERATION_THREAD,
 };
 
 export class NucarpoolHostAdapter implements CommunityHostPort {
@@ -219,6 +221,9 @@ const disabledCommunityServices: CommunityServices = {
   get moderation() {
     return refuse();
   },
+  get moderatorThreads() {
+    return refuse();
+  },
   get budgets() {
     return refuse();
   },
@@ -246,5 +251,26 @@ export const communityServicesFor = (
     ? createCommunityServices(
         prisma as unknown as CommunityStore,
         new NucarpoolHostAdapter(prisma),
+        auditInTransaction,
       )
     : disabledCommunityServices;
+
+/**
+ * The audit writer for one moderator review's transaction (SCRUM-791).
+ *
+ * A second adapter, over the transaction client, used only for
+ * `recordModeratorAction`, so the review's audit row commits or rolls back
+ * with the review. Its request memos are empty and unused, which is harmless:
+ * the transaction makes no standing or block lookups.
+ *
+ * **The cast is a re-widening of the same object, not a guess.** Community
+ * types the client as `ReviewTxStore`, the part it uses, but what arrives is
+ * the transaction client `prisma.$transaction` created in
+ * `prismaReviewTransactions`, which carries every delegate — `adminAuditLog`
+ * among them.
+ *
+ * Exported for `reportResolution.db.test.ts`, which composes a review by hand
+ * to inject faults and still wants this exact writer.
+ */
+export const auditInTransaction: ReviewAuditIn = (tx) =>
+  new NucarpoolHostAdapter(tx as unknown as CommunityHostStore);

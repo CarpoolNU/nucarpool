@@ -192,6 +192,127 @@ const searchFilter = (search: string | null): Record<string, unknown> => {
   };
 };
 
+/**
+ * The one capability a guarded hide or restore needs.
+ *
+ * Both the base client and a transaction client carry `$executeRaw`, so the two
+ * classes below run the same SQL either as an autocommit, inside the
+ * repositories, or inside a moderator's review transaction (SCRUM-791). They
+ * exist apart from the repositories because a repository built over a
+ * transaction client would claim a `$transaction` that client does not have —
+ * the reason {@link PostTxStore} is split from {@link PostStore}.
+ */
+export type VisibilityStore = {
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
+};
+
+/**
+ * A post's guarded hide and restore, over any client.
+ *
+ * The SQL behind {@link PrismaPostRepository.hide} and
+ * {@link PrismaPostRepository.unhide}, which delegate here and carry the
+ * reasoning; it is not repeated.
+ */
+export class PrismaPostVisibility implements Pick<
+  PostRepository,
+  "hide" | "unhide"
+> {
+  constructor(private readonly store: VisibilityStore) {}
+
+  async hide(postId: string, hiddenAt: Date): Promise<boolean> {
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NULL
+    `;
+    return hidden === 1;
+  }
+
+  async unhide(postId: string): Promise<boolean> {
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_post\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${postId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    return restored === 1;
+  }
+}
+
+/**
+ * A comment's guarded hide and restore, over any client. The SQL behind
+ * {@link PrismaCommentRepository.hide} and {@link PrismaCommentRepository.unhide}.
+ *
+ * **Each is two statements, so run it inside a transaction.** The guarded write
+ * on the comment comes first and decides whether anything happened; only if it
+ * moved a row does the parent's `commentCount` move, because `commentCount`
+ * counts the comments a reader can see — neither deleted nor hidden
+ * (SCRUM-806). A moderator's review and the auto-hide already run this inside
+ * their own transaction; the repository opens one for its own callers.
+ *
+ * The counter write has the shape `softDeleteByAuthor`'s has, and for its
+ * reasons: **relative**, so a concurrent reply's increment is not lost
+ * (§9.2.2), and the decrement **floored** at zero (§9.2.4). It is a join from
+ * the comment rather than a read of `post_id` first, so the comment's
+ * `deleted_at` is read under the lock the first statement just took: **a
+ * deleted comment is already out of the count**, and hiding or restoring one
+ * must not move it a second time. MySQL resolves both sides by primary key, so
+ * the write locks the one post row and no other.
+ */
+export class PrismaCommentVisibility implements Pick<
+  CommentRepository,
+  "hide" | "unhide"
+> {
+  constructor(private readonly store: VisibilityStore) {}
+
+  async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
+    const hidden = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = ${hiddenAt}
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NULL
+    `;
+    if (hidden !== 1) {
+      return false;
+    }
+
+    await this.store.$executeRaw`
+      UPDATE \`community_post\` AS p
+      JOIN \`community_comment\` AS c ON c.\`post_id\` = p.\`id\`
+      SET p.\`comment_count\` = p.\`comment_count\` - 1
+      WHERE c.\`id\` = ${commentId}
+        AND c.\`deleted_at\` IS NULL
+        AND p.\`comment_count\` > 0
+    `;
+    return true;
+  }
+
+  async unhide(commentId: string): Promise<boolean> {
+    const restored = await this.store.$executeRaw`
+      UPDATE \`community_comment\`
+      SET \`hidden_at\` = NULL
+      WHERE \`id\` = ${commentId}
+        AND \`hidden_at\` IS NOT NULL
+    `;
+    if (restored !== 1) {
+      return false;
+    }
+
+    await this.store.$executeRaw`
+      UPDATE \`community_post\` AS p
+      JOIN \`community_comment\` AS c ON c.\`post_id\` = p.\`id\`
+      SET p.\`comment_count\` = p.\`comment_count\` + 1
+      WHERE c.\`id\` = ${commentId}
+        AND c.\`deleted_at\` IS NULL
+    `;
+    return true;
+  }
+}
+
 export class PrismaCategoryRepository implements CategoryRepository {
   constructor(private readonly store: CategoryStore) {}
 
@@ -276,6 +397,17 @@ export class PrismaPostRepository implements PostRepository {
           ? { authorId: { notIn: [...excludeAuthorIds] } }
           : {}),
       },
+    });
+  }
+
+  /**
+   * One post for the moderator view (SCRUM-819): only the author's own delete
+   * removes it. See the port for why `hiddenAt` and the block filter are not
+   * in the predicate, and for why no student-tier read reaches this.
+   */
+  async findForModeratorById(postId: string): Promise<StoredPost | null> {
+    return this.store.communityPost.findFirst({
+      where: { id: postId, deletedAt: null },
     });
   }
 
@@ -458,13 +590,7 @@ export class PrismaPostRepository implements PostRepository {
    * bad call reversible.
    */
   async hide(postId: string, hiddenAt: Date): Promise<boolean> {
-    const hidden = await this.store.$executeRaw`
-      UPDATE \`community_post\`
-      SET \`hidden_at\` = ${hiddenAt}
-      WHERE \`id\` = ${postId}
-        AND \`hidden_at\` IS NULL
-    `;
-    return hidden === 1;
+    return new PrismaPostVisibility(this.store).hide(postId, hiddenAt);
   }
 
   /**
@@ -484,13 +610,7 @@ export class PrismaPostRepository implements PostRepository {
    * keeps two racing restores from both claiming the row is this `WHERE`.
    */
   async unhide(postId: string): Promise<boolean> {
-    const restored = await this.store.$executeRaw`
-      UPDATE \`community_post\`
-      SET \`hidden_at\` = NULL
-      WHERE \`id\` = ${postId}
-        AND \`hidden_at\` IS NOT NULL
-    `;
-    return restored === 1;
+    return new PrismaPostVisibility(this.store).unhide(postId);
   }
 
   /**
@@ -643,16 +763,42 @@ export class PrismaCommentRepository implements CommentRepository {
    * `@@index([postId, dateCreated, id])`.
    */
   async list(query: ListCommentsQuery): Promise<readonly StoredComment[]> {
+    return this.page(query, {
+      hiddenAt: null,
+      ...(query.excludeAuthorIds.length > 0
+        ? { authorId: { notIn: [...query.excludeAuthorIds] } }
+        : {}),
+    });
+  }
+
+  /**
+   * One page of a thread for the moderator view (SCRUM-819): hidden replies
+   * in, author-deleted ones out, no block filter. The keyset and ordering are
+   * {@link list}'s, through the same helper, so the two cannot drift apart in
+   * how they page — only in which rows they admit. See the port.
+   */
+  async listForModerator(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+  ): Promise<readonly StoredComment[]> {
+    return this.page(query, {});
+  }
+
+  /**
+   * One keyset page of a thread: `deletedAt IS NULL` always, plus whatever
+   * `visibility` adds. The caller decides which rows are admitted; this
+   * decides how they page.
+   */
+  private async page(
+    query: Omit<ListCommentsQuery, "excludeAuthorIds">,
+    visibility: Record<string, unknown>,
+  ): Promise<readonly StoredComment[]> {
     const after = query.after;
 
     return this.store.communityComment.findMany({
       where: {
+        ...visibility,
         postId: query.postId,
         deletedAt: null,
-        hiddenAt: null,
-        ...(query.excludeAuthorIds.length > 0
-          ? { authorId: { notIn: [...query.excludeAuthorIds] } }
-          : {}),
         ...(after
           ? {
               OR: [
@@ -702,6 +848,22 @@ export class PrismaCommentRepository implements CommentRepository {
   }
 
   /**
+   * One `IN` over the primary key, so a queue page costs one read however many
+   * replies it holds. `select` narrows the row to the two columns the map
+   * needs, as `PrismaReportRepository.countsFor` does.
+   */
+  async findPostIds(
+    commentIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    if (commentIds.length === 0) return new Map();
+    const rows = await this.store.communityComment.findMany({
+      where: { id: { in: [...new Set(commentIds)] } },
+      select: { id: true, postId: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.postId]));
+  }
+
+  /**
    * Hides a comment, once. See {@link PrismaPostRepository.hide}.
    *
    * **The `hidden_at IS NULL` in the `WHERE` is load-bearing**: it makes a
@@ -709,15 +871,14 @@ export class PrismaCommentRepository implements CommentRepository {
    * refers back to — is never overwritten, and it does so in the same statement
    * that writes rather than in a read that could be stale. A raw `UPDATE`, for
    * the reason the post's `hide` gives. The row is kept.
+   *
+   * It lowers the parent's `commentCount` in the same transaction
+   * (SCRUM-806); see {@link PrismaCommentVisibility}.
    */
   async hide(commentId: string, hiddenAt: Date): Promise<boolean> {
-    const hidden = await this.store.$executeRaw`
-      UPDATE \`community_comment\`
-      SET \`hidden_at\` = ${hiddenAt}
-      WHERE \`id\` = ${commentId}
-        AND \`hidden_at\` IS NULL
-    `;
-    return hidden === 1;
+    return this.store.$transaction((tx) =>
+      new PrismaCommentVisibility(tx).hide(commentId, hiddenAt),
+    );
   }
 
   /**
@@ -725,16 +886,13 @@ export class PrismaCommentRepository implements CommentRepository {
    *
    * **The `hidden_at IS NOT NULL` in the `WHERE` is load-bearing**: it is the
    * mirror of `hide`'s predicate, so a restore of a visible comment matches no
-   * row and reports `false` instead of claiming a change it did not make.
+   * row and reports `false` instead of claiming a change it did not make. It
+   * raises the parent's `commentCount` in the same transaction.
    */
   async unhide(commentId: string): Promise<boolean> {
-    const restored = await this.store.$executeRaw`
-      UPDATE \`community_comment\`
-      SET \`hidden_at\` = NULL
-      WHERE \`id\` = ${commentId}
-        AND \`hidden_at\` IS NOT NULL
-    `;
-    return restored === 1;
+    return this.store.$transaction((tx) =>
+      new PrismaCommentVisibility(tx).unhide(commentId),
+    );
   }
 
   /**

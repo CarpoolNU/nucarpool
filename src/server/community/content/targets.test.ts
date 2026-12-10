@@ -440,3 +440,72 @@ describe("ContentTargets.restore", () => {
     expect(await comments.unhide("comment-999")).toBe(false);
   });
 });
+
+/**
+ * `commentCount` counts the comments a reader can see: neither deleted nor
+ * hidden (SCRUM-806). A moderator's hide takes one out and a restore puts it
+ * back, so the count moves with each, and only when the row moved.
+ *
+ * The fake has to move the counter for the reason it does on a soft delete: a
+ * fake that left it alone would let a repository forget the rule and still
+ * pass. `content.db.test.ts` pins the same rules against a real MySQL.
+ */
+describe("a comment's hide and restore move its post's commentCount", () => {
+  const HIDDEN_AT = AT("2026-03-01T00:00:00.000Z");
+
+  it("lowers the count on a hide and raises it on a restore", async () => {
+    const { targets, posts, post, comment } = await build();
+    expect(posts.rowFor(post.id).commentCount).toBe(2);
+
+    await targets.hide("COMMENT", comment.id, HIDDEN_AT);
+    expect(posts.rowFor(post.id).commentCount).toBe(1);
+
+    await targets.restore("COMMENT", comment.id);
+    expect(posts.rowFor(post.id).commentCount).toBe(2);
+  });
+
+  it("moves the count once when the same comment is hidden twice or restored twice", async () => {
+    const { targets, posts, post, comment } = await build();
+
+    await targets.hide("COMMENT", comment.id, HIDDEN_AT);
+    await targets.hide("COMMENT", comment.id, HIDDEN_AT);
+    expect(posts.rowFor(post.id).commentCount).toBe(1);
+
+    await targets.restore("COMMENT", comment.id);
+    await targets.restore("COMMENT", comment.id);
+    expect(posts.rowFor(post.id).commentCount).toBe(2);
+  });
+
+  it("leaves the count alone when a deleted comment is hidden and restored, because the delete already took it out", async () => {
+    const { targets, comments, posts, post, comment } = await build();
+    await comments.softDeleteByAuthor({
+      commentId: comment.id,
+      authorId: OTHER,
+      deletedAt: HIDDEN_AT,
+    });
+    expect(posts.rowFor(post.id).commentCount).toBe(1);
+
+    expect(await targets.hide("COMMENT", comment.id, HIDDEN_AT)).toBe(true);
+    expect(posts.rowFor(post.id).commentCount).toBe(1);
+
+    expect(await targets.restore("COMMENT", comment.id)).toBe(true);
+    expect(posts.rowFor(post.id).commentCount).toBe(1);
+  });
+
+  it("never takes a drifted count below zero on a hide", async () => {
+    const { targets, posts, post, comment } = await build();
+    posts.rowFor(post.id).commentCount = 0;
+
+    expect(await targets.hide("COMMENT", comment.id, HIDDEN_AT)).toBe(true);
+    expect(posts.rowFor(post.id).commentCount).toBe(0);
+  });
+
+  it("leaves the count alone when a post, rather than a comment, is hidden and restored", async () => {
+    const { targets, posts, post } = await build();
+
+    await targets.hide("POST", post.id, HIDDEN_AT);
+    await targets.restore("POST", post.id);
+
+    expect(posts.rowFor(post.id).commentCount).toBe(2);
+  });
+});

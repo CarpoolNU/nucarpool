@@ -3,11 +3,14 @@ import {
   PrismaBudgetRepository,
   type BudgetStore,
 } from "./budget/prismaBudgetRepository";
+import { ModeratorThreadService } from "./content/moderatorThread";
 import { CommentService, PostService } from "./content/service";
 import {
   PrismaCategoryRepository,
   PrismaCommentRepository,
+  PrismaCommentVisibility,
   PrismaPostRepository,
+  PrismaPostVisibility,
   type CategoryStore,
   type CommentStore,
   type PostStore,
@@ -21,7 +24,7 @@ import {
   PrismaSavedPostRepository,
   type SavedPostStore,
 } from "./engagement/prismaSavedPostRepository";
-import { ContentTargets } from "./content/targets";
+import { ContentTargetVisibility, ContentTargets } from "./content/targets";
 import type { CommunityHostPort } from "./host/CommunityHostPort";
 import { ProfileService, asProfileReader } from "./identity/service";
 import {
@@ -32,6 +35,7 @@ import {
   PrismaReportRepository,
   type ReportStore,
 } from "./moderation/prismaReportRepository";
+import type { ReviewScope, ReviewTransactions } from "./moderation/ports";
 import { ModerationService, ReportService } from "./moderation/service";
 
 /**
@@ -43,6 +47,21 @@ import { ModerationService, ReportService } from "./moderation/service";
  * know what depends on what.
  */
 
+/**
+ * The client one moderator review runs over, inside its transaction.
+ *
+ * `ReportStore` already holds everything the review's own writes need — the
+ * report delegates and `$executeRaw`, which is all `PrismaPostVisibility` and
+ * `PrismaCommentVisibility` ask for — and, like every transaction client, no
+ * `$transaction`.
+ */
+export type ReviewTxStore = ReportStore;
+
+/** The `$transaction` a review opens; see {@link prismaReviewTransactions}. */
+export type ReviewStore = {
+  $transaction<T>(run: (tx: ReviewTxStore) => Promise<T>): Promise<T>;
+};
+
 export type CommunityStore = ProfileStore &
   CategoryStore &
   PostStore &
@@ -50,7 +69,55 @@ export type CommunityStore = ProfileStore &
   VoteStore &
   SavedPostStore &
   ReportStore &
-  BudgetStore;
+  BudgetStore &
+  ReviewStore;
+
+/**
+ * The host's audit writer, bound to one review's transaction client.
+ *
+ * **Supplied by the host, because the audit table is the host's.** Community
+ * writes moderator actions through `CommunityHostPort` and never names
+ * NUCarpool's `AdminAuditLog`, so it cannot build that writer over a
+ * transaction itself; the host hands over a function that does. The client it
+ * is given is the one the host's own `$transaction` created, typed here as
+ * only what Community uses of it.
+ */
+export type ReviewAuditIn = (tx: ReviewTxStore) => ReviewScope["audit"];
+
+/**
+ * One review's writes, every one of them over the same transaction client.
+ *
+ * Exported for `reportResolution.db.test.ts`, which runs a review inside a
+ * transaction it holds open, and wraps the scope to inject faults.
+ */
+export const reviewScopeIn = (
+  tx: ReviewTxStore,
+  auditIn: ReviewAuditIn,
+): ReviewScope => ({
+  reports: new PrismaReportRepository(tx),
+  hider: new ContentTargetVisibility(
+    new PrismaPostVisibility(tx),
+    new PrismaCommentVisibility(tx),
+  ),
+  audit: auditIn(tx),
+});
+
+/**
+ * A moderator review as one interactive transaction (SCRUM-791).
+ *
+ * Prisma commits when the callback resolves and rolls back when it throws, so
+ * a fault anywhere in a review — the hide, the sibling sweep, the audit write
+ * — leaves the report `OPEN`, the target as it was, and nothing in the audit
+ * log, and a retry starts clean. Spec §6.2 already accepts transactions owned
+ * below the service; this one is owned here because it spans three
+ * repositories, two of them `content`'s, which no single repository can open.
+ */
+export const prismaReviewTransactions = (
+  store: ReviewStore,
+  auditIn: ReviewAuditIn,
+): ReviewTransactions => ({
+  run: (work) => store.$transaction((tx) => work(reviewScopeIn(tx, auditIn))),
+});
 
 export type CommunityServices = {
   profiles: ProfileService;
@@ -60,6 +127,12 @@ export type CommunityServices = {
   saved: SavedPostService;
   reports: ReportService;
   moderation: ModerationService;
+  /**
+   * A reported thread as a moderator sees it, hidden content included and
+   * audited (SCRUM-819). Reached only from `moderation.thread`, never from
+   * the student reads `posts` and `comments` serve.
+   */
+  moderatorThreads: ModeratorThreadService;
   /**
    * The per-action write budget.
    *
@@ -74,6 +147,7 @@ export type CommunityServices = {
 export const createCommunityServices = (
   store: CommunityStore,
   host: CommunityHostPort,
+  auditIn: ReviewAuditIn,
 ): CommunityServices => {
   const profileRepository = new PrismaProfileRepository(store);
   const categoryRepository = new PrismaCategoryRepository(store);
@@ -108,11 +182,14 @@ export const createCommunityServices = (
   );
 
   // `moderation` reaches `content` through this one object: it reads a target
-  // as a report subject and hides it, and never sees a post or comment
-  // repository. It is named rather than inlined because both services take it —
-  // `ReportService` as the reader and the hider (the auto-hide), and
-  // `ModerationService` as the hider only.
+  // as a report subject, and never sees a post or comment repository.
+  // `ReportService` takes it as the reader. `ModerationService` takes it only
+  // as the read-only `ContentThreadLocator`, to link each queued report to its
+  // thread (SCRUM-796). Neither hides through it: a review, and the auto-hide
+  // a filing triggers (SCRUM-808), hide through the `ContentTargetVisibility`
+  // their transaction builds, under the target's lock.
   const contentTargets = new ContentTargets(postRepository, commentRepository);
+  const reviewTransactions = prismaReviewTransactions(store, auditIn);
 
   return {
     profiles: new ProfileService(profileRepository, host),
@@ -138,7 +215,7 @@ export const createCommunityServices = (
     reports: new ReportService(
       reportRepository,
       contentTargets,
-      contentTargets,
+      reviewTransactions,
       host,
     ),
     // The queue resolves reporter handles through the read-only
@@ -146,7 +223,18 @@ export const createCommunityServices = (
     // `insert` on someone else's table.
     moderation: new ModerationService(
       reportRepository,
+      profileReader,
       contentTargets,
+      host,
+      reviewTransactions,
+    ),
+    // `content`'s own repositories, read through the two moderator-only
+    // methods and nothing else: the class takes them narrowed to those, so
+    // it cannot write, and it cannot reach the student-path reads either.
+    moderatorThreads: new ModeratorThreadService(
+      postRepository,
+      commentRepository,
+      categoryRepository,
       profileReader,
       host,
     ),

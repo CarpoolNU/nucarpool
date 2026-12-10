@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AdminAuditLog from "./AdminAuditLog";
+import { AdminAuditAction } from "../../server/adminAuditLog";
 
 /**
  * The audit log's list view: `getAuditLog` rows resolved against `getAllUsers`,
@@ -18,7 +20,10 @@ const usersQueryFn = jest.fn();
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
-    "user.admin.getAuditLog": { query: () => auditLogQueryFn() },
+    "user.admin.getAuditLog": {
+      infiniteQuery: (input: unknown, context: { pageParam?: unknown }) =>
+        auditLogQueryFn(input, context.pageParam),
+    },
     "user.admin.getAllUsers": { query: () => usersQueryFn() },
   }),
 );
@@ -41,6 +46,23 @@ const MANAGER = {
   permission: "MANAGER",
 };
 
+/** One `getAuditLog` page, the shape `useInfiniteQuery`'s `queryFn` resolves. */
+const pageOf = (entries: unknown[], nextCursor: string | null = null) => ({
+  entries,
+  nextCursor,
+});
+
+/** A minimal row of one action, for the paging and filter cases. */
+const entry = (id: string, action: string) => ({
+  id,
+  actorId: "manager-1",
+  action,
+  targetId: "user-2",
+  targetUserId: null,
+  metadata: null,
+  dateCreated: new Date(2026, 8, 1, 10, 30),
+});
+
 beforeEach(() => {
   auditLogQueryFn.mockReset();
   usersQueryFn.mockReset();
@@ -48,17 +70,19 @@ beforeEach(() => {
 
 describe("AdminAuditLog", () => {
   it("resolves actor and target ids to the emails getAllUsers already carries", async () => {
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.updateUserPermission",
-        targetId: "user-2",
-        targetUserId: null,
-        metadata: JSON.stringify({ permission: "ADMIN" }),
-        dateCreated: new Date(2026, 8, 1, 10, 30),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.updateUserPermission",
+          targetId: "user-2",
+          targetUserId: null,
+          metadata: JSON.stringify({ permission: "ADMIN" }),
+          dateCreated: new Date(2026, 8, 1, 10, 30),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([
       MANAGER,
       { id: "user-2", email: "target@northeastern.edu", permission: "ADMIN" },
@@ -71,22 +95,26 @@ describe("AdminAuditLog", () => {
   });
 
   it("words the action and its metadata rather than printing either raw", async () => {
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.updateUserPermission",
-        targetId: "user-2",
-        targetUserId: null,
-        metadata: JSON.stringify({ permission: "ADMIN" }),
-        dateCreated: new Date(2026, 8, 1, 10, 30),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.updateUserPermission",
+          targetId: "user-2",
+          targetUserId: null,
+          metadata: JSON.stringify({ permission: "ADMIN" }),
+          dateCreated: new Date(2026, 8, 1, 10, 30),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([]);
 
     render(withClient(<AdminAuditLog />));
 
-    expect(await screen.findByText("Permission changed")).toBeVisible();
+    expect(
+      await screen.findByRole("cell", { name: "Permission changed" }),
+    ).toBeVisible();
     expect(screen.getByText("Set to ADMIN")).toBeVisible();
     expect(
       screen.queryByText("user.admin.updateUserPermission"),
@@ -100,17 +128,19 @@ describe("AdminAuditLog", () => {
     // `resolveReport` writes a *report* id as `targetId`, so the person the
     // row is about reaches the client as `targetUserId`. Target names them;
     // the report id belongs in Details.
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.resolveReport",
-        targetId: REPORT_ID,
-        targetUserId: REPORTED_USER_ID,
-        metadata: JSON.stringify({ status: "REVIEWED" }),
-        dateCreated: new Date(2026, 8, 1),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.resolveReport",
+          targetId: REPORT_ID,
+          targetUserId: REPORTED_USER_ID,
+          metadata: JSON.stringify({ status: "REVIEWED" }),
+          dateCreated: new Date(2026, 8, 1),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([
       MANAGER,
       {
@@ -123,7 +153,7 @@ describe("AdminAuditLog", () => {
     render(withClient(<AdminAuditLog />));
 
     expect(await screen.findByText("reported@northeastern.edu")).toBeVisible();
-    expect(screen.getByText("Report resolved")).toBeVisible();
+    expect(screen.getByRole("cell", { name: "Report resolved" })).toBeVisible();
     expect(
       screen.getByText("Marked REVIEWED · report …tyuiop12"),
     ).toBeVisible();
@@ -133,17 +163,19 @@ describe("AdminAuditLog", () => {
   });
 
   it("keeps the full report id reachable through the details cell's title", async () => {
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.resolveReport",
-        targetId: REPORT_ID,
-        targetUserId: REPORTED_USER_ID,
-        metadata: JSON.stringify({ status: "DISMISSED" }),
-        dateCreated: new Date(2026, 8, 1),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.resolveReport",
+          targetId: REPORT_ID,
+          targetUserId: REPORTED_USER_ID,
+          metadata: JSON.stringify({ status: "DISMISSED" }),
+          dateCreated: new Date(2026, 8, 1),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([
       {
         id: REPORTED_USER_ID,
@@ -162,17 +194,19 @@ describe("AdminAuditLog", () => {
   it("marks a reported user getAllUsers cannot name, by their own id", async () => {
     // A deleted or email-less account. The report still names them, so the
     // cell says which user it cannot resolve rather than naming the report.
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.resolveReport",
-        targetId: REPORT_ID,
-        targetUserId: REPORTED_USER_ID,
-        metadata: JSON.stringify({ status: "REVIEWED" }),
-        dateCreated: new Date(2026, 8, 1),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.resolveReport",
+          targetId: REPORT_ID,
+          targetUserId: REPORTED_USER_ID,
+          metadata: JSON.stringify({ status: "REVIEWED" }),
+          dateCreated: new Date(2026, 8, 1),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([MANAGER]);
 
     render(withClient(<AdminAuditLog />));
@@ -185,17 +219,19 @@ describe("AdminAuditLog", () => {
   });
 
   it("falls back to the report id when no report survives under the target", async () => {
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "manager-1",
-        action: "user.admin.resolveReport",
-        targetId: REPORT_ID,
-        targetUserId: null,
-        metadata: null,
-        dateCreated: new Date(2026, 8, 1),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "manager-1",
+          action: "user.admin.resolveReport",
+          targetId: REPORT_ID,
+          targetUserId: null,
+          metadata: null,
+          dateCreated: new Date(2026, 8, 1),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([MANAGER]);
 
     render(withClient(<AdminAuditLog />));
@@ -205,17 +241,19 @@ describe("AdminAuditLog", () => {
   });
 
   it("marks an unresolvable user target instead of printing a bare id", async () => {
-    auditLogQueryFn.mockResolvedValue([
-      {
-        id: "log-1",
-        actorId: "deleted-actor",
-        action: "user.admin.updateUserPermission",
-        targetId: REPORT_ID,
-        targetUserId: null,
-        metadata: null,
-        dateCreated: new Date(2026, 8, 1),
-      },
-    ]);
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([
+        {
+          id: "log-1",
+          actorId: "deleted-actor",
+          action: "user.admin.updateUserPermission",
+          targetId: REPORT_ID,
+          targetUserId: null,
+          metadata: null,
+          dateCreated: new Date(2026, 8, 1),
+        },
+      ]),
+    );
     usersQueryFn.mockResolvedValue([]);
 
     render(withClient(<AdminAuditLog />));
@@ -226,7 +264,7 @@ describe("AdminAuditLog", () => {
   });
 
   it("shows an empty-state message rather than a blank table", async () => {
-    auditLogQueryFn.mockResolvedValue([]);
+    auditLogQueryFn.mockResolvedValue(pageOf([]));
     usersQueryFn.mockResolvedValue([]);
 
     render(withClient(<AdminAuditLog />));
@@ -245,5 +283,88 @@ describe("AdminAuditLog", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toBeVisible();
     });
+  });
+  it("loads an older page on demand instead of stopping at the first", async () => {
+    auditLogQueryFn.mockResolvedValueOnce(
+      pageOf([entry("log-2", "community.moderation.queue")], "log-2"),
+    );
+    usersQueryFn.mockResolvedValue([MANAGER]);
+    const user = userEvent.setup();
+
+    render(withClient(<AdminAuditLog />));
+
+    expect(await screen.findByText("Load more")).toBeVisible();
+    expect(
+      screen.queryByRole("cell", { name: "Permission changed" }),
+    ).not.toBeInTheDocument();
+
+    auditLogQueryFn.mockResolvedValueOnce(
+      pageOf([entry("log-1", "user.admin.updateUserPermission")]),
+    );
+    await user.click(screen.getByText("Load more"));
+
+    // The older row is appended below the first page, not swapped in for it.
+    expect(
+      await screen.findByRole("cell", { name: "Permission changed" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("cell", { name: "Community queue viewed" }),
+    ).toBeVisible();
+    expect(auditLogQueryFn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: undefined }),
+      "log-2",
+    );
+    expect(screen.queryByText("Load more")).not.toBeInTheDocument();
+  });
+
+  it("re-queries for one action when the filter changes, defaulting to all", async () => {
+    auditLogQueryFn.mockResolvedValue(
+      pageOf([entry("log-1", "community.moderation.queue")]),
+    );
+    usersQueryFn.mockResolvedValue([MANAGER]);
+    const user = userEvent.setup();
+
+    render(withClient(<AdminAuditLog />));
+    await screen.findByRole("cell", { name: "Community queue viewed" });
+
+    expect(auditLogQueryFn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: undefined }),
+      undefined,
+    );
+
+    auditLogQueryFn.mockResolvedValue(pageOf([]));
+    await user.selectOptions(
+      screen.getByLabelText("Action"),
+      "Permission changed",
+    );
+
+    await waitFor(() =>
+      expect(auditLogQueryFn).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: "user.admin.updateUserPermission" }),
+        undefined,
+      ),
+    );
+    // A filtered empty page is not the same claim as an empty log.
+    expect(
+      await screen.findByText("No entries for this action."),
+    ).toBeVisible();
+  });
+
+  it("offers every action the log can hold as a filter", async () => {
+    auditLogQueryFn.mockResolvedValue(pageOf([]));
+    usersQueryFn.mockResolvedValue([]);
+
+    render(withClient(<AdminAuditLog />));
+
+    const select = await screen.findByLabelText("Action");
+    const values = Array.from(
+      (select as HTMLSelectElement).options,
+      (option) => option.value,
+    );
+    // "All actions" first, then each action the server writes, once each.
+    expect(values).toEqual(
+      expect.arrayContaining(["", ...Object.values(AdminAuditAction)]),
+    );
+    expect(values).toHaveLength(Object.values(AdminAuditAction).length + 1);
   });
 });

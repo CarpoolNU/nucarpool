@@ -15,6 +15,8 @@ const report = (id: string): QueuedReport => ({
   reportedHandle: "Avery",
   dateCreated: new Date("2026-10-01T12:00:00Z"),
   urgent: false,
+  postId: `post-${id}`,
+  openReportCount: 1,
 });
 
 const page = (

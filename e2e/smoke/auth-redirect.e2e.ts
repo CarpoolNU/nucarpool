@@ -198,6 +198,42 @@ test.describe("the seeded session cookie is what authenticates the context", () 
     expect(response.headers()["location"]).toBe("/");
   });
 
+  /**
+   * The sign-in half of SCRUM-812: `/sign-in` honours the return path a page
+   * guard attaches, and only when it is a path on this origin.
+   *
+   * Asserted on the signed-in redirect because that is the half of the flow a
+   * real build can show without Northeastern SSO. The guard half, a signed-out
+   * `/community/<id>` being sent here with `callbackUrl` set, needs a flag-on
+   * build, and belongs to the Community journey in SCRUM-782.
+   */
+  test("an onboarded user is sent to a same-origin callbackUrl", async ({
+    page,
+    signInAs,
+  }) => {
+    await signInAs({ isOnboarded: true });
+
+    const response = await page.request.get(
+      "/sign-in?callbackUrl=%2Fcommunity%2Fclx123abc",
+      { maxRedirects: 0 },
+    );
+
+    expect(response.status()).toBe(TEMPORARY_REDIRECT);
+    expect(response.headers()["location"]).toBe("/community/clx123abc");
+  });
+
+  test("an external callbackUrl is ignored", async ({ page, signInAs }) => {
+    await signInAs({ isOnboarded: true });
+
+    const response = await page.request.get(
+      "/sign-in?callbackUrl=https%3A%2F%2Fevil.example%2F",
+      { maxRedirects: 0 },
+    );
+
+    expect(response.status()).toBe(TEMPORARY_REDIRECT);
+    expect(response.headers()["location"]).toBe("/");
+  });
+
   test("permission is parameterised, and reaches the row", async ({
     prisma,
     signInAs,

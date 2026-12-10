@@ -1,4 +1,5 @@
 import type { CommunityActor } from "../actor";
+import { MISSING_PROFILE_HANDLE } from "../identity/domain/handle";
 import type { StoredCategory, StoredComment, StoredPost } from "./ports";
 
 /**
@@ -16,7 +17,18 @@ export type PublicPost = {
   id: string;
   title: string;
   content: string;
+  /** What links and filters use. Never shown to a reader as the label. */
   categorySlug: string;
+  /**
+   * What a reader sees as the post's category (SCRUM-814).
+   *
+   * **Resolved on the server, from the same row as the slug**, rather than
+   * looked up in the browser through `posts.categories`. That query is the
+   * *active* categories, so a post in a retired one (SCRUM-690) would find
+   * nothing there; here it is answered by id, which covers every post on the
+   * page by construction.
+   */
+  categoryName: string;
   author: { handle: string };
   voteCount: number;
   commentCount: number;
@@ -68,13 +80,17 @@ export type PublicCategory = {
  * Unreachable today — a post cannot be created without a `member` actor, which
  * requires a profile — but the lookup is a join that a future purge or a
  * partially-applied migration could leave short, and rendering `undefined` on
- * a public page is worse than rendering this.
+ * a public page is worse than rendering this. It is a reserved handle, so it
+ * never names a real member.
  */
-export const UNKNOWN_AUTHOR_HANDLE = "unknown";
+export const UNKNOWN_AUTHOR_HANDLE = MISSING_PROFILE_HANDLE;
+
+/** The two halves of a post's category that {@link PublicPost} carries. */
+export type PostCategoryLabel = Pick<StoredCategory, "slug" | "name">;
 
 export const toPublicPost = (
   post: StoredPost,
-  categorySlug: string,
+  category: PostCategoryLabel,
   authorHandle: string | undefined,
   viewerHasVoted = false,
   viewerHasSaved = false,
@@ -83,7 +99,8 @@ export const toPublicPost = (
   id: post.id,
   title: post.title,
   content: post.content,
-  categorySlug,
+  categorySlug: category.slug,
+  categoryName: category.name,
   author: { handle: authorHandle ?? UNKNOWN_AUTHOR_HANDLE },
   voteCount: post.voteCount,
   commentCount: post.commentCount,
@@ -138,6 +155,37 @@ export const toPublicComment = (
   edited: comment.editedAt !== null,
   viewerIsAuthor,
 });
+
+/**
+ * A post as a moderator reviewing a report sees it, in its thread (SCRUM-819).
+ *
+ * **{@link PublicPost} minus the per-viewer fields, plus `hidden`.** The
+ * moderator view is read-only, so whether the moderator voted for, saved or
+ * wrote the post decides nothing on it, and carrying those fields would invite
+ * a Vote or an Edit button onto content under review. Still no `authorId`: the
+ * thread is shown by handle, and unmasking stays `moderation.identify`'s
+ * audited act (spec §13.1, §13.3).
+ */
+export type ModeratorThreadPost = Omit<
+  PublicPost,
+  "viewerHasVoted" | "viewerHasSaved" | "viewerIsAuthor"
+> & {
+  /** Hidden by a moderator or the auto-hide threshold: students cannot see it. */
+  hidden: boolean;
+};
+
+/** A reply in the moderator view: {@link PublicComment} on the same terms. */
+export type ModeratorThreadComment = Omit<PublicComment, "viewerIsAuthor"> & {
+  hidden: boolean;
+};
+
+/** One page of the moderator view: the post, and a page of its replies. */
+export type ModeratorThread = {
+  post: ModeratorThreadPost;
+  comments: ModeratorThreadComment[];
+  /** `null` means this was the last page of replies. */
+  nextCursor: string | null;
+};
 
 /**
  * Posts in their public shape, by id, for a module that holds ids and not
@@ -212,6 +260,24 @@ export interface ContentTargetReader {
     id: string,
     excludeAuthorIds: readonly string[],
   ): Promise<ContentTarget | null>;
+}
+
+/**
+ * Where each report target lives: the id of the post whose thread shows it.
+ *
+ * **For the moderation queue's link to the reported content** (SCRUM-796). A
+ * post is its own thread; a comment's thread is its parent's. `moderation`
+ * holds only `targetType` and `targetId`, and this is what keeps the `switch`
+ * that turns them into a thread in `ContentTargets`, beside the other two.
+ *
+ * **The answer is positional**: one entry per target, in order, `null` where
+ * a comment has no row. It ignores visibility, for the reason
+ * `CommentRepository.findPostIds` gives.
+ */
+export interface ContentThreadLocator {
+  threadPostIds(
+    targets: ReadonlyArray<{ type: TargetType; id: string }>,
+  ): Promise<ReadonlyArray<string | null>>;
 }
 
 /**

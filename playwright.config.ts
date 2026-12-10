@@ -59,6 +59,7 @@ import {
   E2E_PORT,
   MOBILE_VIEWPORT,
   appServerEnv,
+  e2eCommunityEnabled,
   e2eDatabaseTarget,
 } from "./e2e/support/environment";
 
@@ -67,6 +68,11 @@ import {
 // is downloaded or a build is started. The guard never includes the connection
 // string in what it prints.
 const databaseTarget = e2eDatabaseTarget();
+
+// Which build this run is: see `e2eCommunityEnabled` for why the suite has its
+// own variable. Read once, and used both to pin the app's flag and to choose
+// which journeys are collected, so those two cannot disagree.
+const communityEnabled = e2eCommunityEnabled();
 
 export default defineConfig({
   testDir: "./e2e",
@@ -79,6 +85,19 @@ export default defineConfig({
    * wrongly.
    */
   testMatch: "**/*.e2e.ts",
+
+  /*
+   * The Community journeys need a flag-on build, and against a flag-off one
+   * every Community URL is a 404, so they are not collected at all in a
+   * flag-off run rather than collected and skipped. A skipped journey reads
+   * as covered in a summary, and the point of SCRUM-782 is that it was not.
+   *
+   * A flag-on run collects everything, because the flag-off journeys hold
+   * under the build production will serve once Community launches. CI's
+   * flag-on job narrows itself to `e2e/community/` on the command line; see
+   * `e2e.yml` for that trade.
+   */
+  testIgnore: communityEnabled ? [] : ["**/community/**"],
 
   globalSetup: "./e2e/global-setup.ts",
 
@@ -148,6 +167,6 @@ export default defineConfig({
     timeout: 5 * 60 * 1000,
     stdout: "pipe",
     stderr: "pipe",
-    env: appServerEnv(databaseTarget),
+    env: appServerEnv(databaseTarget, communityEnabled),
   },
 });

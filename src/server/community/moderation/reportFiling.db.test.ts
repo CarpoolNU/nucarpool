@@ -6,10 +6,12 @@ import type {
 } from "@prisma/client";
 import { integrationPrisma } from "../../../testing/integrationDatabase";
 import {
+  auditInTransaction,
   communityServicesFor,
   NucarpoolHostAdapter,
 } from "../../communityHost";
 import type { Member, Moderator } from "../actor";
+import { prismaReviewTransactions, type ReviewStore } from "../composition";
 import {
   PrismaCommentRepository,
   PrismaPostRepository,
@@ -26,8 +28,10 @@ import {
   seedProfile,
   seedUser,
 } from "../testing/dbFixtures";
+import { untilAnUpdateIsWaiting, valueOf } from "../testing/heldWriteRace";
 import { COMMUNITY_AUTOHIDE_REPORTERS } from "./domain/autoHide";
-import type { ReportReason } from "./ports";
+import type { ReportReason, ReviewTransactions } from "./ports";
+import type { ReviewResult } from "./public";
 import {
   PrismaReportRepository,
   type ReportStore,
@@ -44,8 +48,9 @@ import { ReportService } from "./service";
  *     per target;
  *   - the **insert-first upsert** (SCRUM-685): `PrismaReportRepository.upsert`
  *     inserts, and on P2002 updates `reason` and `message` on the existing
- *     row. It never reads first, and the update never touches `status`, so a
- *     repeat report cannot re-queue a dismissed one;
+ *     row while it is still OPEN. It never reads first, the update never
+ *     touches `status`, so a repeat report cannot re-queue a dismissed one,
+ *     and since SCRUM-805 it cannot rewrite what a moderator ruled on either;
  *   - **auto-hide** at {@link COMMUNITY_AUTOHIDE_REPORTERS} distinct open
  *     reporters, counted by `countsFor` and decided by `shouldAutoHide`;
  *   - the **dismissed-target veto** (spec §8.3): once a moderator has
@@ -66,7 +71,9 @@ import { ReportService } from "./service";
  * real repositories with a hider that writes down what each `hide` returned.
  *
  * **The threshold is read from {@link COMMUNITY_AUTOHIDE_REPORTERS}**, never
- * written as 3, because SCRUM-747 may change it.
+ * written as 3. This suite tests counting and races, not the number itself:
+ * the races here should pass whatever the threshold is. `autoHide.test.ts`
+ * fixes the value with literal boundaries (SCRUM-747 kept it at three).
  *
  * As in `engagement.db.test.ts`, no barrier forces the interleaving: one
  * `Promise.all` starts every racer before any can finish, and the races that
@@ -92,42 +99,72 @@ const servicesForRequest = () => communityServicesFor(prisma, true);
 const reportRepository = () =>
   new PrismaReportRepository(prisma as unknown as ReportStore);
 
-/**
- * `ContentTargets` exactly as `createCommunityServices` builds it, behind a
- * hider that records every `hide` result.
- *
- * Only the recording is added: each call still reaches the real
- * `PrismaPostRepository.hide` or `PrismaCommentRepository.hide`, and its
- * return value — whether the `hiddenAt: null` guard let a row move — is
- * passed back unchanged.
- */
+/** `ContentTargets` exactly as `createCommunityServices` builds it. */
 const contentTargets = () =>
   new ContentTargets(
     new PrismaPostRepository(prisma as unknown as PostStore),
     new PrismaCommentRepository(prisma as unknown as CommentStore),
   );
 
+/**
+ * `ReportService` as `createCommunityServices` builds it, with the auto-hide's
+ * hider recording every `hide` result.
+ *
+ * Only the recording (and, on request, a fault or an interleaved step) is
+ * added. The auto-hide runs in the production review transaction (SCRUM-808),
+ * and each call still reaches that transaction's own
+ * `PrismaPostVisibility.hide` or `PrismaCommentVisibility.hide`. Its return
+ * value, whether the `hiddenAt IS NULL` guard let a row move, is passed back
+ * unchanged.
+ */
 const recordingReportService = () => {
-  const targets = contentTargets();
   const hides: boolean[] = [];
-  const hider: ContentTargetHider = {
+  let failNext = false;
+  let beforeNext: (() => Promise<void>) | null = null;
+  const recording = (inner: ContentTargetHider): ContentTargetHider => ({
     hide: async (type, id, hiddenAt) => {
-      const moved = await targets.hide(type, id, hiddenAt);
+      if (failNext) {
+        failNext = false;
+        throw new Error("injected: the hide failed after the report committed");
+      }
+      const before = beforeNext;
+      beforeNext = null;
+      await before?.();
+      const moved = await inner.hide(type, id, hiddenAt);
       hides.push(moved);
       return moved;
     },
-    restore: (type, id) => targets.restore(type, id),
+    restore: (type, id) => inner.restore(type, id),
+  });
+  const real = prismaReviewTransactions(
+    prisma as unknown as ReviewStore,
+    auditInTransaction,
+  );
+  const transactions: ReviewTransactions = {
+    run: (work) =>
+      real.run((scope) => work({ ...scope, hider: recording(scope.hider) })),
   };
   const service = new ReportService(
     reportRepository(),
-    targets,
-    hider,
+    contentTargets(),
+    transactions,
     new NucarpoolHostAdapter(prisma),
   );
   return {
     service,
     /** How many `hide` calls moved a row. */
     rowsHidden: () => hides.filter(Boolean).length,
+    /** The next `hide` throws before writing (SCRUM-808); later ones are real. */
+    failNextHide: () => {
+      failNext = true;
+    },
+    /**
+     * Runs `step` inside the next `hide`, after the threshold was counted and
+     * before the row is written: the window SCRUM-808 is about.
+     */
+    beforeNextHide: (step: () => Promise<void>) => {
+      beforeNext = step;
+    },
   };
 };
 
@@ -342,6 +379,14 @@ describe("identical reports from one reporter", () => {
       where: { id: post.id },
       data: { title: "Edited title", content: "Edited body." },
     });
+    // Backdated, so the amend's own `date_modified` cannot share a
+    // millisecond with the insert's. Raw SQL bypasses `@updatedAt`, so only
+    // the statement writing the column moves it.
+    const longAgo = new Date("2026-01-01T00:00:00.000Z");
+    await prisma.communityReport.update({
+      where: { id: first?.id },
+      data: { dateModified: longAgo },
+    });
     await report(reporter, target, "HARASSMENT", "on reflection");
 
     const rows = await reportRows(target);
@@ -354,17 +399,22 @@ describe("identical reports from one reporter", () => {
       contentSnapshot: `${post.title}\n\n${post.content}`,
       dateCreated: first?.dateCreated,
     });
+    expect(rows[0]?.dateModified.getTime()).toBeGreaterThan(longAgo.getTime());
   });
 });
 
 describe("a repeat report after a moderator has dismissed it", () => {
-  it("keeps the row DISMISSED, with the moderator's verdict, when the reporter reports again", async () => {
+  // SCRUM-805: the decision is "acknowledge, change nothing". Reopening is
+  // ruled out by the port (one reporter could keep a dismissed report in the
+  // queue forever), and amending would rewrite what the moderator ruled on.
+  it("keeps the row DISMISSED, with the reason and message the moderator ruled on, when the reporter reports again", async () => {
     const target = postTarget(await seedTargetPost());
     const reporter = await seedReporter();
     const moderator = await seedModerator();
 
-    await report(reporter, target, "SPAM");
+    await report(reporter, target, "SPAM", "first look");
     await dismiss(moderator, reporter, target);
+    const [ruledOn] = await reportRows(target);
 
     await expect(
       report(reporter, target, "HARASSMENT", "Please look again."),
@@ -376,26 +426,28 @@ describe("a repeat report after a moderator has dismissed it", () => {
       status: "DISMISSED",
       reviewedById: moderator.userId,
       reviewNote: "Looked at it; it stays up.",
-      // The reporter may still correct what they said.
-      reason: "HARASSMENT",
-      message: "Please look again.",
+      reason: "SPAM",
+      message: "first look",
+      dateModified: ruledOn?.dateModified,
     });
     expect(
       await prisma.communityReport.count({ where: { status: "OPEN" } }),
     ).toBe(0);
   });
 
-  it("keeps the row DISMISSED when the reporter re-reports eight times at once", async () => {
+  it("keeps the row DISMISSED, reason and message unchanged, when the reporter re-reports eight times at once", async () => {
     // Every racer collides with the existing row, so every one takes the
-    // update path at once. None of them may reopen it.
+    // update path at once. None of them may reopen it or rewrite it.
     const target = postTarget(await seedTargetPost());
     const reporter = await seedReporter();
     const moderator = await seedModerator();
-    await report(reporter, target);
+    await report(reporter, target, "SPAM", "first look");
     await dismiss(moderator, reporter, target);
 
     const { rejected } = await settle(
-      Array.from({ length: RACERS }, () => report(reporter, target, "SPAM")),
+      Array.from({ length: RACERS }, (_, i) =>
+        report(reporter, target, "HARASSMENT", `attempt ${i}`),
+      ),
     );
 
     expect(rejected).toEqual([]);
@@ -404,8 +456,59 @@ describe("a repeat report after a moderator has dismissed it", () => {
     expect(rows[0]).toMatchObject({
       status: "DISMISSED",
       reviewedById: moderator.userId,
+      reason: "SPAM",
+      message: "first look",
     });
   });
+});
+
+describe("the amend, one layer down", () => {
+  it.each(["DISMISSED", "REVIEWED"] as const)(
+    "leaves a %s report's reason, message and date_modified untouched, and still reports it as existing",
+    async (status) => {
+      // The repository is asked directly, so the visibility read cannot
+      // refuse first: a REVIEWED report's target is hidden, and through the
+      // service a re-report of it never reaches the repository. The guard
+      // must hold on its own anyway.
+      const post = await seedTargetPost();
+      const reporter = await seedReporter();
+      const moderator = await seedModerator();
+      const repository = reportRepository();
+      const input = {
+        reporterId: reporter.userId,
+        reportedUserId: post.authorId,
+        targetType: "POST" as const,
+        targetId: post.id,
+        contentSnapshot: `${post.title}\n\n${post.content}`,
+        dateCreated: new Date(),
+      };
+
+      await expect(
+        repository.upsert({ ...input, reason: "SPAM", message: "first look" }),
+      ).resolves.toBe("created");
+      const [filed] = await reportRows(postTarget(post));
+      if (!filed) throw new Error("the report was not filed");
+      await expect(
+        repository.resolve({
+          reportId: filed.id,
+          status,
+          reviewedById: moderator.userId,
+          reviewNote: "ruled on",
+        }),
+      ).resolves.toBe(true);
+      const [ruledOn] = await reportRows(postTarget(post));
+
+      await expect(
+        repository.upsert({
+          ...input,
+          reason: "HARASSMENT",
+          message: "look again",
+        }),
+      ).resolves.toBe("updated");
+
+      expect(await reportRows(postTarget(post))).toEqual([ruledOn]);
+    },
+  );
 });
 
 describe("auto-hide", () => {
@@ -484,11 +587,17 @@ describe("auto-hide", () => {
     }
   });
 
-  it("hides a comment exactly once when the threshold's worth of reporters race", async () => {
+  it("hides a comment exactly once when the threshold's worth of reporters race, and lowers its post's count once", async () => {
     // A comment is hidden by its own `updateMany`, in its own table, so it
     // gets its own race.
     const comment = await seedTargetComment();
     const target: Target = { targetType: "COMMENT", targetId: comment.id };
+    // The comment and one other, so a hide that moved the count twice shows as
+    // 0 rather than disappearing into the floor (SCRUM-806).
+    await prisma.communityPost.update({
+      where: { id: comment.postId },
+      data: { commentCount: 2 },
+    });
     const reporters = await seedReporters(THRESHOLD);
     const { service, rowsHidden } = recordingReportService();
 
@@ -501,6 +610,14 @@ describe("auto-hide", () => {
     expect(rejected).toEqual([]);
     expect(await hiddenAt(target)).toEqual(expect.any(Date));
     expect(rowsHidden()).toBe(1);
+    expect(
+      (
+        await prisma.communityPost.findUniqueOrThrow({
+          where: { id: comment.postId },
+          select: { commentCount: true },
+        })
+      ).commentCount,
+    ).toBe(1);
   });
 
   it("refuses a further report once the target is hidden, and keeps the evidence it has", async () => {
@@ -603,6 +720,84 @@ describe("the dismissed-target veto", () => {
     );
 
     expect(rejected).toEqual([]);
+    expect(await hiddenAt(target)).toBeNull();
+  });
+});
+
+describe("a hide that fails after the threshold's report committed (SCRUM-808)", () => {
+  it("hides the target when the reporter retries", async () => {
+    // The insert is its own autocommit, so the third report survives a hide
+    // that throws. The reporter's retry is then an amend, and only a re-count
+    // on the amend can finish what the first attempt started.
+    const target = postTarget(await seedTargetPost());
+    const reporters = await seedReporters(THRESHOLD);
+    const last = reporters[THRESHOLD - 1];
+    if (!last) throw new Error("the threshold seeded no reporter");
+    const { service, failNextHide } = recordingReportService();
+
+    for (const reporter of reporters.slice(0, -1)) {
+      await service.create(reporter, { ...target, reason: "HARASSMENT" });
+    }
+    failNextHide();
+    await expect(
+      service.create(last, { ...target, reason: "HARASSMENT" }),
+    ).rejects.toThrow("injected");
+    expect(await reportRows(target)).toHaveLength(THRESHOLD);
+    expect(await hiddenAt(target)).toBeNull();
+
+    await service.create(last, { ...target, reason: "HARASSMENT" });
+
+    expect(await hiddenAt(target)).toEqual(expect.any(Date));
+  });
+});
+
+describe("a dismissal racing the threshold's hide (SCRUM-808)", () => {
+  it("leaves the target visible when a moderator dismisses between the count and the hide", async () => {
+    // The threshold's report has been counted and the hide is about to run
+    // when a moderator dismisses one of the reports. The dismissal's restore
+    // finds nothing hidden, so if the hide then lands, the content stays down
+    // over a dismissed report and the veto never gets its say.
+    //
+    // The review is the real one, `lockTarget` first. It is started from
+    // inside the hide and the hide waits until it has either queued on a lock
+    // or finished, so whichever of those the filing allows is what happens.
+    const target = postTarget(await seedTargetPost());
+    const moderator = await seedModerator();
+    const reporters = await seedReporters(THRESHOLD);
+    const [first] = reporters;
+    const last = reporters[THRESHOLD - 1];
+    if (!first || !last) throw new Error("the threshold seeded no reporter");
+    const { service, beforeNextHide } = recordingReportService();
+
+    for (const reporter of reporters.slice(0, -1)) {
+      await service.create(reporter, { ...target, reason: "HARASSMENT" });
+    }
+
+    // A holder, because the hide assigns it from inside a closure.
+    const race: { dismissal?: Promise<PromiseSettledResult<ReviewResult>> } =
+      {};
+    beforeNextHide(async () => {
+      let settled = false;
+      race.dismissal = Promise.allSettled([
+        dismiss(moderator, first, target),
+      ]).then(([outcome]) => {
+        settled = true;
+        return outcome!;
+      });
+      await untilAnUpdateIsWaiting(prisma, () => settled);
+    });
+
+    await service.create(last, { ...target, reason: "HARASSMENT" });
+    if (race.dismissal === undefined)
+      throw new Error("the threshold never hid");
+
+    // The review queued behind the filing's lock, so the filing's hide went
+    // first and the review then found it hidden by the threshold, which is
+    // what a dismissal restores.
+    expect(valueOf(await race.dismissal)).toMatchObject({
+      status: "DISMISSED",
+      targetRestored: true,
+    });
     expect(await hiddenAt(target)).toBeNull();
   });
 });

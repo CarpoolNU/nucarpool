@@ -166,6 +166,12 @@ export class FakePostRepository implements PostRepository {
     return row;
   }
 
+  /** Hidden rows in, deleted rows out, no block filter — see the port. */
+  async findForModeratorById(postId: string): Promise<StoredPost | null> {
+    const row = this.rows.find((candidate) => candidate.id === postId);
+    return row && row.deletedAt === null ? row : null;
+  }
+
   /** The same collapse as {@link findVisibleById}, applied to a set of ids. */
   async findVisibleByIds(
     postIds: readonly string[],

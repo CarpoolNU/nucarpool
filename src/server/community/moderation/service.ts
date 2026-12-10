@@ -1,7 +1,7 @@
 import { requireModerator, type CommunityActor, type Member } from "../actor";
 import type {
-  ContentTargetHider,
   ContentTargetReader,
+  ContentThreadLocator,
   TargetType,
 } from "../content/public";
 import type { CommunityHostPort } from "../host/CommunityHostPort";
@@ -18,7 +18,12 @@ import {
   REPORT_MESSAGE_MAX_LENGTH,
   REVIEW_NOTE_MAX_LENGTH,
 } from "./domain/reportLimits";
-import type { ReportReason, ReportRepository, ReportStatus } from "./ports";
+import type {
+  ReportReason,
+  ReportRepository,
+  ReportStatus,
+  ReviewTransactions,
+} from "./ports";
 import {
   toQueuedReport,
   type ReportQueuePage,
@@ -53,12 +58,38 @@ import {
  * insert does not depend on the target still being visible, and the unique
  * `(reporterId, targetType, targetId)` triple — not a prior read — decides
  * whether the report is new.
+ *
+ * **The threshold is evaluated on every filing, an amend included**
+ * (SCRUM-808). The insert commits on its own, before the hide, so a hide that
+ * fails leaves the threshold's report stored over a visible target. The
+ * reporter's retry is then an amend, and if only a new report counted, nothing
+ * would hide the target until another distinct reporter arrived. A re-count
+ * that finds the target already past the threshold and already hidden moves
+ * no row, because the hide is guarded on `hiddenAt IS NULL`.
+ *
+ * **The count and the hide run in one transaction, after `lockTarget`, the
+ * way a moderator's review does** (SCRUM-808). As two autocommits, a
+ * moderator could dismiss one of the reports between them: the dismissal's
+ * restore found nothing hidden, the hide landed afterwards, and the content
+ * stayed down over a dismissed report the veto never saw. Under the lock the
+ * filing and the review take turns. If the review goes first, the count
+ * sees its `DISMISSED` and the veto holds. If the filing goes first, the
+ * review finds the target hidden by the threshold and restores it. The insert
+ * stays outside, for the reason above: the report must land whatever happens
+ * to the hide.
+ *
+ * A conditional hide (`... AND NOT EXISTS` a dismissed report) was the other
+ * way to close the race, and it was not taken. That `UPDATE` can lock the
+ * target's row and then wait on the report rows, which is the opposite order
+ * to a review's, so the two could deadlock. It would also put report SQL
+ * inside `content`.
  */
 export class ReportService {
   constructor(
     private readonly reports: ReportRepository,
     private readonly targets: ContentTargetReader,
-    private readonly hider: ContentTargetHider,
+    /** The auto-hide's transaction; the same one a review runs in. */
+    private readonly transactions: ReviewTransactions,
     private readonly host: CommunityHostPort,
   ) {}
 
@@ -87,7 +118,7 @@ export class ReportService {
       throw new ContentUnavailableError();
     }
 
-    const outcome = await this.reports.upsert({
+    await this.reports.upsert({
       reporterId: actor.userId,
       reportedUserId: target.authorId,
       targetType: input.targetType,
@@ -98,22 +129,16 @@ export class ReportService {
       dateCreated: this.host.now(),
     });
 
-    // Only a new report can move the count of distinct reporters. An update
-    // changes the reason and the message and nothing the threshold reads, so
-    // re-counting would be a query that can only return the same answer.
-    if (outcome === "created") {
-      const counts = await this.reports.countsFor(
-        input.targetType,
-        input.targetId,
-      );
+    await this.transactions.run(async ({ reports, hider }) => {
+      // First, so the count below waits for any review of this target to
+      // commit. The count is the transaction's first plain `SELECT`, so its
+      // REPEATABLE READ snapshot is taken after the lock was granted.
+      await reports.lockTarget(input.targetType, input.targetId);
+      const counts = await reports.countsFor(input.targetType, input.targetId);
       if (shouldAutoHide(counts)) {
-        await this.hider.hide(
-          input.targetType,
-          input.targetId,
-          this.host.now(),
-        );
+        await hider.hide(input.targetType, input.targetId, this.host.now());
       }
-    }
+    });
 
     return { acknowledged: true };
   }
@@ -142,8 +167,9 @@ export class ReportService {
  * boundary.
  *
  * **Moderator access is recorded, not merely allowed** (spec §13.3). Each
- * method writes its audit entry before it returns, and the trigger is access,
- * not success: a review that loses the race to another moderator is recorded
+ * method writes its audit entry before it returns — `review` inside the same
+ * transaction as the decision it records — and the trigger is access, not
+ * success: a review that loses the race to another moderator is recorded
  * too, as the distinct outcome `ALREADY_RESOLVED`. The loser had read the full
  * stored report, reporter and reported ids included, before its update matched
  * nothing, which is the same access an empty queue page audits.
@@ -155,9 +181,11 @@ export class ReportService {
 export class ModerationService {
   constructor(
     private readonly reports: ReportRepository,
-    private readonly hider: ContentTargetHider,
     private readonly profiles: ProfileReader,
+    /** Read-only: it places a target in its thread, and can hide nothing. */
+    private readonly threads: ContentThreadLocator,
     private readonly host: CommunityHostPort,
+    private readonly reviews: ReviewTransactions,
   ) {}
 
   /**
@@ -245,10 +273,21 @@ export class ModerationService {
     const openUrgentCount =
       after === null ? await this.reports.countOpenUrgent() : null;
 
+    // Where each target lives and how many reports are on it (SCRUM-796),
+    // after the audit for the same reason as the two reads above. Both are
+    // positional, one entry per row of `page`.
+    const postIds = await this.threads.threadPostIds(
+      page.map((row) => ({ type: row.targetType, id: row.targetId })),
+    );
+    const openCounts = await this.reports.countOpenByTarget(page);
+
     const last = page[page.length - 1];
     return {
-      reports: page.map((row) =>
-        toQueuedReport(row, handles.get(row.reportedUserId)?.handle),
+      reports: page.map((row, index) =>
+        toQueuedReport(row, handles.get(row.reportedUserId)?.handle, {
+          postId: postIds[index] ?? null,
+          openReportCount: openCounts[index] ?? 0,
+        }),
       ),
       openUrgentCount,
       nextCursor:
@@ -265,28 +304,31 @@ export class ModerationService {
   /**
    * Hides the reported content or dismisses the report, once.
    *
-   * **The conditional update is the arbiter, not the read.** `findById` exists
-   * only to refuse an unknown id; two moderators can both read the report as
-   * open and both proceed. `resolve` writes only while the status is still
-   * `OPEN`, so exactly one of them gets `true`, and the other's `false` becomes
-   * `AlreadyResolvedError`: one resolution and one clear refusal, never two.
+   * **One transaction, and the audit entry is inside it** (SCRUM-791). The
+   * resolution, the hide or restore, the sibling sweep and the audit row all
+   * commit together through {@link ReviewTransactions}, or none of them does.
+   * A fault anywhere — a dropped connection after `resolve`, a lock timeout in
+   * the sweep, a failed audit insert — leaves the report `OPEN`, the target as
+   * it was and nothing recorded, so the moderator's retry succeeds. Before,
+   * each was its own autocommit: a fault after `resolve` left the report
+   * `REVIEWED` over content that was still up, with no audit entry, and the
+   * retry was refused as `ALREADY_RESOLVED`.
    *
-   * **The report is resolved before the content is touched**, so only the
-   * winner acts on the target. Hiding first would let the loser of a HIDE
-   * versus DISMISS race hide content the winner had just cleared.
+   * **The target's reports are locked first, so reviews of one target take
+   * turns.** Without it, two reviews of different reports on the same target
+   * would each lock their own report and then wait on the other's, and MySQL
+   * would kill one as a deadlock; see `ReportRepository.lockTarget`.
    *
-   * **The cost of that order is a window with nothing transactional across
-   * it.** If `resolve` succeeds and `hide` then throws, or the process dies
-   * between them, the report is `REVIEWED` over content that is still visible.
-   * A plain throw from `hide` opens the same window as a crash. It is
-   * self-concealing: the report is no longer `OPEN`, so it drops out of the
-   * default queue and nothing resurfaces it, and a moderator who retries gets
-   * `AlreadyResolvedError`, which reads as "someone else handled it" while the
-   * content is still up. The other order would fail safe, a hidden post with an
-   * open report, but only by giving up the race guarantee above, and a report
-   * left open is at least visible. There is no reconciliation path today: a
-   * stuck row is found only by comparing reviewed reports against visible
-   * targets.
+   * **The conditional update is the arbiter, not the read.** `findById`
+   * exists only to refuse an unknown id, and runs before the transaction so
+   * that a refusal opens none. `resolve` writes only while the status is still
+   * `OPEN`, so exactly one of two moderators reviewing the same report gets
+   * `true`, and the other's `false` becomes `AlreadyResolvedError`: one
+   * resolution and one clear refusal, never two.
+   *
+   * **The loser's audit entry is returned out of the transaction, not
+   * thrown.** A throw inside it would roll the entry back with everything
+   * else, so the refusal is recorded, committed, and only then thrown.
    *
    * **An unknown id is `ContentUnavailableError`**, the same refusal as any
    * other absence, so a probe cannot enumerate report ids.
@@ -317,39 +359,16 @@ export class ModerationService {
    * `hiddenAt` cannot say who hid a row, which is why the answer comes from the
    * reports.
    *
-   * **That read decides policy, not concurrency.** The `unhide` `WHERE` is
-   * still what arbitrates, and `targetRestored` is what it returned. The guard
-   * has no sequential job: a moderator's `HIDE` resolves every sibling and
-   * `ReportService.create` refuses a hidden target, so no open report can sit
-   * on a moderator-hidden target except by a race. It exists for that race and
-   * is not atomic with the restore, so it is backed by a compensation.
-   *
-   * **The race is a lost update between two moderators, not a partial
-   * failure.** A dismisses one report and reads the counts (no `REVIEWED`); B
-   * hides on a different report of the same auto-hidden target, so B's
-   * `resolve` commits and B's `hide` moves nothing, the row already being down;
-   * A then restores. B's deliberate decision is silently reversed, and the
-   * dismissed report then vetoes any later auto-hide. That is a different thing
-   * from the `resolve`-then-`hide` window above, which is one actor's failure
-   * that a retry sees as a `REVIEWED` report over visible content.
-   *
-   * **After a successful restore the counts are read once more, and a
-   * `REVIEWED` report puts the hide back.** This is compensation after the
-   * write, not a guard before it; the `WHERE` clauses stay the arbiter. It is
-   * sound because the bad case needs B's `resolve` to have committed before A's
-   * restore, so a read after the restore always sees it; and if B's `resolve`
-   * lands later, B's own `hide` finds a visible row and wins, which makes A's
-   * re-hide a no-op. The costs are one extra read on the rare path where a
-   * restore succeeded, a moment of visibility in between, and a fresh
-   * `hiddenAt` stamped by the re-hide.
-   *
-   * **The compensation can itself fail, and that is not silent.** The restore
-   * has committed by then, so a failed re-read or re-hide leaves the target
-   * visible and a moderator's decision reversed. The audit entry is written
-   * anyway, with `targetRestored: true` and `compensationFailed: true`, and
-   * the error is then rethrown. A retry cannot repair it — this report is
-   * already `DISMISSED` — so the record, and the error the moderator sees, are
-   * what remain to act on.
+   * **That read is now stable until the restore, because of the lock.** It
+   * used to race: a second moderator's `HIDE` on another report of the same
+   * auto-hidden target could commit its `REVIEWED` between this read and the
+   * restore, and the restore then reversed a deliberate hide, which a
+   * re-read-and-re-hide compensation had to repair after the fact. Under the
+   * target lock that `HIDE` waits for this review to commit, and then finds the
+   * target visible and hides it itself, so there is nothing to compensate for.
+   * The read is also the transaction's first plain `SELECT`, so its snapshot is
+   * taken after the lock was granted — the `blocks.ts` REPEATABLE READ hazard
+   * cannot hide a competitor's committed verdict from it.
    */
   async review(
     actor: CommunityActor,
@@ -364,121 +383,90 @@ export class ModerationService {
     }
 
     const status = input.action === "HIDE" ? "REVIEWED" : "DISMISSED";
-    const won = await this.reports.resolve({
-      reportId: report.id,
-      status,
-      reviewedById: moderator.userId,
-      reviewNote: note,
-    });
     const selfFiled = report.reporterId === moderator.userId;
-    if (!won) {
-      // The report was read in full above, so this is access, and it is
-      // recorded as an outcome that cannot be mistaken for a decision.
-      await this.host.recordModeratorAction({
-        moderatorId: moderator.userId,
-        action: "community.moderation.review",
-        targetId: report.id,
-        metadata: {
-          attempted: input.action,
-          outcome: "ALREADY_RESOLVED",
-          selfFiled,
-        },
-      });
-      throw new AlreadyResolvedError();
-    }
 
-    let targetHidden = false;
-    let targetRestored = false;
-    let siblingsResolved = 0;
-    // Set when the compensation below threw, so the record can say so and the
-    // error can still reach the caller once it is written.
-    let compensationFailed = false;
-    let compensationError: unknown;
-    if (input.action === "HIDE") {
-      targetHidden = await this.hider.hide(
-        report.targetType,
-        report.targetId,
-        this.host.now(),
-      );
-      siblingsResolved = await this.reports.resolveSiblings({
-        targetType: report.targetType,
-        targetId: report.targetId,
-        exceptReportId: report.id,
-        status,
-        reviewedById: moderator.userId,
-      });
-    } else {
-      // The read comes after this moderator's own `resolve`, which is what
-      // closes the race with another moderator acting on this same report:
-      // only the winner of that `resolve` gets here, and it is not racing
-      // itself. A different report's `REVIEWED` can still land after the read,
-      // which is what the re-read below covers.
-      const counts = await this.reports.countsFor(
-        report.targetType,
-        report.targetId,
-      );
-      if (!counts.hasReviewedReport) {
-        targetRestored = await this.hider.restore(
-          report.targetType,
-          report.targetId,
-        );
-        if (targetRestored) {
-          // Compensation, not a guard: see the lost-update note above.
-          //
-          // **A throw here is caught, audited and then rethrown**, because the
-          // restore has already committed. Letting it escape would skip the
-          // audit below and leave a moderator's decision reversed with no
-          // record, and a retry would get `AlreadyResolvedError` since this
-          // report is already `DISMISSED` — the same hole `queue` closes by
-          // writing its audit before it returns. The content *is* visible, so
-          // the record says `targetRestored: true`, and `compensationFailed`
-          // is what tells it apart from an ordinary restore.
-          try {
-            const after = await this.reports.countsFor(
+    const result = await this.reviews.run(
+      async ({ reports, hider, audit }): Promise<ReviewResult | null> => {
+        await reports.lockTarget(report.targetType, report.targetId);
+
+        const won = await reports.resolve({
+          reportId: report.id,
+          status,
+          reviewedById: moderator.userId,
+          reviewNote: note,
+        });
+        if (!won) {
+          // The report was read in full above, so this is access, and it is
+          // recorded as an outcome that cannot be mistaken for a decision.
+          await audit.recordModeratorAction({
+            moderatorId: moderator.userId,
+            action: "community.moderation.review",
+            targetId: report.id,
+            metadata: {
+              attempted: input.action,
+              outcome: "ALREADY_RESOLVED",
+              selfFiled,
+            },
+          });
+          return null;
+        }
+
+        let targetHidden = false;
+        let targetRestored = false;
+        let siblingsResolved = 0;
+        if (input.action === "HIDE") {
+          targetHidden = await hider.hide(
+            report.targetType,
+            report.targetId,
+            this.host.now(),
+          );
+          siblingsResolved = await reports.resolveSiblings({
+            targetType: report.targetType,
+            targetId: report.targetId,
+            exceptReportId: report.id,
+            status,
+            reviewedById: moderator.userId,
+          });
+        } else {
+          const counts = await reports.countsFor(
+            report.targetType,
+            report.targetId,
+          );
+          if (!counts.hasReviewedReport) {
+            targetRestored = await hider.restore(
               report.targetType,
               report.targetId,
             );
-            if (after.hasReviewedReport) {
-              await this.hider.hide(
-                report.targetType,
-                report.targetId,
-                this.host.now(),
-              );
-              targetRestored = false;
-            }
-          } catch (error) {
-            compensationFailed = true;
-            compensationError = error;
           }
         }
-      }
-    }
 
-    // After the outcome is known, because the record names it; before the
-    // return, for the reason `queue` gives. A moderator reviewing a report
-    // they filed themselves is allowed, and is visible here.
-    await this.host.recordModeratorAction({
-      moderatorId: moderator.userId,
-      action: "community.moderation.review",
-      targetId: report.id,
-      metadata: {
-        decision: input.action,
-        outcome: status,
-        targetHidden,
-        targetRestored,
-        compensationFailed,
-        siblingsResolved,
-        selfFiled,
+        // After the outcome is known, because the record names it; inside the
+        // transaction, so the decision and its record cannot be separated. A
+        // moderator reviewing a report they filed themselves is allowed, and
+        // is visible here.
+        await audit.recordModeratorAction({
+          moderatorId: moderator.userId,
+          action: "community.moderation.review",
+          targetId: report.id,
+          metadata: {
+            decision: input.action,
+            outcome: status,
+            targetHidden,
+            targetRestored,
+            siblingsResolved,
+            selfFiled,
+          },
+        });
+
+        return { reportId: report.id, status, targetHidden, targetRestored };
       },
-    });
+    );
 
-    // After the audit, so the moderator is told the review did not complete
-    // cleanly rather than seeing a success that left their decision undone.
-    if (compensationFailed) {
-      throw compensationError;
+    // After the commit, so the refusal's audit entry is kept.
+    if (result === null) {
+      throw new AlreadyResolvedError();
     }
-
-    return { reportId: report.id, status, targetHidden, targetRestored };
+    return result;
   }
 
   /**
@@ -538,6 +526,14 @@ export class ModerationService {
 
     // Before the host, for the reason above. `metadata.contentId` is the
     // reported post or comment; the entry's own `targetId` is the report.
+    //
+    // `selfFiled` as in `review` (SCRUM-804). A moderator is also a member and
+    // can report any post they can see, so "report it, then identify my own
+    // report" unmasks anyone visible. That stays allowed — refusing it is a
+    // policy decision for spec §17.4 — but the row must say so on its face,
+    // rather than leave an auditor to join against the report's reporter. A
+    // boolean, not the reporter's id: when it is true the reporter is this
+    // row's own actor, and when it is false §13.4 keeps them unnamed.
     await this.host.recordModeratorAction({
       moderatorId: moderator.userId,
       action: "community.moderation.identify",
@@ -546,6 +542,7 @@ export class ModerationService {
         targetType: report.targetType,
         contentId: report.targetId,
         reason: report.reason,
+        selfFiled: report.reporterId === moderator.userId,
       },
     });
 

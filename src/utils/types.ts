@@ -33,7 +33,7 @@ export type AdminUser = {
 
 /** One row of `AdminAuditLog`, as `getAuditLog` returns it. */
 export type AdminAuditLogEntry =
-  RouterOutput["user"]["admin"]["getAuditLog"][number];
+  RouterOutput["user"]["admin"]["getAuditLog"]["entries"][number];
 
 /** The narrow per-user projection `summariseUsers` reduces, one row per user. */
 export type AdminUserRow = {
@@ -149,6 +149,13 @@ export type AdminDashboardStats =
   RouterOutput["user"]["admin"]["getDashboardStats"];
 export type AdminDashboardSeries =
   RouterOutput["user"]["admin"]["getDashboardSeries"];
+export type AdminCampaignSeries =
+  RouterOutput["user"]["admin"]["getCampaignSeries"];
+export type AdminCampaignExport =
+  RouterOutput["user"]["admin"]["getCampaignExport"];
+/** One Data-tab export's dataset: the PDF and every CSV are built from it (SCRUM-832). */
+export type AdminReportDataset =
+  RouterOutput["user"]["admin"]["getReportDataset"];
 
 export type OnboardingFormInputs = {
   role: Role;

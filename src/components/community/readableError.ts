@@ -31,6 +31,32 @@ const FALLBACK = {
 export type ErrorSource = keyof typeof FALLBACK;
 
 /**
+ * A request that never reached the server, whichever kind of request it was.
+ *
+ * **One sentence for both sources**, because neither fallback above is true
+ * of it: the link was fine and so was what the person entered.
+ */
+const UNREACHABLE =
+  "Couldn't reach CarpoolNU — check your connection and try again.";
+
+/**
+ * What each engine's `fetch` rejects with when the request does not get out —
+ * Chromium, WebKit, Gecko. tRPC's client error takes its message from that
+ * `TypeError` unchanged, so this is what a dropped connection put on screen
+ * (SCRUM-810).
+ *
+ * **Matched whole rather than by substring**, so a sentence a service wrote is
+ * never mistaken for one of these. The cost is that an engine rewording its
+ * message falls through to showing the browser's text again — the behaviour
+ * before this existed, rather than a wrong sentence.
+ */
+const NETWORK_FAILURE_MESSAGES: ReadonlySet<string> = new Set([
+  "Failed to fetch",
+  "Load failed",
+  "NetworkError when attempting to fetch resource.",
+]);
+
+/**
  * Whether a message is serialized JSON rather than prose.
  *
  * **Any JSON array or object counts, not only a list of Zod issues.** The bar
@@ -51,10 +77,25 @@ const isSerialized = (message: string): boolean => {
   }
 };
 
+/**
+ * Whether a query failed because the thing it asked for is not there.
+ *
+ * **The only failure a page may render as "gone".** The service answers a
+ * deleted, hidden or blocked target with NOT_FOUND on purpose, so that copy is
+ * right for it — but a dropped connection arrives with no `data` at all, and a
+ * 500 with a code that says nothing about the content. Calling either of those
+ * a removal tells a reader on a flaky phone that a post they can still reach
+ * was deleted (SCRUM-792).
+ */
+export const isNotFound = (
+  error: { data?: { code?: string } | null } | null | undefined,
+): boolean => error?.data?.code === "NOT_FOUND";
+
 export const readableError = (
   message: string | null | undefined,
   source: ErrorSource = "request",
 ): string | null => {
   if (message === null || message === undefined) return null;
+  if (NETWORK_FAILURE_MESSAGES.has(message.trim())) return UNREACHABLE;
   return isSerialized(message) ? FALLBACK[source] : message;
 };
