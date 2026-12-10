@@ -1303,6 +1303,161 @@ describe("the duplicate-content guard", () => {
 });
 
 /**
+ * The "All" feed, the landing page, against a real MySQL (SCRUM-788).
+ *
+ * With no category chosen, the feed query has no `categoryId` to lead with,
+ * so none of the `categoryId`-led cursor tuples can serve it. Before
+ * `@@index([dateCreated, id])` and `@@index([voteCount, id])` existed, every
+ * page of it was a full scan of `community_post` and a filesort. What this
+ * pins is that both orders, first page and cursor page alike, are read in
+ * index order and stop at the limit.
+ *
+ * **Two hundred posts, because the plan depends on the row count.** Below
+ * roughly twice the page size MySQL rightly prefers to read the whole table
+ * and sort it, since it reads every row either way; measured on 8.0, the
+ * crossover for rows this small falls between 50 and 100. Two hundred keeps a
+ * clear margin without making the seed slow.
+ */
+describe("the All feed's plan", () => {
+  const POSTS = 200;
+  const PAGE = 21;
+
+  type FeedPlan = {
+    key?: string;
+    access_type: string;
+    using_filesort: boolean;
+  };
+
+  /**
+   * The plan for the feed query in one order.
+   *
+   * A hand-written mirror of what `PrismaPostRepository.list` sends with
+   * `categoryId: null` and no search or block list: the same predicates,
+   * keyset `OR` and `ORDER BY … LIMIT … OFFSET`. Prisma's full column list and
+   * backticks do not change the access path. `ANALYZE TABLE` first, for the
+   * reason the duplicate-content guard's `plan` gives.
+   *
+   * A sorted query nests its table under `ordering_operation`, which is also
+   * where MySQL reports whether it had to filesort.
+   */
+  const feedPlan = async (
+    sql: string,
+    ...values: unknown[]
+  ): Promise<FeedPlan> => {
+    await prisma.$queryRawUnsafe("ANALYZE TABLE community_post");
+    const rows = await prisma.$queryRawUnsafe<Record<string, unknown>[]>(
+      `EXPLAIN FORMAT=JSON ${sql}`,
+      ...values,
+    );
+    expect(rows).toHaveLength(1);
+    const [json] = Object.values(rows[0]!);
+    const parsed = JSON.parse(String(json)) as {
+      query_block: {
+        ordering_operation?: {
+          using_filesort: boolean;
+          table: Omit<FeedPlan, "using_filesort">;
+        };
+      };
+    };
+    const ordering = parsed.query_block.ordering_operation;
+    if (!ordering) throw new Error("the plan has no ordering operation");
+    return { ...ordering.table, using_filesort: ordering.using_filesort };
+  };
+
+  const VISIBLE = "deleted_at IS NULL AND hidden_at IS NULL";
+
+  /**
+   * Posts across two categories, so the `categoryId`-led tuples are there to
+   * be wrongly chosen, with a few hidden and deleted among them.
+   */
+  const seedFeed = async (): Promise<CommunityPost[]> => {
+    const author = await seedActor();
+    const categories = [await seedCategory(prisma), await seedCategory(prisma)];
+    const now = Date.now();
+    await prisma.communityPost.createMany({
+      data: Array.from({ length: POSTS }, (_, i) => ({
+        authorId: author.userId,
+        categoryId: categories[i % 2]!.id,
+        title: `Post ${i}`,
+        content: `Body ${i}`,
+        voteCount: i % 7,
+        hiddenAt: i % 25 === 0 ? new Date(now) : null,
+        deletedAt: i % 31 === 0 ? new Date(now) : null,
+        dateCreated: new Date(now - i * 60 * 1000),
+      })),
+    });
+    return prisma.communityPost.findMany();
+  };
+
+  it.each([
+    {
+      order: "New",
+      key: "community_post_date_created_id_idx",
+      orderBy: "date_created DESC, id DESC",
+    },
+    {
+      order: "Top",
+      key: "community_post_vote_count_id_idx",
+      orderBy: "vote_count DESC, id DESC",
+    },
+  ])(
+    "reads the first page of $order in index order, with no filesort",
+    async ({ key, orderBy }) => {
+      await seedFeed();
+
+      const row = await feedPlan(
+        `SELECT id FROM community_post WHERE ${VISIBLE} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+        PAGE,
+        0,
+      );
+
+      expect(row.key).toBe(key);
+      expect(row.using_filesort).toBe(false);
+    },
+  );
+
+  it("reads a later page of New from the cursor onward, with no filesort", async () => {
+    const posts = await seedFeed();
+    const cursor = [...posts].sort(
+      (a, b) =>
+        b.dateCreated.getTime() - a.dateCreated.getTime() ||
+        (a.id < b.id ? 1 : -1),
+    )[PAGE - 1]!;
+
+    const row = await feedPlan(
+      `SELECT id FROM community_post WHERE ${VISIBLE} AND (date_created < ? OR (date_created = ? AND id < ?)) ORDER BY date_created DESC, id DESC LIMIT ? OFFSET ?`,
+      cursor.dateCreated,
+      cursor.dateCreated,
+      cursor.id,
+      PAGE,
+      0,
+    );
+
+    expect(row.key).toBe("community_post_date_created_id_idx");
+    expect(row.using_filesort).toBe(false);
+  });
+
+  it("reads a later page of Top from the cursor onward, with no filesort", async () => {
+    const posts = await seedFeed();
+    const cursor = [...posts].sort(
+      (a, b) => b.voteCount - a.voteCount || (a.id < b.id ? 1 : -1),
+    )[PAGE - 1]!;
+
+    const row = await feedPlan(
+      `SELECT id FROM community_post WHERE ${VISIBLE} AND (vote_count < ? OR (vote_count = ? AND id < ?)) ORDER BY vote_count DESC, id DESC LIMIT ? OFFSET ?`,
+      cursor.voteCount,
+      cursor.voteCount,
+      cursor.id,
+      PAGE,
+      0,
+    );
+
+    expect(row.key).toBe("community_post_vote_count_id_idx");
+    expect(row.using_filesort).toBe(false);
+  });
+});
+
+/**
  * The moderator view's two reads (SCRUM-819), against a real MySQL.
  *
  * `moderatorThread.test.ts` covers the service against fakes. What only a
