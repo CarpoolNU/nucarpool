@@ -220,7 +220,7 @@ describe("a search refused by the budget", () => {
     fns.list.mockRejectedValue(
       trpcError(
         "TOO_MANY_REQUESTS",
-        "You're doing that too often. Try again later.",
+        "You're doing that too often. Try again in an hour.",
       ),
     );
 
@@ -228,7 +228,7 @@ describe("a search refused by the budget", () => {
 
     expect(await screen.findByText("This search didn't run")).toBeVisible();
     expect(
-      screen.getByText("You're doing that too often. Try again later."),
+      screen.getByText("You're doing that too often. Try again in an hour."),
     ).toBeVisible();
     expect(screen.queryByText(/Nothing matches/)).toBeNull();
     expect(fns.list).toHaveBeenCalledTimes(1);
