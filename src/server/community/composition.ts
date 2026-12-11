@@ -29,6 +29,7 @@ import type { CommunityHostPort } from "./host/CommunityHostPort";
 import { ProfileService, asProfileReader } from "./identity/service";
 import {
   PrismaProfileRepository,
+  PrismaProfileSuspensions,
   type ProfileStore,
 } from "./identity/prismaProfileRepository";
 import {
@@ -51,9 +52,9 @@ import { ModerationService, ReportService } from "./moderation/service";
  * The client one moderator review runs over, inside its transaction.
  *
  * `ReportStore` already holds everything the review's own writes need — the
- * report delegates and `$executeRaw`, which is all `PrismaPostVisibility` and
- * `PrismaCommentVisibility` ask for — and, like every transaction client, no
- * `$transaction`.
+ * report delegates and `$executeRaw`, which is all `PrismaPostVisibility`,
+ * `PrismaCommentVisibility` and `PrismaProfileSuspensions` ask for — and, like
+ * every transaction client, no `$transaction`.
  */
 export type ReviewTxStore = ReportStore;
 
@@ -100,6 +101,7 @@ export const reviewScopeIn = (
     new PrismaCommentVisibility(tx),
   ),
   audit: auditIn(tx),
+  profiles: new PrismaProfileSuspensions(tx),
 });
 
 /**

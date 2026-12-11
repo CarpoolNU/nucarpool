@@ -181,6 +181,21 @@ const DISPLAY: Record<AdminAuditAction, AuditDisplay> = {
     targetKind: "community",
     describe: () => null,
   },
+  /*
+   * SCRUM-786: a moderator suspended a Community profile, or lifted a
+   * suspension. The target is the profile id. Details falls back to the
+   * stored JSON (`reportId`, `changed`, `selfFiled`), as its neighbours do.
+   */
+  "community.moderation.suspend": {
+    label: "Community member suspended",
+    targetKind: "community",
+    describe: () => null,
+  },
+  "community.moderation.unsuspend": {
+    label: "Community suspension lifted",
+    targetKind: "community",
+    describe: () => null,
+  },
 };
 
 /** `undefined` for an action this build has no wording for. */

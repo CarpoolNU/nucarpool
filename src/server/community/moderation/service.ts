@@ -9,6 +9,7 @@ import type { ProfileReader } from "../identity/ports";
 import {
   AlreadyResolvedError,
   ContentUnavailableError,
+  NotEligibleError,
 } from "../shared/errors";
 import { decodeCursor, encodeCursor } from "../shared/cursor";
 import { clampPageSize } from "../shared/paging";
@@ -30,6 +31,7 @@ import {
   type ReportReceipt,
   type ReportedIdentity,
   type ReviewResult,
+  type SuspensionResult,
 } from "./public";
 
 /**
@@ -564,6 +566,109 @@ export class ModerationService {
           }
         : null,
     };
+  }
+
+  /**
+   * Stops the reported member from writing (SCRUM-786).
+   *
+   * **The input names a report, not a user or a handle**, for the reason
+   * `identify` gives: the client has no user id to send and must not be handed
+   * one, and a suspension cannot be requested in the abstract. There is always
+   * a filed report behind it, which the audit entry names, so the trail says
+   * why as well as who. Lifting takes a report too: any report on the member
+   * will do, and the queue's resolved tabs keep them findable.
+   *
+   * **What a suspension stops, and what it leaves.** The profile resolves to a
+   * `suspended` actor, which every member-tier procedure refuses: posting,
+   * commenting, editing, deleting, voting, saving and reporting, and the
+   * member-tier reads with them. The feed stays readable, as it is for any
+   * signed-in student. What the member already posted stays up under their
+   * handle and is moderated item by item, as before. Taking it all down would
+   * be a different decision, and the queue already makes each one.
+   *
+   * **A moderator cannot suspend themselves.** A suspended moderator does not
+   * moderate, so nobody would be left holding the decision to lift it — the
+   * one suspension that could not be undone from inside Community. It is
+   * refused before anything is written, so, like an unknown report id, it
+   * leaves no audit entry.
+   *
+   * **The change and its audit entry are one transaction**, the review's
+   * (SCRUM-791), so neither commits without the other. The entry is written
+   * whether or not the profile moved: suspending a profile another moderator
+   * already suspended is still a moderator deciding to, and the row says so
+   * with `changed: false`.
+   */
+  async suspend(
+    actor: CommunityActor,
+    input: { reportId: string },
+  ): Promise<SuspensionResult> {
+    return this.setSuspension(actor, input.reportId, true);
+  }
+
+  /**
+   * Lets a suspended member write again (SCRUM-786). The mirror of
+   * {@link suspend}, and everything said there about the report, the
+   * transaction and the audit entry holds here too.
+   */
+  async unsuspend(
+    actor: CommunityActor,
+    input: { reportId: string },
+  ): Promise<SuspensionResult> {
+    return this.setSuspension(actor, input.reportId, false);
+  }
+
+  private async setSuspension(
+    actor: CommunityActor,
+    reportId: string,
+    suspend: boolean,
+  ): Promise<SuspensionResult> {
+    const moderator = requireModerator(actor);
+
+    const report = await this.reports.findById(reportId);
+    if (report === null) {
+      throw new ContentUnavailableError();
+    }
+
+    if (suspend && report.reportedUserId === moderator.userId) {
+      throw new NotEligibleError("You can't suspend your own account.");
+    }
+
+    // The profile is read here, outside the transaction, only to name it; the
+    // conditional update inside decides whether it moved. A reported user with
+    // no profile is unreachable while reports require content a member wrote,
+    // and is refused as any other absence is.
+    const profile = (
+      await this.profiles.findManyByUserIds([report.reportedUserId])
+    ).get(report.reportedUserId);
+    if (profile === undefined) {
+      throw new ContentUnavailableError();
+    }
+
+    const changed = await this.reviews.run(async ({ profiles, audit }) => {
+      const moved = suspend
+        ? await profiles.suspend(profile.id, this.host.now())
+        : await profiles.lift(profile.id);
+
+      await audit.recordModeratorAction({
+        moderatorId: moderator.userId,
+        action: suspend
+          ? "community.moderation.suspend"
+          : "community.moderation.unsuspend",
+        targetId: profile.id,
+        // `selfFiled` as in `review` and `identify`: a moderator can report a
+        // member and then suspend them on their own report, which is allowed
+        // and must be visible on the row's face.
+        metadata: {
+          reportId: report.id,
+          changed: moved,
+          selfFiled: report.reporterId === moderator.userId,
+        },
+      });
+
+      return moved;
+    });
+
+    return { handle: profile.handle, suspended: suspend, changed };
   }
 
   /** A note is optional, so a blank one is no note, as with a report message. */

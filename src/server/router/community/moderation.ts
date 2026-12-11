@@ -99,6 +99,33 @@ export const moderationRouter = router({
     ),
 
   /**
+   * Stops the member a report is about from writing, and lets them write
+   * again (SCRUM-786).
+   *
+   * **The input is a report id**, as for `identify`, and the response carries
+   * the handle and the profile's state, nothing platform-derived: a
+   * suspension is not an unmasking. What a suspended member can and cannot
+   * do, and why a moderator cannot suspend themselves, is on
+   * `ModerationService.suspend`.
+   *
+   * Unbudgeted, like their neighbours, for the reason the note at the top
+   * gives. Both write an audit row, in the same transaction as the change.
+   */
+  suspend: communityModeratorProcedure
+    .input(z.object({ reportId: z.string().min(1).max(64) }))
+    .mutation(({ ctx, input }) =>
+      mapDomainErrors(() => ctx.community.moderation.suspend(ctx.actor, input)),
+    ),
+
+  unsuspend: communityModeratorProcedure
+    .input(z.object({ reportId: z.string().min(1).max(64) }))
+    .mutation(({ ctx, input }) =>
+      mapDomainErrors(() =>
+        ctx.community.moderation.unsuspend(ctx.actor, input),
+      ),
+    ),
+
+  /**
    * A reported thread with its hidden post and replies shown and marked
    * (SCRUM-819) — what the queue's "View post" / "View thread" link opens.
    *

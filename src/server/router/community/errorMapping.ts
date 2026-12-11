@@ -58,6 +58,9 @@ export const DOMAIN_ERROR_CODES: Record<DomainErrorCode, TRPC_ERROR_CODE_KEY> =
     // CONFLICT again: a valid, permitted request that collides with a post or
     // comment the same author wrote inside the window (spec §8.3).
     DUPLICATE_CONTENT: "CONFLICT",
+    // FORBIDDEN, as for NOT_ELIGIBLE: signed in, and not allowed to write.
+    // Re-authenticating would change nothing (SCRUM-786).
+    SUSPENDED: "FORBIDDEN",
   };
 
 /**

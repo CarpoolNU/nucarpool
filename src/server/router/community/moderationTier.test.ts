@@ -69,6 +69,10 @@ const inputsFor = ({
   "moderation.identify": { reportId },
   // The reported post's real id, for the reason `review` gets a real report.
   "moderation.thread": { postId },
+  // SCRUM-786. The report's real id again; its subject is the author, never
+  // the caller, so a moderator is not refused for suspending themselves.
+  "moderation.suspend": { reportId },
+  "moderation.unsuspend": { reportId },
 });
 
 type Session = {
@@ -142,7 +146,13 @@ const contextFor = async (session: Session) => {
       asProfileReader(profileRepo),
       new ContentTargets(posts, comments),
       host,
-      new FakeReviewTransactions({ reports, posts, comments, host }),
+      new FakeReviewTransactions({
+        reports,
+        posts,
+        comments,
+        host,
+        profiles: profileRepo,
+      }),
     ),
   };
 
@@ -176,7 +186,9 @@ it("knows about every moderation procedure", async () => {
     "moderation.identify",
     "moderation.queue",
     "moderation.review",
+    "moderation.suspend",
     "moderation.thread",
+    "moderation.unsuspend",
   ]);
   for (const path of MODERATION_PROCEDURES) {
     expect(inputsFor(ids)).toHaveProperty([path]);

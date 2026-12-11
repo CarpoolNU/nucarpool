@@ -2,6 +2,7 @@ import { ContentTargetVisibility } from "../content/targets";
 import type { FakeCommunityHost } from "../host/fakeHost";
 import type { ReviewScope, ReviewTransactions } from "../moderation/ports";
 import type { FakeCommentRepository } from "./fakeCommentRepository";
+import { FakeProfileRepository } from "./fakeProfileRepository";
 import type { FakePostRepository } from "./fakeContentRepositories";
 import type { FakeReportRepository } from "./fakeReportRepository";
 
@@ -10,8 +11,9 @@ import type { FakeReportRepository } from "./fakeReportRepository";
  * (SCRUM-808), over the fakes, with the two properties the real transaction
  * gives it (SCRUM-791).
  *
- * **It rolls back.** Every row a review can write — reports, posts, comments —
- * and the host's audit entries are snapshotted when `run` starts, and put back
+ * **It rolls back.** Every row a review can write — reports, posts, comments,
+ * and a suspension's profiles — and the host's audit entries are snapshotted
+ * when `run` starts, and put back
  * if `work` throws. A runner that only called `work` would let a service test
  * pass while depending on an atomicity nothing in the test provided, which is
  * the failure `FakeReportRepository`'s unique triple exists to prevent.
@@ -39,6 +41,12 @@ export class FakeReviewTransactions implements ReviewTransactions {
       posts: FakePostRepository;
       comments: FakeCommentRepository;
       host: FakeCommunityHost;
+      /**
+       * The profiles a suspension writes (SCRUM-786). Optional, because a
+       * review and an auto-hide never touch them: a suite that does not pass
+       * one gets an empty repository, where every suspension moves nothing.
+       */
+      profiles?: FakeProfileRepository;
     },
     private readonly wrap: (scope: ReviewScope) => ReviewScope = (scope) =>
       scope,
@@ -55,10 +63,12 @@ export class FakeReviewTransactions implements ReviewTransactions {
     work: (scope: ReviewScope) => Promise<T>,
   ): Promise<T> {
     const { reports, posts, comments, host } = this.state;
+    const profiles = (this.state.profiles ??= new FakeProfileRepository());
     const restores = [
       snapshotRows(reports.rows),
       snapshotRows(posts.rows),
       snapshotRows(comments.rows),
+      snapshotRows(profiles.rows),
       snapshotLength(host.auditEntries),
     ];
 
@@ -68,6 +78,7 @@ export class FakeReviewTransactions implements ReviewTransactions {
           reports,
           hider: new ContentTargetVisibility(posts, comments),
           audit: host,
+          profiles,
         }),
       );
     } catch (error) {

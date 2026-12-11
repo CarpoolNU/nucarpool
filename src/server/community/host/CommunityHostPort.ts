@@ -66,10 +66,14 @@ export type ModeratorAuditEntry = {
     | "community.moderation.queue"
     | "community.moderation.review"
     | "community.moderation.identify"
-    | "community.moderation.thread";
+    | "community.moderation.thread"
+    | "community.moderation.suspend"
+    | "community.moderation.unsuspend";
   /**
    * The report acted on; for a queue page, the status filter that produced
-   * it; for a thread read, the post whose thread was shown.
+   * it; for a thread read, the post whose thread was shown; for a suspension
+   * or its lifting, the `CommunityProfile` (SCRUM-786), so that every
+   * suspension of one profile is found by index.
    */
   targetId: string;
   metadata?: Record<string, unknown>;

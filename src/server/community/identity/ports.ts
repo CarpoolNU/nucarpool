@@ -13,7 +13,30 @@ export type StoredProfile = {
   handle: string;
   handleNormalized: string;
   dateCreated: Date;
+  /** When a moderator suspended the profile; `null` while it may write. */
+  suspendedAt: Date | null;
 };
+
+/**
+ * The one write `moderation` may make to a profile: suspending it, or lifting
+ * a suspension (SCRUM-786).
+ *
+ * **Its own port, not a method on `ProfileReader` or `ProfileRepository`.**
+ * `content` takes the reader and must not gain a write. `moderation` must not
+ * gain `insert`. So the capability is handed over alone, the way
+ * `ContentTargetHider` hands `moderation` exactly the hide and nothing else of
+ * `content`.
+ *
+ * **The update is conditional, and the condition decides**, as `resolve`
+ * decides a review. `suspend` writes only while `suspendedAt` is null and
+ * `lift` only while it is set, so each returns whether the profile moved. Two
+ * moderators suspending the same profile at once get one `true` and one
+ * `false`, and the first suspension's timestamp stands.
+ */
+export interface ProfileSuspensions {
+  suspend(profileId: string, at: Date): Promise<boolean>;
+  lift(profileId: string): Promise<boolean>;
+}
 
 export type UniqueField = "handleNormalized" | "userId";
 
@@ -39,7 +62,10 @@ export interface ProfileRepository {
   /** See {@link ProfileReader.findByHandleNormalized}. */
   findByHandleNormalized(normalized: string): Promise<StoredProfile | null>;
 
-  /** Throws {@link UniqueViolation} rather than reading first. */
+  /**
+   * Throws {@link UniqueViolation} rather than reading first. A new profile
+   * is never suspended.
+   */
   insert(input: {
     userId: string;
     handle: string;

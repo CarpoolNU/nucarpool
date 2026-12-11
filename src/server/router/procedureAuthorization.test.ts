@@ -176,6 +176,8 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "community.moderation.review": "protected",
   "community.moderation.identify": "protected",
   "community.moderation.thread": "protected",
+  "community.moderation.suspend": "protected",
+  "community.moderation.unsuspend": "protected",
 };
 
 /**
@@ -453,6 +455,8 @@ const COMMUNITY_TIER: Record<string, CommunityTier> = {
   "community.moderation.review": "moderator",
   "community.moderation.identify": "moderator",
   "community.moderation.thread": "moderator",
+  "community.moderation.suspend": "moderator",
+  "community.moderation.unsuspend": "moderator",
 };
 
 /**
@@ -504,15 +508,20 @@ const invokeCommunity = async (
   options: {
     permission: Permission;
     standing: Partial<AccountStanding>;
+    /** Whether a moderator has suspended the caller's profile (SCRUM-786). */
+    suspended?: boolean;
   },
 ) => {
   const profileRepo = new FakeProfileRepository();
-  await profileRepo.insert({
+  const profile = await profileRepo.insert({
     userId: COMMUNITY_USER,
     handle: "HuskyCommuter",
     handleNormalized: "huskycommuter",
     dateCreated: new Date("2026-01-01T00:00:00.000Z"),
   });
+  if (options.suspended) {
+    await profileRepo.suspend(profile.id, new Date("2026-12-01T00:00:00.000Z"));
+  }
   const host = new FakeCommunityHost().withAccount(
     COMMUNITY_USER,
     options.standing,
@@ -649,6 +658,60 @@ describe("a member who has lost their standing", () => {
       });
 
       expect(await settle(call)).not.toBe("FORBIDDEN");
+    },
+  );
+});
+
+/**
+ * SCRUM-786: a member a moderator has suspended.
+ *
+ * Every member-tier procedure, reads included, refuses them with the
+ * suspension's own message, before input parsing and before a budget claim.
+ * The student tier still lets them read. A suspended ADMIN does not moderate
+ * either, because a suspension is a decision about the profile.
+ */
+describe("a member whose profile is suspended", () => {
+  it.each(communityPathsOfTier("member"))(
+    "is refused by %s, readably, before anything is touched",
+    async (path) => {
+      const { call, touched } = await invokeCommunity(path, {
+        permission: Permission.USER,
+        standing: {},
+        suspended: true,
+      });
+
+      await expect(call()).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "Your community account is suspended.",
+      });
+      expect(touched).toEqual([]);
+    },
+  );
+
+  it.each(communityPathsOfTier("student"))(
+    "still gets through %s's tier",
+    async (path) => {
+      const { call } = await invokeCommunity(path, {
+        permission: Permission.USER,
+        standing: {},
+        suspended: true,
+      });
+
+      expect(["resolved", "passed-tier"]).toContain(await settle(call));
+    },
+  );
+
+  it.each(communityPathsOfTier("moderator"))(
+    "is refused by %s even as an ADMIN",
+    async (path) => {
+      const { call, touched } = await invokeCommunity(path, {
+        permission: Permission.ADMIN,
+        standing: {},
+        suspended: true,
+      });
+
+      await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(touched).toEqual([]);
     },
   );
 });

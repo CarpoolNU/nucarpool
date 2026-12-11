@@ -1,4 +1,8 @@
-import { NotEligibleError, NotModeratorError } from "./shared/errors";
+import {
+  NotEligibleError,
+  NotModeratorError,
+  SuspendedError,
+} from "./shared/errors";
 
 /**
  * Who is acting, as Community understands it.
@@ -12,11 +16,12 @@ import { NotEligibleError, NotModeratorError } from "./shared/errors";
  * **Transport is the only layer that builds one of these.** Nothing below it
  * reads `ctx.session`, imports `next-auth`, or knows a session exists.
  *
- * **The union is also the extension point for account restriction.** NUCarpool
- * has no suspension or ban concept today, so none is invented here. When the
- * platform adds one it enters as a fourth `kind`, and every write path typed
- * against `Member` stops compiling until it is handled — which is the point of
- * a discriminated union rather than a bag of booleans.
+ * **The union is also the extension point for account restriction**, and
+ * `suspended` is the first use of it (SCRUM-786). A moderator suspends a
+ * profile, and `resolveActor` then yields this fourth `kind` instead of
+ * `member` or `moderator`. It is not a `Member`, so every write path typed
+ * against `Member` refuses it without an `if` of its own — which is the point
+ * of a discriminated union rather than a bag of booleans.
  */
 
 /** The handle, and nothing platform-derived. */
@@ -25,10 +30,24 @@ export type ProfileRef = {
   handle: string;
 };
 
+/**
+ * A profile as `resolveActor` needs it: the handle, and whether a moderator
+ * has suspended it. `suspended` decides the actor's `kind`. It is not carried
+ * on the actor, which holds only the `ProfileRef`.
+ */
+export type ActorProfile = ProfileRef & { suspended: boolean };
+
 export type CommunityActor =
   | { kind: "student"; userId: string }
   | { kind: "member"; userId: string; profile: ProfileRef }
-  | { kind: "moderator"; userId: string; profile: ProfileRef };
+  | { kind: "moderator"; userId: string; profile: ProfileRef }
+  /**
+   * Has a handle that a moderator has suspended (SCRUM-786). Reads what a
+   * student reads and writes nothing. This holds whatever the platform
+   * permission: a suspension is a decision about this profile, so a suspended
+   * moderator account does not moderate either.
+   */
+  | { kind: "suspended"; userId: string; profile: ProfileRef };
 
 /**
  * An actor who may write. `canCreatePost(actor: Member)` cannot be called with
@@ -48,10 +67,14 @@ export const isModerator = (actor: CommunityActor): actor is Moderator =>
 /**
  * Narrows to `Member` or refuses.
  *
- * The refusal names the remedy rather than the rule, because the only way to
- * reach it is to not yet have claimed a handle.
+ * A student's refusal names the remedy rather than the rule, because they have
+ * one: claim a handle. A suspended profile gets its own refusal, because
+ * telling someone who already has a handle to choose one would be false.
  */
 export const requireMember = (actor: CommunityActor): Member => {
+  if (actor.kind === "suspended") {
+    throw new SuspendedError();
+  }
   if (!isMember(actor)) {
     throw new NotEligibleError("Choose a community handle before posting.");
   }

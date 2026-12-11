@@ -260,6 +260,8 @@ describe("community moderation rows", () => {
     "community.moderation.review",
     "community.moderation.identify",
     "community.moderation.thread",
+    "community.moderation.suspend",
+    "community.moderation.unsuspend",
   ];
 
   it.each(COMMUNITY_ACTIONS)("labels %s in words", (action) => {

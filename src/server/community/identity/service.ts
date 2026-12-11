@@ -1,6 +1,5 @@
 import type { CommunityHostPort } from "../host/CommunityHostPort";
-import type { CommunityActor, Member, ProfileRef } from "../actor";
-import { isMember } from "../actor";
+import type { ActorProfile, CommunityActor, Member } from "../actor";
 import {
   HandleTakenError,
   NotEligibleError,
@@ -29,15 +28,21 @@ export class ProfileService {
   ) {}
 
   /**
-   * The actor's handle, for `resolveActor`.
+   * The actor's handle, and whether it is suspended, for `resolveActor`.
    *
-   * Returns a `ProfileRef` rather than the stored row so the transport layer
-   * never handles a storage type — it has no business knowing that
-   * `handleNormalized` exists.
+   * Returns an `ActorProfile` rather than the stored row so the transport
+   * layer never handles a storage type. It has no business knowing that
+   * `handleNormalized` exists, or when a suspension began.
    */
-  async profileRef(userId: string): Promise<ProfileRef | null> {
+  async profileRef(userId: string): Promise<ActorProfile | null> {
     const stored = await this.profiles.findByUserId(userId);
-    return stored ? { id: stored.id, handle: stored.handle } : null;
+    return stored
+      ? {
+          id: stored.id,
+          handle: stored.handle,
+          suspended: stored.suspendedAt !== null,
+        }
+      : null;
   }
 
   /**
@@ -117,8 +122,11 @@ export class ProfileService {
     actor: CommunityActor,
     rawHandle: string,
   ): Promise<PublicProfile> {
-    // The actor type already carries this fact: `member` means "has a profile".
-    if (isMember(actor)) {
+    // The actor type already carries this fact: every kind but `student` has a
+    // profile. A suspended one included, so a suspension cannot be shed by
+    // claiming a second handle; the unique `userId` index would refuse that
+    // too, but this says so without an insert.
+    if (actor.kind !== "student") {
       throw new ProfileExistsError();
     }
 

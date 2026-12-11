@@ -763,13 +763,22 @@ model CommunityCategory {
 //
 // **The handle is immutable.** A renameable handle defeats accountability:
 // post, get reported, rename, repeat. There is no update path.
+//
+// **`suspendedAt` is the one mutable column, and only a moderator writes it**
+// (SCRUM-786). Set, the profile resolves to a `suspended` actor, which no
+// member-tier procedure admits: the handle still renders on what was already
+// posted, and nothing new can be written under it. It suspends the profile
+// rather than deleting it because a deleted row frees the user to claim a new
+// handle and leaves their old content attributed to nobody. Who set it, and
+// why, is in `AdminAuditLog`, not here.
 model CommunityProfile {
-  id               String   @id @default(cuid())
-  userId           String   @unique @map("user_id")
-  user             User     @relation(fields: [userId], references: [id])
-  handle           String   @db.VarChar(24)
-  handleNormalized String   @unique @map("handle_normalized") @db.VarChar(24)
-  dateCreated      DateTime @default(now()) @map("date_created")
+  id               String    @id @default(cuid())
+  userId           String    @unique @map("user_id")
+  user             User      @relation(fields: [userId], references: [id])
+  handle           String    @db.VarChar(24)
+  handleNormalized String    @unique @map("handle_normalized") @db.VarChar(24)
+  dateCreated      DateTime  @default(now()) @map("date_created")
+  suspendedAt      DateTime? @map("suspended_at")
 
   @@map("community_profile")
 }

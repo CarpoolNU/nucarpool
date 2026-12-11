@@ -82,6 +82,10 @@ export const communityStudentProcedure = withActor;
  * so "member" means a participant in good standing. A user in that state is
  * already behind `ComplianceGate` on every page.
  *
+ * **A suspended profile is refused here too (SCRUM-786)**, by `requireMember`,
+ * with its own message rather than the handle prompt. The suspension rides on
+ * the profile read `withActor` already makes, so it costs nothing extra.
+ *
  * **The order is the cheap refusal first, then the read.** A student gets the
  * handle prompt without a `user` read. Both checks run here, before `.input()`
  * parses anything and before a budgeted tier claims a slot, so a refused call

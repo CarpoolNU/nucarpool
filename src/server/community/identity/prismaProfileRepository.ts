@@ -1,6 +1,7 @@
 import {
   UniqueViolation,
   type ProfileRepository,
+  type ProfileSuspensions,
   type StoredProfile,
 } from "./ports";
 
@@ -34,6 +35,22 @@ export type ProfileStore = {
       };
     }): Promise<StoredProfile>;
   };
+};
+
+/**
+ * The Prisma surface {@link PrismaProfileSuspensions} touches: one raw,
+ * conditional `UPDATE`.
+ *
+ * **Separate from `ProfileStore`**, so the repository's fakes are not asked
+ * for a write they never make. A moderator's suspension runs inside the
+ * review transaction, whose client satisfies this structurally.
+ */
+export type ProfileSuspensionStore = {
+  /** Resolves to the affected-row count. */
+  $executeRaw(
+    query: TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<number>;
 };
 
 /**
@@ -121,6 +138,8 @@ export class PrismaProfileRepository implements ProfileRepository {
     handleNormalized: string;
     dateCreated: Date;
   }): Promise<StoredProfile> {
+    // `suspendedAt` is left to its column default, `NULL`: a new profile is
+    // never suspended.
     try {
       return await this.store.communityProfile.create({ data: input });
     } catch (error) {
@@ -130,5 +149,46 @@ export class PrismaProfileRepository implements ProfileRepository {
       }
       throw error;
     }
+  }
+}
+
+/**
+ * Suspending and lifting, for a moderator (SCRUM-786).
+ *
+ * **One raw `UPDATE` each, never `updateMany`**, for the reason
+ * `PrismaReportRepository.resolve` gives. Under `relationMode = "prisma"`,
+ * `updateMany` reads the matching ids and then updates by id alone, so its
+ * `suspendedAt: null` would be checked against a read taken before a racing
+ * moderator committed, and both would report a change. Here MySQL evaluates
+ * the predicate against the row it is changing.
+ *
+ * **The guard is in the `WHERE`, and has to be.** The driver reports matched
+ * rows rather than changed ones, so a guard anywhere else would make every
+ * caller see `1`.
+ *
+ * Raw column names, because raw SQL bypasses `@map`. `community_profile` has
+ * no `@updatedAt` column to write by hand.
+ */
+export class PrismaProfileSuspensions implements ProfileSuspensions {
+  constructor(private readonly store: ProfileSuspensionStore) {}
+
+  async suspend(profileId: string, at: Date): Promise<boolean> {
+    const moved = await this.store.$executeRaw`
+      UPDATE \`community_profile\`
+      SET \`suspended_at\` = ${at}
+      WHERE \`id\` = ${profileId}
+        AND \`suspended_at\` IS NULL
+    `;
+    return moved === 1;
+  }
+
+  async lift(profileId: string): Promise<boolean> {
+    const moved = await this.store.$executeRaw`
+      UPDATE \`community_profile\`
+      SET \`suspended_at\` = NULL
+      WHERE \`id\` = ${profileId}
+        AND \`suspended_at\` IS NOT NULL
+    `;
+    return moved === 1;
   }
 }
