@@ -1,4 +1,8 @@
-import type { CommunityActor, ProfileRef } from "../../community/actor";
+import type {
+  ActorProfile,
+  CommunityActor,
+  ProfileRef,
+} from "../../community/actor";
 
 /**
  * Turns a NextAuth session plus a profile row into a `CommunityActor`.
@@ -19,12 +23,22 @@ export type SessionUser = {
 
 export const resolveActor = (
   user: SessionUser,
-  profile: ProfileRef | null,
+  stored: ActorProfile | null,
 ): CommunityActor => {
-  if (!profile) {
+  if (!stored) {
     // No handle yet. They may read; they may not write. The handle-claim gate
     // is the only thing this actor can usefully do.
     return { kind: "student", userId: user.id };
+  }
+
+  // Built field by field, so `suspended` decides the kind and is not carried
+  // on the actor.
+  const profile: ProfileRef = { id: stored.id, handle: stored.handle };
+
+  // Before the permission, so a suspension holds whatever the platform role
+  // (SCRUM-786). See the `suspended` member of `CommunityActor`.
+  if (stored.suspended) {
+    return { kind: "suspended", userId: user.id, profile };
   }
 
   // Moderator is the platform's existing `adminRouter` predicate, deliberately.

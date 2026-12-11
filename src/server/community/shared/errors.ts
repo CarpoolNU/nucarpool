@@ -23,7 +23,8 @@ export type DomainErrorCode =
   | "RATE_LIMITED"
   | "NOT_MODERATOR"
   | "ALREADY_RESOLVED"
-  | "DUPLICATE_CONTENT";
+  | "DUPLICATE_CONTENT"
+  | "SUSPENDED";
 
 export abstract class DomainError extends Error {
   abstract readonly code: DomainErrorCode;
@@ -209,5 +210,23 @@ export class DuplicateContentError extends DomainError {
         ? "You've already posted this. Change it, or try again later."
         : "You've already replied with this. Change it, or try again later.",
     );
+  }
+}
+
+/**
+ * A member whose profile a moderator has suspended (SCRUM-786).
+ *
+ * **Its own code rather than `NOT_ELIGIBLE`**, so a client can tell "you have
+ * no handle yet", which the handle prompt answers, from "your handle may not
+ * write", which nothing on the client can. The message says what happened and
+ * no more. It names no moderator and no report, because either would tell the
+ * suspended member who complained about them.
+ *
+ * Transport maps this to FORBIDDEN, as for `NOT_ELIGIBLE`.
+ */
+export class SuspendedError extends DomainError {
+  readonly code = "SUSPENDED" as const;
+  constructor() {
+    super("Your community account is suspended.");
   }
 }

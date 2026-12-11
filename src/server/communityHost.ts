@@ -64,6 +64,9 @@ const AUDIT_ACTION: Record<ModeratorAuditEntry["action"], AdminAuditAction> = {
   "community.moderation.identify":
     AdminAuditAction.COMMUNITY_MODERATION_IDENTIFY,
   "community.moderation.thread": AdminAuditAction.COMMUNITY_MODERATION_THREAD,
+  "community.moderation.suspend": AdminAuditAction.COMMUNITY_MODERATION_SUSPEND,
+  "community.moderation.unsuspend":
+    AdminAuditAction.COMMUNITY_MODERATION_UNSUSPEND,
 };
 
 export class NucarpoolHostAdapter implements CommunityHostPort {

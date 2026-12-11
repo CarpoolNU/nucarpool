@@ -113,6 +113,24 @@ export type ReviewResult = {
 };
 
 /**
+ * What a suspension or its lifting tells the moderator (SCRUM-786).
+ *
+ * **The handle, and nothing platform-derived**, as the queue already shows
+ * it. A suspension is not an unmasking: `identify` is the one procedure that
+ * crosses that line, and this one does not.
+ *
+ * **`suspended` is the profile's state afterwards; `changed` is whether this
+ * call moved it.** Suspending an already-suspended profile is `suspended:
+ * true, changed: false`, not an error. Another moderator got there first,
+ * and the state the caller asked for holds.
+ */
+export type SuspensionResult = {
+  handle: string;
+  suspended: boolean;
+  changed: boolean;
+};
+
+/**
  * The handle shown when the reported user has no profile row. Unreachable
  * while a report requires a content author who is a member, but the handle
  * lookup is a join, and rendering `undefined` in the queue is worse than this.

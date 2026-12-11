@@ -1,5 +1,6 @@
 import type { ContentTargetHider, TargetType } from "../content/public";
 import type { CommunityHostPort } from "../host/CommunityHostPort";
+import type { ProfileSuspensions } from "../identity/ports";
 import type { NewCursor } from "../shared/cursor";
 
 export type ReportReason =
@@ -223,17 +224,22 @@ export interface ReportRepository {
  * `audit` is the host's audit writer for the same transaction, not
  * `CommunityHostPort` as a whole: the rest of the port is reads and the clock,
  * which have no reason to be inside it.
+ *
+ * **`profiles` is for a suspension, not a review** (SCRUM-786). Suspending a
+ * profile or lifting a suspension runs in this same transaction, so the
+ * change and its audit entry commit together. A review never touches it.
  */
 export type ReviewScope = {
   reports: ReportRepository;
   hider: ContentTargetHider;
   audit: Pick<CommunityHostPort, "recordModeratorAction">;
+  profiles: ProfileSuspensions;
 };
 
 /**
- * Runs one review as one transaction, and one filing's auto-hide decision
- * too (SCRUM-808), whose scope uses `reports` and `hider` and writes no audit
- * entry.
+ * Runs one review as one transaction, one filing's auto-hide decision
+ * (SCRUM-808), whose scope uses `reports` and `hider` and writes no audit
+ * entry, and one suspension or lift (SCRUM-786).
  *
  * `run` commits when `work` resolves and rolls every write back when it
  * throws, so whatever `work` decides must be *returned* to be kept: a refusal
