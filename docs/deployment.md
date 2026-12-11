@@ -96,7 +96,33 @@ Outside Amplify every field reads `unknown`.
 
 ## Turning Community on
 
-The rollout order is §15.4 of the Community design spec, in the `nucarpool-community` repository. SCRUM-781 is correcting its flag and rollback steps. This section is authoritative for two things: how step 5's soak is run, and a moderator step the spec does not have.
+The rollout order is §15.4 of the Community design spec, in the `nucarpool-community` repository. This page is authoritative for three things: what changing the flag takes, how step 5's soak is run, and a moderator step the spec does not have. [Turning Community off](#turning-community-off) is the rollback runbook for §15.5.
+
+### The flag is compiled in
+
+[`browser.ts`](../src/utils/env/browser.ts) reads `NEXT_PUBLIC_COMMUNITY_ENABLED` through a literal `process.env.NEXT_PUBLIC_COMMUNITY_ENABLED`, so `next build` replaces it with its value in the client bundle **and in the server bundle**. The running server never reads the variable. Both gates, the tRPC context in [`context.ts`](../src/server/router/context.ts) and the page guard in [`pageGuard.ts`](../src/utils/community/pageGuard.ts), test the compiled value.
+
+So **changing the variable in the Amplify console does nothing by itself.** It takes effect when a build that read the new value is deployed, and Amplify does not start one because a variable changed. That holds in both directions: §15.4 step 7 and §15.5 tier 1 each mean _set the variable, then build and deploy_. No environment variable can make this faster on Amplify. A switch that acts within seconds would have to be read at request time, from the database for example.
+
+**How long a build takes has not been measured.** It is estimated at 10–20 minutes. Measure it before launch with **Redeploy this version** on the live production job, which changes nothing, and record the time on SCRUM-781 and in place of this paragraph. The same run confirms the assumption the steps below rest on: that a redeploy runs the build phase again, under the console's current variables, rather than reusing the previous job's output. Its log should show `next build` running.
+
+**Set the value in lowercase.** envsafe's `bool` accepts `true`, `t`, `1`, `false`, `f` and `0`, and fails the build on anything else, including `False`, `off` and `no`. Deleting the variable also turns Community off, because it defaults to `false`.
+
+**The check is the page, not the console.** Fetch a Community URL signed out:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<production host>/community
+```
+
+It answers `404` while the deployed build has the flag off, and `307` (to `/sign-in`) while it has it on. The page guard tests the flag before it reads a session, so no sign-in is needed. The host is the one in [Checking what is live](#checking-what-is-live). Pair it with `/api/version`, whose `jobId` should be the job you started.
+
+### Turning it on (§15.4 step 7)
+
+1. In the Amplify console, set `NEXT_PUBLIC_COMMUNITY_ENABLED` to `true` for the production branch.
+2. Choose **Redeploy this version** on the live production job. Building the commit that is already deployed, rather than whatever `main` holds now, keeps the flag the only thing that changes.
+3. When the job has deployed, run the check above and expect `307`. Then walk the feed, as [the soak](#the-pre-production-soak-154-step-5) says.
+
+If the build fails, nothing changes for users: production keeps serving the flag-off build. Fix it as [If the build fails](#if-the-build-fails) describes.
 
 ### The pre-production soak (§15.4 step 5)
 
@@ -152,6 +178,29 @@ WHERE u.permission IN ('ADMIN', 'MANAGER') AND p.id IS NULL;
 ```
 
 Anyone promoted to `ADMIN` or `MANAGER` later meets the same claim the first time they open that tab.
+
+## Turning Community off
+
+This is tier 1 of the spec's §15.5 rollback, and it is not instant. **Community stays live until a flag-off build is deployed**, which takes one full Amplify build ([The flag is compiled in](#the-flag-is-compiled-in)). Plan around that build time, not around how quickly the console accepts the change.
+
+1. In the Amplify console, set `NEXT_PUBLIC_COMMUNITY_ENABLED` to `false` for the production branch, in lowercase.
+2. Choose **Redeploy this version** on the live production job.
+3. **While it builds, Community is still on.** The only thing that acts sooner is moderation. A moderator can hide reported content from **Admin → Community**. Content nobody has reported cannot be hidden until someone reports it.
+4. When the job has deployed, run the check in [The flag is compiled in](#the-flag-is-compiled-in) and expect `404`.
+
+Turning the flag off deletes nothing. Community tables, posts and reports stay as they are, and turning it back on is the same procedure with `true`.
+
+### If the build fails
+
+**The previous deployment stays live.** For a rollback, that means Community is still on. The failed job reaches no user.
+
+Read the failed job's log before retrying. A rebuild of a commit that built before fails for a reason outside the code. Three are known:
+
+- **The value.** A flag value envsafe does not accept, or a variable deleted or mistyped while editing the console, fails `next build` with a message that names the variable. Correct the console and redeploy.
+- **The Node version.** A failure in `yarn install --frozen-lockfile`, the first `preBuild` command, is how a Node mismatch shows. See [Which Node version the deploy runs](#which-node-version-the-deploy-runs).
+- **Memory.** An out-of-memory failure around the cache upload is a known risk. The header of [`amplify.yml`](../amplify.yml) gives AWS's remedy: drop `.next/cache/**/*` from `cache.paths` and set `NODE_OPTIONS` in the console. That edit to `amplify.yml` is a commit, so it reaches production in a build of `main`, not in a redeploy of the old commit.
+
+**Pushing a revert of the release is not a way around a failed build.** Tier 2 ships through the same Amplify build, so an environmental failure fails it the same way. Revert when the problem is the code, and fix the build when the problem is the build.
 
 ## Watching Community after launch
 
