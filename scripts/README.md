@@ -4,7 +4,7 @@ Operational scripts, run by hand against a real database.
 
 Nothing in CI invokes the `.ts` scripts. One of them is scheduled, from outside this repository: see [Scheduling the report digest](#scheduling-the-report-digest).
 
-> **Before running anything, confirm what `DATABASE_URL` points at.** None of these scripts print the connection string, so none of them will tell you that you are pointed at production. `provision-community-categories` comes closest: it prints whether the host is local or PlanetScale, and even it cannot tell staging from production. Twelve of them write, and one of those also **sends mail**.
+> **Before running anything, confirm what `DATABASE_URL` points at.** None of these scripts print the connection string, so none of them will tell you that you are pointed at production. `provision-community-categories` and `reconcile-community-counters` come closest: they print whether the host is local or PlanetScale, and even they cannot tell staging from production. Thirteen of them write, and one of those also **sends mail**.
 
 ```bash
 npx ts-node scripts/<name>.ts            # every script: report only
@@ -35,6 +35,7 @@ All are **dry-run by default**. All but one update or delete one row at a time b
 | [`scrub-security-test-residue.ts`](./scrub-security-test-residue.ts)         | Clears five user-authored text columns on **one hard-coded account**                                             |
 | [`send-report-digest.ts`](./send-report-digest.ts)                           | **Sends the weekly admin report digest by email**, and records the delivery in `report_digest_delivery`          |
 | [`provision-community-categories.ts`](./provision-community-categories.ts)   | Inserts or updates `community_category` rows to match `prisma/communityCategories.ts`. Never deletes             |
+| [`reconcile-community-counters.ts`](./reconcile-community-counters.ts)       | Corrects drifted `community_post.vote_count` / `comment_count`. Reports orphaned Community rows, never deletes   |
 
 Things to know before using any of them:
 
@@ -61,6 +62,17 @@ Things to know before using any of them:
 ```bash
 npx ts-node scripts/provision-community-categories.ts          # what would change
 npx ts-node scripts/provision-community-categories.ts --apply  # make it so
+```
+
+- **`reconcile-community-counters` is how Community's advisory counters stay honest** (SCRUM-789, spec §9.3). `vote_count` and `comment_count` are denormalized for Top sorting and list rendering, and every write path moves them in the same transaction as the row that causes the move. But a manual edit, a floored decrement that refused, the retention purge, or a future path that forgets the rule can each leave one wrong, and **nothing else would notice**. The script recomputes both with `GROUP BY` and reports every post that disagrees. `vote_count` is every `community_post_vote` row. `comment_count` is every comment that is **neither deleted nor hidden** (SCRUM-806), because a moderator's hide lowers it. A recount that ignored `hidden_at` would call every post with a hidden comment drifted. `--apply` writes the true counts one post at a time. Each write is a compare-and-swap on both stored values **and** both true counts, recounted inside the statement, so a post that gains a vote or a comment after the dry run printed is skipped rather than overwritten. After writing, it recounts and exits `1` if any drift remains. More drifted posts than `--max` (default 500) refuses the run with exit `2`, because drift that wide is a bug to find before it is a column to overwrite.
+
+- **It also sweeps for orphans, and only reports them.** Under `relationMode = "prisma"` MySQL enforces no foreign key, so a child row whose parent is gone is invisible to everything else. The sweep checks every relation the Community models declare. A unit test reads the generated client's datamodel and fails if a new relation is left out. It also checks an **OPEN** report whose post or comment is gone, which the retention rule forbids. A _resolved_ report on a purged target is not an orphan: a report outlives what it describes, which is what `content_snapshot` is for. It prints ids only, at most 20 per kind. **It never deletes an orphan**: whether one is debris or the evidence of a bug is a decision for a human, and a delete would destroy the evidence either way.
+
+- **Run it after any retention purge, and on a schedule after that** (spec §9.3). Like `provision-community-categories`, it is recurring and never retired. **Nothing schedules it yet.** It refuses a target it cannot identify by the same rule `provision-community-categories` uses, and prints a `Target:` line, so read that before `--apply`.
+
+```bash
+npx ts-node scripts/reconcile-community-counters.ts          # report drift and orphans
+npx ts-node scripts/reconcile-community-counters.ts --apply  # correct the drift
 ```
 
 No backfill here exists as a Prisma migration on purpose: `prisma/migrations/` is never applied to PlanetScale, so a data migration would be dead text. See [the database docs](../src/server/db/README.md#changing-the-schema).
@@ -245,6 +257,7 @@ To check the current state of any script in the table above:
 3. A few scripts have counts that are **retained by decision, not pending**: `cleanup-orphan-conversations`'s orphan backlog on production is intentionally kept (see [Conversation ownership](../src/server/db/README.md#conversation-ownership)) — a rising count there means the fix that stops new orphans regressed, not that a backlog needs clearing. `check-profile-coordinates`'s 66 actionable rows are the same category and have a published baseline; compare a run against it rather than against zero.
 4. `repair-wallclock-schedule-times` and `repair-dst-schedule-times` both have candidate counts that depend on the day they run, because their scope is "co-op running now" — a stale count from last month tells you nothing about today's population. `repair-dst-schedule-times` falls additionally and permanently over time: its selection window closed when the fix merged, so every co-op that ends removes rows from it and none are ever added. A run reporting fewer candidates than the last one is the expected direction, not evidence that something went missing.
 5. `provision-community-categories` has work to do exactly when its dry run prints anything other than `Nothing to do: every listed category matches the database.` The summary line counts what is `to create` and `to update`. An `unmanaged` row is never work: it is a category the list does not name, left alone by design. An **active** unmanaged row is still offered to the composer, though, so it deserves a decision. Unlike the repair scripts, this count does not fall to zero and stay there. Any edit to `prisma/communityCategories.ts` creates work in every environment again, until each is re-run.
+6. `reconcile-community-counters` has counter work to do exactly when its summary line reports a non-zero `with counter drift`. A dry run with no drift and no orphan prints `Nothing to do: every counter matches and no orphan was found.` Orphans are never work for `--apply`, which only reports them. A non-zero orphan count is a finding to investigate, and it stays non-zero on every run until someone resolves it by hand. Like `provision-community-categories`, a zero here does not stay zero: any later drift creates work again, which is why the spec asks for it to run on a schedule.
 
 **When you apply one of these against a shared environment, record it** — a line in the PR description or a Jira comment naming the environment, the date, what happened (`applied, N rows` / `dry run, 0 candidates`), and who ran it. That is enough to answer "has this run" later without a maintained table here that goes stale the moment nobody updates it.
 
