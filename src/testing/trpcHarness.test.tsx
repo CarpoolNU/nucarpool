@@ -20,8 +20,20 @@
  */
 
 import { renderHook, waitFor, act } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { trpc as realTrpc, realTimeQueryOptions } from "../utils/trpc";
+import {
+  QueryClient,
+  QueryClientProvider,
+  skipToken,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  trpc as realTrpc,
+  useTRPC as realUseTRPC,
+  realTimeQueryOptions,
+} from "../utils/trpc";
 import { trpcSpies, resetTrpcSpies } from "./trpcHarness";
 
 /**
@@ -31,6 +43,7 @@ import { trpcSpies, resetTrpcSpies } from "./trpcHarness";
  * every one of them, so the decorated type is dropped here and only here.
  */
 const trpc = realTrpc as unknown as Record<string, any>;
+const useTRPC = realUseTRPC as unknown as () => any;
 
 /**
  * Deliberately varied: two depths of nesting, every hook shape, both inert
@@ -55,6 +68,10 @@ jest.mock("../utils/trpc", () =>
         mutation: (variables: unknown) => ({ created: variables }),
       },
       "mapbox.search": { inertQuery: true },
+      // The function form, which only the classic shape can honour.
+      "mapbox.geocode": {
+        inertQuery: () => ({ data: "literal", error: null }),
+      },
       "user.emails.sendRequestNotification": { inertMutation: true },
       // Utils-only: declared so `useUtils()` carries the path, with no hook of
       // its own. `invalidate` and `reset` reach the cache, which the defaults
@@ -91,6 +108,7 @@ describe("nested-path expansion", () => {
     expect(typeof trpc.user.me.useQuery).toBe("function");
     expect(typeof trpc.user.requests.create.useMutation).toBe("function");
     expect(typeof trpc.useUtils).toBe("function");
+    expect(typeof useTRPC).toBe("function");
 
     // A path declares only the hooks its stub asked for. A component calling
     // the wrong one should fail loudly rather than get an inert stand-in.
@@ -475,5 +493,471 @@ describe("trpcSpies and resetTrpcSpies", () => {
     });
     await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
     expect(second.result.current.data).toEqual({ id: "user-1" });
+  });
+});
+
+/**
+ * Everything from here down is the `@trpc/tanstack-react-query` shape that
+ * SCRUM-850 moves call sites to: `useTRPC()` hands out options, and TanStack's
+ * own hooks run them.
+ */
+
+const newClient = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+/**
+ * One client for the whole render, unlike `withClient` above, which builds a
+ * fresh one each time its wrapper renders. The cases below rerender and
+ * invalidate, and both need the cache to outlive a render.
+ */
+const withFixedClient = (client: QueryClient) => {
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return Wrapper;
+};
+
+/**
+ * The proxy the app itself mounts, through the real `utils/trpc` and its real
+ * `TRPCProvider`, for the harness's keys to be checked against. The tRPC
+ * client is built but never reached: keys and filters are pure.
+ */
+const realOptionsProxy = () => {
+  const actual = jest.requireActual("../utils/trpc");
+  const client = newClient();
+  const { result } = renderHook(() => actual.useTRPC(), {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <actual.TRPCProvider
+          queryClient={client}
+          trpcClient={actual.makeTRPCClient()}
+        >
+          {children}
+        </actual.TRPCProvider>
+      </QueryClientProvider>
+    ),
+  });
+  return result.current;
+};
+
+const harnessOptionsProxy = () =>
+  renderHook(() => useTRPC(), { wrapper: withFixedClient(newClient()) }).result
+    .current;
+
+describe("useTRPC keys, against the integration the app mounts", () => {
+  /**
+   * The acceptance criterion for the shape as a whole. The harness takes its
+   * keys from the real options proxy rather than building them, so what this
+   * guards is drift *between* that proxy and the one the app configures -
+   * a `keyPrefix` added to `createTRPCContext`, say, would change every real
+   * key and none of the harness's.
+   */
+  it("builds the same query key for the same path and input", () => {
+    const real = realOptionsProxy();
+    const harness = harnessOptionsProxy();
+    const input = { page: 1 };
+
+    expect(harness.user.admin.getAllUsers.queryOptions(input).queryKey).toEqual(
+      real.user.admin.getAllUsers.queryOptions(input).queryKey,
+    );
+    expect(harness.user.admin.getAllUsers.queryKey(input)).toEqual(
+      real.user.admin.getAllUsers.queryKey(input),
+    );
+    expect(
+      harness.user.admin.getAllUsers.queryFilter(input, { exact: true }),
+    ).toEqual(real.user.admin.getAllUsers.queryFilter(input, { exact: true }));
+
+    // Pinned literally as well, so a reader sees the shape and so the pair
+    // above cannot pass by both sides going wrong the same way.
+    expect(harness.user.admin.getAllUsers.queryKey(input)).toEqual([
+      ["user", "admin", "getAllUsers"],
+      { input: { page: 1 }, type: "query" },
+    ]);
+  });
+
+  /**
+   * The infinite key drops `cursor` and `direction` from the input, so pages
+   * share one entry. An input carrying a `cursor` is the case that shows it.
+   */
+  it("builds the same infinite query key, with cursor stripped", () => {
+    const real = realOptionsProxy();
+    const harness = harnessOptionsProxy();
+    const input = { limit: 10, cursor: "c-1" };
+    const opts = { getNextPageParam: () => undefined };
+
+    const harnessOptions = harness.user.admin.getReports.infiniteQueryOptions(
+      input,
+      opts,
+    );
+    const realOptions = real.user.admin.getReports.infiniteQueryOptions(
+      input,
+      opts,
+    );
+
+    expect(harnessOptions.queryKey).toEqual(realOptions.queryKey);
+    expect(harnessOptions.queryKey).toEqual([
+      ["user", "admin", "getReports"],
+      { input: { limit: 10 }, type: "infinite" },
+    ]);
+    expect(harnessOptions.initialPageParam).toBe(realOptions.initialPageParam);
+    expect(harness.user.admin.getReports.infiniteQueryKey(input)).toEqual(
+      real.user.admin.getReports.infiniteQueryKey(input),
+    );
+  });
+
+  it("builds the same path key, path filter, mutation key and trpc.path", () => {
+    const real = realOptionsProxy();
+    const harness = harnessOptionsProxy();
+
+    expect(harness.user.admin.pathKey()).toEqual(real.user.admin.pathKey());
+    expect(harness.user.admin.pathFilter({ type: "active" })).toEqual(
+      real.user.admin.pathFilter({ type: "active" }),
+    );
+    expect(harness.user.requests.create.mutationOptions().mutationKey).toEqual(
+      real.user.requests.create.mutationOptions().mutationKey,
+    );
+    expect(harness.user.me.queryOptions().trpc).toEqual(
+      real.user.me.queryOptions().trpc,
+    );
+  });
+
+  /**
+   * A filter or key can name any router or procedure in production, declared
+   * or not - `trpc.user.pathFilter()` invalidates everything under `user`. Only
+   * the option builders need a stub behind them.
+   */
+  it("serves keys and filters on a path the spec never declared", () => {
+    const harness = harnessOptionsProxy();
+
+    expect(harness.user.pathKey()).toEqual([["user"]]);
+    expect(harness.user.undeclared.queryKey()).toEqual([
+      ["user", "undeclared"],
+      { type: "query" },
+    ]);
+  });
+});
+
+describe("useTRPC queryOptions", () => {
+  it("runs through the real client: pending, then the stub's value", async () => {
+    const { result } = renderHook(
+      () =>
+        useQuery(useTRPC().user.admin.getAllUsers.queryOptions({ page: 1 })),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    expect(result.current.isLoading).toBe(true);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toEqual(["row", { page: 1 }]);
+
+    // The same spy the classic hook feeds, called the same way: the tRPC
+    // input, then React Query's context - which now carries the real key.
+    const spy = trpcSpies("user.admin.getAllUsers").queryFn;
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(
+      { page: 1 },
+      expect.objectContaining({
+        queryKey: [
+          ["user", "admin", "getAllUsers"],
+          { input: { page: 1 }, type: "query" },
+        ],
+      }),
+    );
+  });
+
+  /**
+   * The gate a migrated call site writes: options from tRPC, `enabled` from
+   * the component, spread together into TanStack's `useQuery`. The disabled
+   * state is the measurement the harness exists for.
+   */
+  it("holds a query gated by enabled: false, and runs it ungated", async () => {
+    const held = renderHook(
+      () => useQuery({ ...useTRPC().user.me.queryOptions(), enabled: false }),
+      { wrapper: withFixedClient(newClient()) },
+    );
+    expect(held.result.current.isLoading).toBe(false);
+    expect(held.result.current.isPending).toBe(true);
+    expect(trpcSpies("user.me").queryFn).not.toHaveBeenCalled();
+
+    const ready = renderHook(
+      () => useQuery({ ...useTRPC().user.me.queryOptions(), enabled: true }),
+      { wrapper: withFixedClient(newClient()) },
+    );
+    await waitFor(() => expect(ready.result.current.isSuccess).toBe(true));
+    expect(ready.result.current.data).toEqual({ id: "user-1" });
+    expect(trpcSpies("user.me").queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the query for skipToken input, as the real builder does", () => {
+    const { result } = renderHook(
+      () => useQuery(useTRPC().user.me.queryOptions(skipToken)),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    expect(result.current.isPending).toBe(true);
+    expect(result.current.isFetching).toBe(false);
+    expect(trpcSpies("user.me").queryFn).not.toHaveBeenCalled();
+  });
+
+  it("returns a proxy that is stable across renders of one client", () => {
+    const { result, rerender } = renderHook(() => useTRPC(), {
+      wrapper: withFixedClient(newClient()),
+    });
+    const first = result.current;
+    rerender();
+    expect(result.current).toBe(first);
+  });
+});
+
+describe("useTRPC infiniteQueryOptions", () => {
+  /**
+   * The SCRUM-571 assertion, in the new shape. The stub is called exactly as
+   * the classic hook calls it, so `direction` arrives in `context`; the real
+   * client would fold it into the input instead, which is what a `.strict()`
+   * input rejects.
+   */
+  it("reaches the stub with React Query's own pageParam and direction", async () => {
+    const { result } = renderHook(
+      () =>
+        useInfiniteQuery(
+          useTRPC().user.admin.getReports.infiniteQueryOptions(
+            { limit: 10 },
+            { getNextPageParam: () => undefined },
+          ),
+        ),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.pages).toEqual([
+      { reports: [{ limit: 10 }, undefined], nextCursor: undefined },
+    ]);
+
+    const [input, context] = trpcSpies("user.admin.getReports").queryFn.mock
+      .calls[0];
+    expect(input).toEqual({ limit: 10 });
+    expect(context).toHaveProperty("direction", "forward");
+    expect(context).toHaveProperty("pageParam");
+  });
+
+  /**
+   * The real builder takes the first page from `initialCursor`, not from an
+   * `initialPageParam` the caller passes - so this is the option a migrated
+   * call site uses, and the harness must not substitute its own default.
+   */
+  it("starts from the caller's initialCursor", async () => {
+    const { result } = renderHook(
+      () =>
+        useInfiniteQuery(
+          useTRPC().user.admin.getReports.infiniteQueryOptions(
+            { limit: 10 },
+            { initialCursor: "cursor-0", getNextPageParam: () => undefined },
+          ),
+        ),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const [, context] = trpcSpies("user.admin.getReports").queryFn.mock
+      .calls[0];
+    expect(context.pageParam).toBe("cursor-0");
+  });
+});
+
+describe("useTRPC mutationOptions", () => {
+  it("fires onSuccess on the real timeline, with the stub's result", async () => {
+    const onSuccess = jest.fn();
+    const { result } = renderHook(
+      () =>
+        useMutation<unknown, Error, unknown>(
+          useTRPC().user.requests.create.mutationOptions({ onSuccess }),
+        ),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    await act(async () => {
+      await result.current.mutateAsync({ toUser: "user-2" });
+    });
+
+    expect(trpcSpies("user.requests.create").mutationFn).toHaveBeenCalledWith({
+      toUser: "user-2",
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess.mock.calls[0][0]).toEqual({
+      created: { toUser: "user-2" },
+    });
+  });
+});
+
+/**
+ * Invalidation in this shape goes through TanStack's `useQueryClient()`, which
+ * the harness does not own - so unlike the classic `useUtils()` default, it is
+ * real, and the assertion is a second run of the stub.
+ */
+describe("useTRPC invalidation through useQueryClient", () => {
+  const mountUsers = (client: QueryClient, input: unknown) =>
+    renderHook(
+      () => {
+        const t = useTRPC();
+        return {
+          t,
+          queryClient: useQueryClient(),
+          users: useQuery(t.user.admin.getAllUsers.queryOptions(input)),
+        };
+      },
+      { wrapper: withFixedClient(client) },
+    );
+
+  const usersSpy = () => trpcSpies("user.admin.getAllUsers").queryFn;
+
+  it("refetches the query a queryFilter names", async () => {
+    const { result } = mountUsers(newClient(), { page: 1 });
+    await waitFor(() => expect(result.current.users.isSuccess).toBe(true));
+    expect(usersSpy()).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await result.current.queryClient.invalidateQueries(
+        result.current.t.user.admin.getAllUsers.queryFilter({ page: 1 }),
+      );
+    });
+
+    expect(usersSpy()).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches every query under a router a pathFilter names", async () => {
+    const { result } = mountUsers(newClient(), { page: 1 });
+    await waitFor(() => expect(result.current.users.isSuccess).toBe(true));
+
+    await act(async () => {
+      // `user.admin` is a router, not a declared procedure.
+      await result.current.queryClient.invalidateQueries(
+        result.current.t.user.admin.pathFilter(),
+      );
+    });
+
+    expect(usersSpy()).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * The control for the two above: without it they would pass just as well if
+   * every invalidation refetched everything.
+   */
+  it("control: a queryFilter for another input leaves the query alone", async () => {
+    const { result } = mountUsers(newClient(), { page: 1 });
+    await waitFor(() => expect(result.current.users.isSuccess).toBe(true));
+
+    await act(async () => {
+      await result.current.queryClient.invalidateQueries(
+        result.current.t.user.admin.getAllUsers.queryFilter({ page: 2 }),
+      );
+    });
+
+    expect(usersSpy()).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("one spec, both shapes", () => {
+  /**
+   * The documented gap, pinned so it cannot change unnoticed. In the app both
+   * integrations build the same key, so these two would share an entry and
+   * fetch once; here the classic hook keys by `[path, input]` and they do
+   * not. Part 8 of SCRUM-850 deletes the classic shape and this test with it.
+   */
+  it("runs one stub for both, in separate cache entries", async () => {
+    const client = newClient();
+    const { result } = renderHook(
+      () => {
+        const t = useTRPC();
+        return {
+          t,
+          queryClient: useQueryClient(),
+          classic: trpc.user.me.useQuery(undefined),
+          migrated: useQuery(t.user.me.queryOptions()),
+        };
+      },
+      { wrapper: withFixedClient(client) },
+    );
+
+    await waitFor(() => {
+      expect(result.current.classic.isSuccess).toBe(true);
+      expect(result.current.migrated.isSuccess).toBe(true);
+    });
+    expect(result.current.classic.data).toEqual({ id: "user-1" });
+    expect(result.current.migrated.data).toEqual({ id: "user-1" });
+    expect(trpcSpies("user.me").queryFn).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await result.current.queryClient.invalidateQueries(
+        result.current.t.user.me.queryFilter(),
+      );
+    });
+
+    // Only the migrated entry refetched.
+    expect(trpcSpies("user.me").queryFn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("useTRPC on a path without the stub it needs", () => {
+  it("throws on an undeclared path, naming the declared ones", () => {
+    const harness = harnessOptionsProxy();
+    expect(() => harness.user.undeclared.queryOptions()).toThrow(
+      /does not declare.*user\.admin\.getAllUsers/,
+    );
+  });
+
+  it("throws when the declared stub is the wrong kind", () => {
+    const harness = harnessOptionsProxy();
+    expect(() => harness.user.me.mutationOptions()).toThrow(
+      /needs `mutation` on "user\.me"/,
+    );
+    expect(() => harness.user.me.infiniteQueryOptions({})).toThrow(
+      /needs `infiniteQuery` on "user\.me"/,
+    );
+  });
+
+  it("throws for the function form of inertQuery, which has no options form", () => {
+    const harness = harnessOptionsProxy();
+    expect(() => harness.mapbox.geocode.queryOptions("boston")).toThrow(
+      /inertQuery as a function/,
+    );
+  });
+});
+
+describe("the inert shapes, through useTRPC", () => {
+  it("inertQuery never fetches and reports no data", () => {
+    const { result } = renderHook(
+      () => useQuery(useTRPC().mapbox.search.queryOptions("boston")),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.isFetching).toBe(false);
+    expect(trpcSpies("mapbox.search").queryFn).not.toHaveBeenCalled();
+  });
+
+  it("inertMutation records its variables and never settles", async () => {
+    const onSuccess = jest.fn();
+    const onError = jest.fn();
+    const { result } = renderHook(
+      () =>
+        useMutation<unknown, Error, unknown>(
+          useTRPC().user.emails.sendRequestNotification.mutationOptions({
+            onSuccess,
+            onError,
+          }),
+        ),
+      { wrapper: withFixedClient(newClient()) },
+    );
+
+    act(() => {
+      result.current.mutate({ to: "user-2" });
+    });
+
+    await waitFor(() =>
+      expect(
+        trpcSpies("user.emails.sendRequestNotification").mutate,
+      ).toHaveBeenCalledWith({ to: "user-2" }),
+    );
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 });
