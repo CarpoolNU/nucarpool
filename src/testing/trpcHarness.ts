@@ -52,6 +52,15 @@
  * `fetch` is the exception: it is wired straight to the live client's
  * `fetchQuery`, because a caller using it is usually doing so *to defeat* the
  * cache, and a stub that resolved a literal could not tell whether it had.
+ *
+ * ---
+ *
+ * **Two shapes from one spec.** Everything above describes the classic proxy,
+ * `trpc.x.y.useQuery()` and `trpc.useUtils()`. The same spec also yields
+ * `useTRPC()`, the `@trpc/tanstack-react-query` shape SCRUM-850 moves call
+ * sites to, so one mock serves a module whose components are half migrated.
+ * The two differ in where invalidation lands and in their cache keys; see
+ * `buildUseTRPC` below before relying on either.
  */
 
 import type { QueryClient } from "@tanstack/react-query";
@@ -336,5 +345,227 @@ export const buildTrpcMock = (
     return utils;
   };
 
-  return { trpc: { ...trpc, useUtils }, ...extraExports };
+  const useTRPC = buildUseTRPC(spec, reactQuery);
+
+  return { trpc: { ...trpc, useUtils }, useTRPC, ...extraExports };
+};
+
+/**
+ * The three builders the harness supplies itself. Everything else the options
+ * proxy offers - `queryKey`, `queryFilter`, `infiniteQueryKey`,
+ * `infiniteQueryFilter`, `pathKey`, `pathFilter`, `mutationKey` - is handed to
+ * the real proxy untouched, because it is pure and the real one is by
+ * definition right.
+ */
+const OPTIONS_BUILDERS = new Set([
+  "queryOptions",
+  "infiniteQueryOptions",
+  "mutationOptions",
+]);
+
+/**
+ * Stands in for the real tRPC client inside the real options proxy. The
+ * harness replaces every `queryFn` and `mutationFn` the proxy builds, so the
+ * client is never meant to be reached; if a change here ever lets one through,
+ * this says so instead of attempting a request.
+ */
+const unreachableClient = new Proxy(
+  {},
+  {
+    get: () => {
+      throw new Error(
+        "trpcHarness: the real tRPC client was reached. useTRPC() must replace " +
+          "every queryFn and mutationFn it builds; one leaked through.",
+      );
+    },
+  },
+);
+
+/**
+ * A callable proxy that records the path it is walked along, as the real
+ * `createTRPCRecursiveProxy` does: `trpc.user.me.queryKey(input)` reaches
+ * `onCall(["user", "me", "queryKey"], [input])`. Any path is reachable, which
+ * is what lets `trpc.user.pathFilter()` name a whole router.
+ */
+const recursiveProxy = (
+  onCall: (segments: string[], args: unknown[]) => unknown,
+  segments: string[] = [],
+): unknown =>
+  new Proxy(() => undefined, {
+    get: (_target, key) => {
+      // `then` too, as the real proxy does, so the tree never looks like a
+      // promise to `await` or to a matcher checking for one.
+      if (typeof key !== "string" || key === "then") return undefined;
+      return recursiveProxy(onCall, [...segments, key]);
+    },
+    apply: (_target, _this, args) => onCall(segments, args),
+  });
+
+/**
+ * `useTRPC()`, the `@trpc/tanstack-react-query` shape, from the same spec as
+ * the classic proxy - so one mock serves a module whose components are half
+ * migrated.
+ *
+ * **Built on the real options proxy, with only the network swapped out.** The
+ * object `queryOptions` / `infiniteQueryOptions` / `mutationOptions` return is
+ * the one the real `createTRPCOptionsProxy` builds - its `queryKey`,
+ * `initialPageParam`, `mutationKey`, `onSuccess` wrapper and `trpc.path` - with
+ * `queryFn` or `mutationFn` replaced by one that calls the spec's stub through
+ * the same `trpcSpies` the classic hooks use. Keys and filters are therefore
+ * the real integration's by construction rather than by imitation, and
+ * `trpcHarness.test.tsx` checks them against the provider the app mounts.
+ *
+ * **What follows from that, and differs from the classic shape:**
+ *
+ *  - **Invalidation is real.** A migrated component invalidates through
+ *    TanStack's own `useQueryClient()`, which this harness does not own, so
+ *    `queryClient.invalidateQueries(trpc.x.queryFilter())` reaches the cache
+ *    and refetches. There is no record-and-resolve default here, and the
+ *    stub's `invalidate` / `refetch` / `reset` overrides apply to `useUtils()`
+ *    only. Assert on `trpcSpies(path).queryFn` counts instead.
+ *  - **The two shapes do not share cache entries under test, though they do in
+ *    the app.** Classic hooks here cache under `[path, input]`, which several
+ *    suites name literally in their `invalidate` overrides; this shape
+ *    caches under tRPC's real `[["user", "me"], { input, type }]`. So an
+ *    invalidation through one shape does not reach a query mounted through the
+ *    other, which in production it would. Part 8 of SCRUM-850 removes the
+ *    classic shape and the gap with it.
+ *  - **The caller cannot override `queryKey`, `queryFn` or `initialPageParam`**
+ *    by passing them in `opts`, because the real builder spreads `opts` first.
+ *    The classic harness spreads them last; this one matches production.
+ *
+ * **What stays the same, deliberately.** A stub is called `(input, context)` in
+ * both shapes, so one stub serves both. For an infinite query that means the
+ * stub sees the caller's input untouched and React Query's `pageParam` and
+ * `direction` in `context` - the real client instead merges them into the
+ * input as `cursor` and `direction`, which is the SCRUM-571 `.strict()` trap.
+ * Asserting `direction` is present in `context` keeps the trap visible.
+ *
+ * **The inert shapes map onto real React Query state**, since a migrated
+ * component calls TanStack's own `useQuery` and there is no hook to replace:
+ *
+ *  - `inertQuery: true` gives `queryFn: skipToken`. The query never fetches and
+ *    reports `data: undefined`, as a held query does. The function form of
+ *    `inertQuery` returns a literal *result*, which has no options-object
+ *    equivalent, so it throws.
+ *  - `inertMutation` gives a `mutationFn` that records its variables on
+ *    `trpcSpies(path).mutate` and never settles, so neither `onSuccess` nor
+ *    `onError` fires - as with the classic literal, nothing follows from it.
+ *    `isPending` does turn true once it fires, which the classic literal never
+ *    reports.
+ *
+ * The returned proxy is stable for a given `QueryClient`, as the real one is
+ * for a given provider, so a component that lists it in a dependency array is
+ * not handed a new value every render.
+ */
+const buildUseTRPC = (spec: TrpcMockSpec, reactQuery: any) => {
+  // Lazily and through `requireActual`, as `reactQuery` is: this runs inside
+  // a hoisted `jest.mock` factory.
+  const { createTRPCOptionsProxy } = jest.requireActual(
+    "@trpc/tanstack-react-query",
+  );
+  const { skipToken } = reactQuery;
+
+  const proxies = new WeakMap<QueryClient, unknown>();
+
+  const stubFor = (path: string, method: string): ProcedureStub => {
+    const stub = spec[path];
+    if (!stub) {
+      const known = Object.keys(spec).sort().join(", ") || "(none)";
+      throw new Error(
+        `trpcHarness: useTRPC().${path}.${method}() reached a path the mock ` +
+          `spec does not declare. Declared paths: ${known}`,
+      );
+    }
+    return stub;
+  };
+
+  const missing = (path: string, method: string, needs: string) =>
+    new Error(
+      `trpcHarness: useTRPC().${path}.${method}() needs \`${needs}\` on ` +
+        `"${path}" in the mock spec, which declares ` +
+        `${Object.keys(spec[path]).join(", ") || "nothing"}.`,
+    );
+
+  const build = (queryClient: QueryClient) => {
+    const real = createTRPCOptionsProxy({
+      client: unreachableClient,
+      queryClient,
+    });
+
+    return recursiveProxy((segments, args) => {
+      const procedure = segments.slice(0, -1);
+      const method = segments[segments.length - 1];
+      const realNode = procedure.reduce((node: any, key) => node[key], real);
+
+      if (!OPTIONS_BUILDERS.has(method)) return realNode[method](...args);
+
+      const path = procedure.join(".");
+      const stub = stubFor(path, method);
+      const spies = spiesFor(path);
+      const built = realNode[method](...args);
+
+      if (method === "mutationOptions") {
+        if (stub.mutation) {
+          return {
+            ...built,
+            mutationFn: (variables: unknown) => spies.mutationFn(variables),
+          };
+        }
+        if (stub.inertMutation) {
+          return {
+            ...built,
+            mutationFn: (variables: unknown) => {
+              spies.mutate(variables);
+              return new Promise(() => undefined);
+            },
+          };
+        }
+        throw missing(path, method, "mutation");
+      }
+
+      const [input] = args;
+      const isInfinite = method === "infiniteQueryOptions";
+
+      if (!isInfinite && stub.inertQuery) {
+        if (typeof stub.inertQuery === "function") {
+          throw new Error(
+            `trpcHarness: "${path}" declares inertQuery as a function, which ` +
+              "returns a literal hook result. useTRPC().queryOptions() builds " +
+              "options for TanStack's own useQuery, so there is no hook result " +
+              "to replace. Declare `inertQuery: true`, or a `query` stub.",
+          );
+        }
+        return { ...built, queryFn: skipToken };
+      }
+      if (isInfinite ? !stub.infiniteQuery : !stub.query) {
+        throw missing(path, method, isInfinite ? "infiniteQuery" : "query");
+      }
+
+      return {
+        ...built,
+        // The real builder answers `skipToken` input with a `skipToken`
+        // queryFn, which is how TanStack disables a query; keep that.
+        queryFn:
+          built.queryFn === skipToken
+            ? skipToken
+            : (context: QueryFnContext) => spies.queryFn(input, context),
+      };
+    });
+  };
+
+  /**
+   * `useQueryClient` throws outside a `QueryClientProvider`, as the real
+   * `useTRPC` throws outside its `TRPCProvider` - so a component rendered
+   * without one fails here as it would in the app.
+   */
+  return () => {
+    const queryClient: QueryClient = reactQuery.useQueryClient();
+    let proxy = proxies.get(queryClient);
+    if (!proxy) {
+      proxy = build(queryClient);
+      proxies.set(queryClient, proxy);
+    }
+    return proxy;
+  };
 };
