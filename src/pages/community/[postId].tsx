@@ -52,6 +52,7 @@ import PageTitle from "../../components/PageTitle";
 import {
   SuspendedNotice,
   canWrite,
+  isSuspended,
 } from "../../components/community/suspendedNotice";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
@@ -298,6 +299,7 @@ const PostDetail = () => {
           voteCount={post.data.voteCount}
           viewerHasVoted={post.data.viewerHasVoted}
           canVote={isMember}
+          suspended={isSuspended(me.data)}
           onChanged={() => utils.community.posts.byId.invalidate({ postId })}
         />
 
@@ -326,6 +328,7 @@ const PostDetail = () => {
               postId={post.data.id}
               viewerHasSaved={post.data.viewerHasSaved}
               canSave={isMember}
+              suspended={isSuspended(me.data)}
               onChanged={() =>
                 utils.community.posts.byId.invalidate({ postId })
               }

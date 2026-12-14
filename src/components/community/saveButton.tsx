@@ -22,17 +22,21 @@
  */
 import { trpc } from "../../utils/trpc";
 import { ErrorNote } from "./shell";
+import { SUSPENDED } from "./suspendedNotice";
 
 export const SaveButton = ({
   postId,
   viewerHasSaved,
   canSave,
+  suspended,
   onChanged,
 }: {
   postId: string;
   viewerHasSaved: boolean;
-  /** False for a student, who has no handle and so cannot write. */
+  /** False for a student, who has no handle, and for a suspended member. */
   canSave: boolean;
+  /** Which of those two the reader is, for the tooltip — see `VoteButton`. */
+  suspended: boolean;
   onChanged: () => Promise<unknown> | void;
 }) => {
   const settled = () => onChanged();
@@ -68,7 +72,13 @@ export const SaveButton = ({
         aria-busy={pending}
         aria-pressed={viewerHasSaved}
         aria-label={viewerHasSaved ? "Remove from saved" : "Save this post"}
-        title={canSave ? undefined : "Choose a handle to save posts"}
+        title={
+          canSave
+            ? undefined
+            : suspended
+              ? SUSPENDED
+              : "Choose a handle to save posts"
+        }
         onClick={act}
         className={`focus-visible:outline-northeastern-red flex items-center gap-1 rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-50 ${
           viewerHasSaved

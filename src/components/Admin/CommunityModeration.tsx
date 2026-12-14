@@ -25,7 +25,9 @@
  * needs a Community handle, and no staff member has one until they claim it.
  * When the queue is refused for that reason, this page shows the handle gate
  * in place of the refusal (SCRUM-784). Before that, the only thing on offer
- * was a "Try again" that could never succeed.
+ * was a "Try again" that could never succeed. A staff member whose handle is
+ * suspended is refused too, and is told about the suspension instead
+ * (SCRUM-845).
  *
  * **"Community reports", never "Reports".** The console's existing Reports tab
  * is carpool reports (`AdminReports`). The two queues share a status
@@ -43,6 +45,7 @@ import { communityQueryOptions } from "../../utils/community/queryOptions";
 import useIsHydrated from "../../utils/useIsHydrated";
 import { EmptyState, ErrorNote, ListFooter } from "../community/shell";
 import { HandleGate } from "../community/handleGate";
+import { SuspendedNotice } from "../community/suspendedNotice";
 import { listFooterState } from "../community/listFooterState";
 import {
   queueViewState,
@@ -684,11 +687,13 @@ const CommunityModeration = () => {
   const viewerHandle: ViewerHandle =
     me.data === null
       ? "none"
-      : me.data !== undefined
-        ? "claimed"
-        : me.isError || !forbidden
-          ? "unknown"
-          : "checking";
+      : me.data?.suspended === true
+        ? "suspended"
+        : me.data !== undefined
+          ? "claimed"
+          : me.isError || !forbidden
+            ? "unknown"
+            : "checking";
 
   const pages = queue.data?.pages;
   const view = queueViewState({
@@ -870,6 +875,16 @@ const CommunityModeration = () => {
                 onClaimed={() => queue.refetch()}
               />
             </div>
+          ) : view.kind === "suspended" ? (
+            // The suspension is resolved before the platform permission, so
+            // the refusal says "Only moderators can do that." to someone who
+            // is one, and its "Try again" could never get past it. Nothing
+            // here lifts it: a moderator cannot lift their own suspension.
+            <SuspendedNotice member={me.data}>
+              {
+                "You can't review Community reports until another moderator lifts it."
+              }
+            </SuspendedNotice>
           ) : view.kind === "empty" ? (
             <EmptyState heading="Nothing here">
               {/* The filter has to be named in the empty copy, or an empty

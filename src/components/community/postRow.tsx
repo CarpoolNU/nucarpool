@@ -19,11 +19,21 @@ import { VoteButton } from "./voteButton";
 export const PostRow = ({
   post,
   canWrite,
+  suspended = false,
   onChanged,
 }: {
   post: PublicPost;
-  /** False for a student, who has no handle and so can neither vote, save nor report. */
+  /**
+   * False for a student, who has no handle, and for a suspended member: either
+   * way they can neither vote, save nor report.
+   */
   canWrite: boolean;
+  /**
+   * Which of those two the reader is, for the disabled controls' tooltips
+   * (SCRUM-845). Optional because the saved list and a profile only ever draw
+   * a row for someone who can write.
+   */
+  suspended?: boolean;
   onChanged: () => Promise<unknown> | void;
 }) => (
   <li className="flex gap-3 py-4">
@@ -32,6 +42,7 @@ export const PostRow = ({
       voteCount={post.voteCount}
       viewerHasVoted={post.viewerHasVoted}
       canVote={canWrite}
+      suspended={suspended}
       onChanged={onChanged}
     />
 
@@ -68,6 +79,7 @@ export const PostRow = ({
           postId={post.id}
           viewerHasSaved={post.viewerHasSaved}
           canSave={canWrite}
+          suspended={suspended}
           onChanged={onChanged}
         />
         {/* **No report control on your own post**, matching the post page.

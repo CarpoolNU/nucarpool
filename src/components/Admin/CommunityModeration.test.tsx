@@ -578,6 +578,39 @@ describe("CommunityModeration", () => {
     });
   });
 
+  describe("a suspended staff member (SCRUM-845)", () => {
+    /** What `communityModeratorProcedure` says to a suspended moderator. */
+    const NOT_MODERATOR = "Only moderators can do that.";
+
+    it("is told the Community account is suspended, not offered a retry that cannot succeed", async () => {
+      queueFn.mockRejectedValue(trpcError("FORBIDDEN", NOT_MODERATOR));
+      meFn.mockResolvedValue({
+        handle: "desk_heron",
+        memberSince: "2026-12",
+        suspended: true,
+      });
+
+      renderQueue();
+
+      expect(
+        await screen.findByText("Your community account is suspended."),
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          "You can't review Community reports until another moderator lifts it.",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText(NOT_MODERATOR)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // They have a handle, so the claim is not their missing step either.
+      expect(
+        screen.queryByRole("heading", {
+          name: "Choose a handle to moderate reports",
+        }),
+      ).toBeNull();
+    });
+  });
+
   describe("the hide confirm, Refresh and the card's link (SCRUM-796)", () => {
     const hidden = async (input: { reportId: string }) => ({
       reportId: input.reportId,
