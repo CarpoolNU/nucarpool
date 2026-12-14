@@ -267,7 +267,7 @@ These queries return counts only. Do not widen them to select `message` or `cont
 ## Two things that stay true
 
 - **Nothing applies migration files to a shared database.** No step runs `prisma migrate deploy`; schema promotion is a PlanetScale Deploy Request. See [the database docs](../src/server/db/README.md#changing-the-schema).
-- **Server-side tRPC calls resolve their origin from `NEXTAUTH_URL`**, falling back to `http://localhost:3000`. Nothing takes that path today because `ssr: false` is set, but **enabling SSR makes it live** — confirm `NEXTAUTH_URL` is set in every deployed environment first. See [`getBaseUrl`](../src/utils/getBaseUrl.ts).
+- **Server-side tRPC calls resolve their origin from `NEXTAUTH_URL`**, falling back to `http://localhost:3000`. Nothing takes that path today because no tRPC query runs on the server, but **adding server-side prefetching makes it live** — confirm `NEXTAUTH_URL` is set in every deployed environment first. See [`getBaseUrl`](../src/utils/getBaseUrl.ts).
 
 ## Content Security Policy
 

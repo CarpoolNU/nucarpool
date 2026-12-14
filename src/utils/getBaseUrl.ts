@@ -4,10 +4,10 @@
  * In the browser this is `""`, so the request stays relative to the current
  * origin. That is the only branch the app exercises today.
  *
- * The server-side branches are currently **unreachable**. `ssr: false` in
- * [`trpc.ts`](./trpc.ts) means no query is rendered on the server, and no
- * `getServerSideProps` reaches a procedure — the five pages that define one use
- * `trpc.*.useQuery` hooks, which run on the client, and the only
+ * The server-side branches are currently **unreachable**. Nothing in
+ * [`trpc.ts`](./trpc.ts) prefetches on the server, so no query is rendered
+ * there, and no `getServerSideProps` reaches a procedure — the five pages that
+ * define one use `trpc.*.useQuery` hooks, which run on the client, and the only
  * `appRouter.createCaller` callers in the repository are tests. They are kept
  * correct anyway, because the cost of being wrong here is paid by whoever
  * enables SSR later rather than by the change that broke it.
@@ -26,7 +26,7 @@
  * validated at import time and this cannot assume it is present — hence the
  * localhost fallback, which is also the right answer for `yarn dev`.
  *
- * **If you enable `ssr: true`, or add a server-side caller, verify
+ * **If you add server-side prefetching, or a server-side caller, verify
  * `NEXTAUTH_URL` is set in every deployed environment first.** Without it this
  * still falls back to localhost.
  */

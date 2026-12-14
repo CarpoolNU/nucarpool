@@ -3,8 +3,8 @@ import { getBaseUrl } from "./getBaseUrl";
 /**
  * `getBaseUrl` decides where tRPC sends its requests.
  *
- * The server-side branches are unreachable while `ssr: false` is set, so
- * nothing in the running app would notice if they regressed. That is exactly
+ * The server-side branches are unreachable while no query runs on the server,
+ * so nothing in the running app would notice if they regressed. That is exactly
  * why they are pinned here: an incorrect fallback would point a deployed
  * server-side call at `http://localhost:3000`, with no test and no code path
  * left to notice.

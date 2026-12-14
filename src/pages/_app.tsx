@@ -21,7 +21,7 @@ import { ToastContainer } from "react-toastify/unstyled";
 import "react-toastify/dist/ReactToastify.css";
 import { SessionProvider } from "next-auth/react";
 import Head from "next/head";
-import { trpc } from "../utils/trpc";
+import { TrpcProviders } from "../components/TrpcProviders";
 import { ComplianceGate } from "../components/ComplianceGate";
 import { MixpanelIdentity } from "../components/MixpanelIdentity";
 import PageTitle from "../components/PageTitle";
@@ -31,7 +31,9 @@ export function MyApp({
   pageProps: { session, ...pageProps },
 }: AppProps<{ session: Session }>) {
   return (
-    <>
+    // Outermost, where `withTRPC` used to sit: it wrapped this whole component,
+    // so everything below keeps the same tRPC and React Query context.
+    <TrpcProviders>
       <Head>
         {/* The app's one viewport declaration, and the only place it should be
             set. A per-page copy leaves every other page on the bare
@@ -80,8 +82,8 @@ export function MyApp({
             upstream removed on purpose. */}
         <ToastContainer closeOnClick />
       </SessionProvider>
-    </>
+    </TrpcProviders>
   );
 }
 
-export default trpc.withTRPC(MyApp);
+export default MyApp;
