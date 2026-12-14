@@ -64,6 +64,25 @@ updates:
     # The security caveat above barely applies here. `@types/node` contributes
     # no code to any build output or deployed runtime, so there is effectively
     # no vulnerability surface for the suppression to matter to.
+    #
+    # `next` is held at v15 because Amplify Hosting, which serves this app, does
+    # not support Next.js 16. Without this ceiling Dependabot proposed the
+    # newest 16.x every Monday. Each of those PRs was red, because 16's build
+    # forces `tsconfig.json` `jsx` to `react-jsx`, and each was closed: #533
+    # through #740, eight times. A version update only ever offers the highest
+    # release the ignore rules allow. While 16.x was allowed, the 15.5.x patches
+    # were never proposed, and every `next` security release was bumped by hand
+    # (SCRUM-697, SCRUM-736). With majors ignored, 15.x patches arrive through
+    # the minor-and-patch groups below.
+    #
+    # `eslint-config-next` versions in lockstep with `next`, so it is held to the
+    # same major, so that the two can never split.
+    #
+    # The Prisma security caveat applies here too, with more weight because
+    # `next` is the deployed runtime. A `next` advisory fixed only in 16 gets no
+    # automated PR. One backported to 15.x still does, since only majors are
+    # ignored. Lifting this is the first step of SCRUM-847, once Amplify
+    # supports 16.
     ignore:
       - dependency-name: "prisma"
         update-types:
@@ -72,6 +91,12 @@ updates:
         update-types:
           - "version-update:semver-major"
       - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "next"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "eslint-config-next"
         update-types:
           - "version-update:semver-major"
     groups:
