@@ -10,10 +10,11 @@
  * the real `SelectTimeRange`, whose antd panels are clicked cell by cell. The
  * notice's answers are read back from real jsdom `localStorage`.
  *
- * This harness's `useUtils().refetch` is inert, so a save never re-seeds
- * `user.me`. Where a test needs the page as it would look after a save
- * refetched it, it renders the page again on the saved row. That is what a
- * reload does, and a reload is exactly when the notice must not come back.
+ * The `user.me` stub returns the row as loaded, so a save's refetch never
+ * re-seeds the page with what was written. Where a test needs the page as it
+ * would look after a save refetched it, it renders the page again on the saved
+ * row. That is what a reload does, and a reload is exactly when the notice
+ * must not come back.
  *
  * Not co-located, because a test file under `src/pages/` is also a route.
  */
@@ -72,9 +73,7 @@ jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.me": { query: async () => storedUser },
     "user.edit": { mutation: (input: EditInput) => editFn(input) },
-    "user.recommendations.me": {},
     "user.recommendations.riderDemand": { inertQuery: true },
-    "mapbox.geoJsonUserList": {},
   }),
 );
 

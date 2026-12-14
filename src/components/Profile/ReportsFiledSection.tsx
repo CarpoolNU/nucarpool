@@ -3,7 +3,8 @@ import { ReportStatus } from "@prisma/client";
 import { Note } from "../../styles/profile";
 import { QueryError } from "../QueryError";
 import Spinner from "../Spinner";
-import { trpc } from "../../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   REPORTER_STATUS_LABELS,
   REPORT_REASON_LABELS,
@@ -35,7 +36,8 @@ import {
  * rendered as React text children, never as HTML.
  */
 const ReportsFiledSection = () => {
-  const reports = trpc.user.reports.me.useQuery();
+  const trpc = useTRPC();
+  const reports = useQuery(trpc.user.reports.me.queryOptions());
 
   return (
     <section aria-labelledby="reports-filed-heading" className="pb-8">

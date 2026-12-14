@@ -8,7 +8,8 @@ import { useSession } from "next-auth/react";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../api/auth/[...nextauth]";
 import { withCampaignParams } from "../../utils/campaignParams";
-import { trpc } from "../../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { TRPCClientError } from "@trpc/client";
 import { OnboardingFormInputs } from "../../utils/types";
 import {
@@ -123,9 +124,12 @@ const Setup: NextPage = () => {
   const { uploadFile } = useUploadFile(pendingFile);
   const { removeProfilePicture } = useRemoveProfilePicture();
   const { data: session } = useSession();
-  const userQuery = trpc.user.me.useQuery(undefined, {
-    refetchOnMount: true,
-  });
+  const trpc = useTRPC();
+  const userQuery = useQuery(
+    trpc.user.me.queryOptions(undefined, {
+      refetchOnMount: true,
+    }),
+  );
   const { data: user } = userQuery;
   const editUserMutation = useEditUserMutation(router, () =>
     setIsLoading(false),

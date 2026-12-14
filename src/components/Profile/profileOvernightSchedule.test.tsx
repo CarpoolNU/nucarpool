@@ -15,8 +15,8 @@
  * **The real page, the real save path and the real pickers.** `updateUser` and
  * `useEditUserMutation` run for real against a stubbed `user.edit`, so what is
  * asserted is the exact request the page sends. The stub does not feed the
- * save back into `user.me`: this harness's `useUtils().refetch` is inert, so
- * the page keeps the row it loaded. The write/read cycle through `TIME(0)` is
+ * save back into `user.me`: the save's refetch is real, but it re-reads the
+ * row as loaded, so the page keeps that row. The write/read cycle through `TIME(0)` is
  * pinned in `SelectTimeRange.test.tsx` instead. `CarpoolSection` is a stub
  * around the real `SelectTimeRange`, whose antd panels are clicked cell by
  * cell. Not co-located, because a test file under `src/pages/` is also a
@@ -66,9 +66,7 @@ jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.me": { query: async () => storedUser },
     "user.edit": { mutation: (input: EditInput) => editFn(input) },
-    "user.recommendations.me": {},
     "user.recommendations.riderDemand": { inertQuery: true },
-    "mapbox.geoJsonUserList": {},
   }),
 );
 
@@ -341,9 +339,9 @@ describe("/profile, a schedule that ends at or before it starts", () => {
     expect(endInput()).toHaveValue("6:00 AM");
 
     // The answer is remembered, so the next save does not ask again. In the
-    // app the refetched row would also match by then; this harness's
-    // `useUtils().refetch` is inert, so it is the remembered answer alone that
-    // is proven here. Reopening a stored night shift is the "unrelated edit"
+    // app the refetched row would also match by then; here the refetch reads
+    // back the row as loaded, so it is the remembered answer alone that is
+    // proven here. Reopening a stored night shift is the "unrelated edit"
     // case below.
     saveCarpool();
     await waitFor(() => expect(editFn).toHaveBeenCalledTimes(2));

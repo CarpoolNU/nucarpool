@@ -1,11 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import PastConnectionsSection from "./PastConnectionsSection";
 import { BLOCK_GROUP_MEMBER_MESSAGE } from "../../server/router/user/blocks";
 import { PAIRING_RETENTION_MONTHS } from "../../server/db/carpoolPairing";
 import { CONTACT_RETENTION_MONTHS } from "../../server/db/messageContact";
 import { toastSpies } from "../../testing/toastStub";
+import { trpcSpies } from "../../testing/trpcHarness";
 
 /**
  * The profile's past-carpools list (SCRUM-623).
@@ -28,12 +30,8 @@ import { toastSpies } from "../../testing/toastStub";
 
 type Entry = { userId: string; name: string; endedAt: Date };
 
-const mockQuery: {
-  isPending: boolean;
-  isError: boolean;
-  data: Entry[] | undefined;
-  refetch: jest.Mock;
-} = { isPending: false, isError: false, data: [], refetch: jest.fn() };
+/** What the next fetch of `user.pastConnections.me` resolves or throws. */
+let mockNextResult: () => Entry[] = () => [];
 
 const mockBlock = jest.fn();
 const mockReport = jest.fn();
@@ -47,9 +45,20 @@ const mockReportOptions: {
 } = {};
 const mockInvalidate = jest.fn();
 
+/*
+ * Two shapes, because the file renders two generations of component. The
+ * section's own query goes through `useTRPC()` (SCRUM-855), so it comes from
+ * the shared harness and runs on a real React Query. `UserActionsMenu` still
+ * calls the classic proxy for its block and report mutations, and the literal
+ * fake below captures their options so a test can fire `onError` by hand.
+ */
 jest.mock("../../utils/trpc", () => {
   const invalidatable = () => ({ invalidate: mockInvalidate });
+  const { useTRPC } = require("../../testing/trpcHarness").buildTrpcMock({
+    "user.pastConnections.me": { query: () => mockNextResult() },
+  });
   return {
+    useTRPC,
     trpc: {
       useUtils: () => ({
         user: {
@@ -65,9 +74,6 @@ jest.mock("../../utils/trpc", () => {
         mapbox: { geoJsonUserList: invalidatable() },
       }),
       user: {
-        pastConnections: {
-          me: { useQuery: () => mockQuery },
-        },
         blocks: {
           block: {
             useMutation: (options: typeof mockBlockOptions) => {
@@ -128,9 +134,40 @@ const RILEY = {
   kind: "MESSAGED" as const,
 };
 
+// The app's own query defaults, as `ReportsFiledSection.test.tsx` uses them:
+// `requireActual` because the mock above has replaced the module. The retry
+// rule is what lets the failure case settle in one attempt rather than four.
+const { defaultQueryOptions } = jest.requireActual("../../utils/trpc");
+
+/**
+ * A rejection the app's retry policy gives up on at once, so the error state
+ * is reached under the real policy rather than a disabled one. `UNAUTHORIZED`
+ * is what this query really fails with when a session lapses underneath it.
+ */
+const failWith = (code: string) => () => {
+  throw Object.assign(new Error("nope"), { data: { code } });
+};
+
+const renderSection = () =>
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: defaultQueryOptions } })
+      }
+    >
+      <PastConnectionsSection />
+    </QueryClientProvider>,
+  );
+
+/** Renders the section and waits for its rows. */
+const renderRows = async () => {
+  renderSection();
+  return within(await screen.findByRole("list")).getAllByRole("listitem");
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
-  Object.assign(mockQuery, { isPending: false, isError: false, data: [] });
+  mockNextResult = () => [];
 });
 
 const openMenu = async (
@@ -143,38 +180,49 @@ const openMenu = async (
 };
 
 describe("PastConnectionsSection", () => {
-  it("says so when there are no past connections", () => {
-    render(<PastConnectionsSection />);
+  it("shows a spinner, not the empty note, while the list loads", () => {
+    mockNextResult = () => new Promise<never>(() => undefined) as never;
+    renderSection();
+
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(
+      screen.queryByText("You haven't connected with anyone yet."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says so when there are no past connections", async () => {
+    renderSection();
 
     expect(
       screen.getByRole("heading", { name: "People You've Connected With" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("You haven't connected with anyone yet."),
+      await screen.findByText("You haven't connected with anyone yet."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
   });
 
   it("reports a failed load as a failure with a retry, not as an empty list", async () => {
-    Object.assign(mockQuery, { isError: true, data: undefined });
-    render(<PastConnectionsSection />);
+    mockNextResult = failWith("UNAUTHORIZED");
+    renderSection();
 
-    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(
       screen.queryByText("You haven't connected with anyone yet."),
     ).not.toBeInTheDocument();
 
+    const queryFn = trpcSpies("user.pastConnections.me").queryFn;
+    expect(queryFn).toHaveBeenCalledTimes(1);
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: /try again|retry/i }));
-    expect(mockQuery.refetch).toHaveBeenCalled();
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
   });
 
   it("lists each former groupmate with the date and their own actions menu", async () => {
-    mockQuery.data = [TAYLOR, JORDAN];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [TAYLOR, JORDAN];
 
-    const rows = within(screen.getByRole("list")).getAllByRole("listitem");
+    const rows = await renderRows();
     expect(rows.map((row) => row.textContent)).toEqual([
       "TaylorCarpooled until Mar 04 2026",
       "JordanCarpooled until Nov 19 2025",
@@ -195,35 +243,33 @@ describe("PastConnectionsSection", () => {
    * never happened, and the reader is about to decide whether to report that
    * person.
    */
-  it("labels a messaged-only counterpart as messaged, not carpooled", () => {
-    mockQuery.data = [RILEY];
-    render(<PastConnectionsSection />);
+  it("labels a messaged-only counterpart as messaged, not carpooled", async () => {
+    mockNextResult = () => [RILEY];
 
-    const rows = within(screen.getByRole("list")).getAllByRole("listitem");
+    const rows = await renderRows();
     expect(rows.map((row) => row.textContent)).toEqual([
       "RileyMessaged until Jan 08 2026",
     ]);
   });
 
-  it("gives a messaged-only counterpart the same actions menu", () => {
+  it("gives a messaged-only counterpart the same actions menu", async () => {
     // The whole point of the ticket: a counterpart who was only ever messaged
     // is reportable and blockable on exactly the same terms as one who was
     // carpooled with.
-    mockQuery.data = [RILEY];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [RILEY];
+    renderSection();
 
     expect(
-      screen.getByRole("button", { name: "More actions for Riley" }),
+      await screen.findByRole("button", { name: "More actions for Riley" }),
     ).toBeInTheDocument();
   });
 
-  it("renders both kinds in one list, in the order given", () => {
+  it("renders both kinds in one list, in the order given", async () => {
     // One list, not two sections. The server has already merged and ordered
     // them; the component does not re-sort or re-group.
-    mockQuery.data = [TAYLOR, RILEY, JORDAN];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [TAYLOR, RILEY, JORDAN];
 
-    const rows = within(screen.getByRole("list")).getAllByRole("listitem");
+    const rows = await renderRows();
     expect(rows.map((row) => row.textContent)).toEqual([
       "TaylorCarpooled until Mar 04 2026",
       "RileyMessaged until Jan 08 2026",
@@ -236,18 +282,19 @@ describe("PastConnectionsSection", () => {
    * the two carry different things, and `superjson` means `endedAt` arrives as
    * a real `Date` rather than a string to reparse.
    */
-  it("carries the end date as a machine-readable instant", () => {
-    mockQuery.data = [TAYLOR];
-    render(<PastConnectionsSection />);
+  it("carries the end date as a machine-readable instant", async () => {
+    mockNextResult = () => [TAYLOR];
 
-    expect(
-      within(screen.getByRole("listitem")).getByText(/^Carpooled until/),
-    ).toHaveAttribute("datetime", TAYLOR.endedAt.toISOString());
+    const [row] = await renderRows();
+    expect(within(row!).getByText(/^Carpooled until/)).toHaveAttribute(
+      "datetime",
+      TAYLOR.endedAt.toISOString(),
+    );
   });
 
   it("offers Report and Block for a former groupmate", async () => {
-    mockQuery.data = [TAYLOR];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [TAYLOR];
+    await renderRows();
     const user = userEvent.setup();
 
     await openMenu(user, "Taylor");
@@ -266,8 +313,8 @@ describe("PastConnectionsSection", () => {
    * rather than of who is currently blockable.
    */
   it("keeps the row and the menu when a block is refused", async () => {
-    mockQuery.data = [TAYLOR];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [TAYLOR];
+    await renderRows();
     const user = userEvent.setup();
 
     await openMenu(user, "Taylor");
@@ -302,7 +349,7 @@ describe("PastConnectionsSection", () => {
    * number.
    */
   it("quotes the retention window the server actually applies", () => {
-    render(<PastConnectionsSection />);
+    renderSection();
 
     expect(
       screen.getByText(
@@ -324,8 +371,8 @@ describe("PastConnectionsSection", () => {
   });
 
   it("keeps the row when a report fails", async () => {
-    mockQuery.data = [TAYLOR, JORDAN];
-    render(<PastConnectionsSection />);
+    mockNextResult = () => [TAYLOR, JORDAN];
+    await renderRows();
 
     act(() => {
       mockReportOptions.onError?.({ message: "Something went wrong." });

@@ -8,7 +8,8 @@ import { useSession } from "next-auth/react";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../api/auth/[...nextauth]";
 import { withCampaignParams } from "../../utils/campaignParams";
-import { trpc } from "../../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { OnboardingFormInputs } from "../../utils/types";
 import {
   onboardSchema,
@@ -163,9 +164,12 @@ const Index: NextPage = () => {
   const { uploadFile } = useUploadFile(pendingFile);
   const { removeProfilePicture } = useRemoveProfilePicture();
   const { data: session } = useSession();
-  const userQuery = trpc.user.me.useQuery(undefined, {
-    refetchOnMount: true,
-  });
+  const trpc = useTRPC();
+  const userQuery = useQuery(
+    trpc.user.me.queryOptions(undefined, {
+      refetchOnMount: true,
+    }),
+  );
   const { data: user } = userQuery;
   /**
    * This account's answers to the schedule notice on this device
@@ -193,7 +197,9 @@ const Index: NextPage = () => {
    * yet. The cost of being wrong is one cheap query, against the cost of the
    * two rules drifting.
    */
-  const riderDemandQuery = trpc.user.recommendations.riderDemand.useQuery();
+  const riderDemandQuery = useQuery(
+    trpc.user.recommendations.riderDemand.queryOptions(),
+  );
   const editUserMutation = useEditUserMutation(
     router,
     () => setIsLoading(false),

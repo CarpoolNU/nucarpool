@@ -18,7 +18,7 @@
  * `setupNavigationPlacement.test.tsx` gives: a test file there is also a route.
  */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("../../pages/api/auth/[...nextauth]", () => ({ authOptions: {} }));
@@ -58,22 +58,14 @@ const mockUser = {
   companyCoordLat: 42.34,
 };
 
-// `useAddressSelection` reaches Mapbox autocomplete through `useSearch`, which
-// calls the `useTRPC()` options proxy and TanStack's own `useQuery` (SCRUM-854).
-// This suite's `trpc` mock is the classic shape and mounts no `QueryClient`, so
-// the hook is stubbed at its module boundary instead. The classic stub it
-// replaces answered every search with no data, and so does this.
-jest.mock("../../utils/search", () => ({
-  __esModule: true,
-  default: () => undefined,
-}));
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    user: {
-      me: { useQuery: () => ({ data: mockUser }) },
-    },
-  },
-}));
+jest.mock("../../utils/trpc", () =>
+  require("../../testing/trpcHarness").buildTrpcMock({
+    "user.me": { query: async () => mockUser },
+    // The address box's own lookup, held at no result: it is not the
+    // subject, and a real fetch here would be a second thing to control.
+    "mapbox.search": { inertQuery: true },
+  }),
+);
 
 jest.mock("../../utils/mixpanel", () => ({
   trackFTUEStep: jest.fn(),
@@ -119,6 +111,7 @@ jest.mock("../../components/Setup/ProgressBar", () => ({
 }));
 
 import Setup from "../../pages/profile/setup";
+import { renderAfterLoad } from "../../testing/renderAfterLoad";
 
 const seatInput = () =>
   screen.getByRole("spinbutton", { name: /seat availability/i });
@@ -137,7 +130,7 @@ const drain = () =>
 /** Renders the wizard and presses Get Started, which lands on step 1. */
 const startWizard = async () => {
   const user = userEvent.setup();
-  render(<Setup />);
+  await renderAfterLoad(<Setup />);
   await user.click(screen.getByRole("button", { name: "Get Started" }));
   await screen.findByRole("group", { name: /^Step 1 of 4/ });
   return user;
@@ -226,7 +219,7 @@ describe("onboarding wizard - focus after a successful advance", () => {
     // Get Started is removed when step 0 becomes step 1, so it has the same
     // shape as the field: focus is on a control that no longer exists.
     const user = userEvent.setup();
-    render(<Setup />);
+    await renderAfterLoad(<Setup />);
     const getStarted = screen.getByRole("button", { name: "Get Started" });
     await user.click(getStarted);
     await screen.findByRole("group", { name: /^Step 1 of 4/ });
@@ -273,7 +266,7 @@ describe("onboarding wizard - focus after Previous", () => {
 
 describe("onboarding wizard - focus is left alone when the step does not change", () => {
   it("does not take focus on the first render", async () => {
-    render(<Setup />);
+    await renderAfterLoad(<Setup />);
     await drain();
 
     expect(document.body).toHaveFocus();

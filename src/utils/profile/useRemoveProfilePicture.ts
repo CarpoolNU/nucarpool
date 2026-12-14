@@ -1,4 +1,5 @@
-import { trpc } from "../trpc";
+import { useMutation } from "@tanstack/react-query";
+import { useTRPC } from "../trpc";
 import { useInvalidateProfileImage } from "../useProfileImage";
 
 /**
@@ -21,8 +22,10 @@ import { useInvalidateProfileImage } from "../useProfileImage";
  */
 export const useRemoveProfilePicture = () => {
   const invalidateProfileImage = useInvalidateProfileImage();
-  const { mutateAsync: removePicture } =
-    trpc.user.removeProfilePicture.useMutation();
+  const trpc = useTRPC();
+  const { mutateAsync: removePicture } = useMutation(
+    trpc.user.removeProfilePicture.mutationOptions(),
+  );
 
   const removeProfilePicture = async () => {
     await removePicture();
