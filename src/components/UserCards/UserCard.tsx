@@ -7,7 +7,8 @@ import {
   PublicUser,
   User,
 } from "../../utils/types";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { toast } from "react-toastify/unstyled";
 import React, { useContext } from "react";
 import { UserContext } from "../../utils/userContext";
@@ -102,16 +103,19 @@ const getButtonClassName = (button: ButtonInfo): string => {
 };
 
 export const UserCard = (props: UserCardProps): React.JSX.Element => {
-  const trpcUtils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { mutate: mutateFavorites } = trpc.user.favorites.edit.useMutation({
-    onError: (error: any) => {
-      toast.error(`Something went wrong: ${error.message}`);
-    },
-    onSuccess() {
-      trpcUtils.user.favorites.me.invalidate();
-    },
-  });
+  const { mutate: mutateFavorites } = useMutation(
+    trpc.user.favorites.edit.mutationOptions({
+      onError: (error: any) => {
+        toast.error(`Something went wrong: ${error.message}`);
+      },
+      onSuccess() {
+        queryClient.invalidateQueries(trpc.user.favorites.me.pathFilter());
+      },
+    }),
+  );
 
   const user = useContext(UserContext);
   // The owning user is not sent — the server takes it from the session. No

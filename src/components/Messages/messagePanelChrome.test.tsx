@@ -15,6 +15,7 @@ import {
   MESSAGE_PANEL_SHORT_SCREEN_NAME,
   MESSAGE_PANEL_TALL_SCREEN_NAME,
 } from "../../utils/breakpoints";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * The conversation panel asks for its full-size chrome only where there is
@@ -150,27 +151,31 @@ const mockThreadQuery = {
 
 const mockMarkAsRead = { mutate: jest.fn() };
 
-const mockUtils = {
+const mockRecorder = recordInvalidations();
+
+const mockedTrpc = {
   user: {
-    messages: { getUnreadMessageCount: { invalidate: jest.fn() } },
-    requests: { me: { invalidate: jest.fn() } },
+    messages: {
+      conversation: { useInfiniteQuery: () => mockThreadQuery },
+      markMessagesAsRead: { useMutation: () => mockMarkAsRead },
+    },
+    blocks: {
+      block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
+    },
   },
 };
 
 jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => mockUtils,
-    user: {
-      messages: {
-        conversation: { useInfiniteQuery: () => mockThreadQuery },
-        markMessagesAsRead: { useMutation: () => mockMarkAsRead },
-      },
-      blocks: {
-        block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
-      },
-    },
-  },
+  useTRPC: () => mockRecorder.trpc,
+  realTimeQueryOptions: {},
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("../../utils/pusherClient", () => ({
   acquirePusherClient: () => ({

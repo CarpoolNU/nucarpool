@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import BlockedUsersSection from "./BlockedUsersSection";
 import { toastSpies } from "../../testing/toastStub";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * The profile's blocked-users list.
@@ -26,39 +27,29 @@ const mockUnblock = jest.fn();
 const mockUnblockOptions: {
   onSuccess?: (data: unknown, variables: { userId: string }) => Promise<void>;
 } = {};
-const mockInvalidate = jest.fn();
 
-jest.mock("../../utils/trpc", () => {
-  const invalidatable = () => ({ invalidate: mockInvalidate });
-  return {
-    trpc: {
-      useUtils: () => ({
-        user: {
-          blocks: { me: invalidatable() },
-          recommendations: { me: invalidatable() },
-          favorites: { me: invalidatable() },
-          requests: { me: invalidatable() },
-          messages: {
-            getUnreadMessageCount: invalidatable(),
-            conversation: invalidatable(),
-          },
-        },
-        mapbox: { geoJsonUserList: invalidatable() },
-      }),
-      user: {
-        blocks: {
-          me: { useQuery: () => mockQuery },
-          unblock: {
-            useMutation: (options: typeof mockUnblockOptions) => {
-              Object.assign(mockUnblockOptions, options);
-              return { mutate: mockUnblock, isPending: false };
-            },
-          },
-        },
-      },
-    },
-  };
-});
+/*
+ * `useTRPC()` and `useQueryClient()` hand back the recorder, so the unblock's
+ * invalidations are read as the set of filters they built rather than a count
+ * of spies. `useQuery` and `useMutation` stay literal stand-ins, as they were
+ * under the classic proxy: this suite drives the list's states and the
+ * mutation's `onSuccess` directly.
+ */
+let mockRecorder = recordInvalidations();
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
+}));
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => mockRecorder.queryClient,
+  useQuery: () => mockQuery,
+  useMutation: (options: typeof mockUnblockOptions) => {
+    Object.assign(mockUnblockOptions, options);
+    return { mutate: mockUnblock, isPending: false };
+  },
+}));
 
 jest.mock("react-toastify/unstyled", () =>
   require("../../testing/toastStub").buildToastMock(),
@@ -81,8 +72,24 @@ const JORDAN = {
   blockedAt: new Date("2025-11-19T12:00:00.000Z"),
 };
 
+/**
+ * What a block or an unblock makes stale: the list in
+ * `src/utils/blocks/invalidateBlockCaches.ts`, written out rather than
+ * imported, so the assertion is not the code agreeing with itself.
+ */
+const BLOCK_CACHES = [
+  "mapbox.geoJsonUserList.invalidate",
+  "user.blocks.me.invalidate",
+  "user.favorites.me.invalidate",
+  "user.messages.conversation.invalidate",
+  "user.messages.getUnreadMessageCount.invalidate",
+  "user.recommendations.me.invalidate",
+  "user.requests.me.invalidate",
+];
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRecorder = recordInvalidations();
   Object.assign(mockQuery, { isPending: false, isError: false, data: [] });
 });
 
@@ -165,8 +172,8 @@ describe("BlockedUsersSection", () => {
       );
     });
 
-    // Seven caches, the list in `invalidateBlockCaches`.
-    expect(mockInvalidate).toHaveBeenCalledTimes(7);
+    // The set and the count: sorted `calls`, so a double invalidation fails.
+    expect([...mockRecorder.calls].sort()).toEqual(BLOCK_CACHES);
     expect(mockToast.success).toHaveBeenCalledWith("You unblocked Taylor.");
   });
 

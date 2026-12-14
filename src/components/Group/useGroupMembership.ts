@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { invalidateMembershipCaches } from "../../utils/groups/invalidateMembershipCaches";
 import { toastCarpoolEnded } from "./CarpoolEndedToast";
 
@@ -57,22 +58,24 @@ export const useGroupMembership = ({
   currentUserId,
   onLeftGroup,
 }: UseGroupMembershipArgs) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
-  const { mutate: deleteGroup, isPending: isDeleting } =
-    trpc.user.groups.delete.useMutation({
+  const { mutate: deleteGroup, isPending: isDeleting } = useMutation(
+    trpc.user.groups.delete.mutationOptions({
       onError: (error) => {
         toast.error(`Something went wrong: ${error.message}`);
       },
       onSuccess: () => {
-        invalidateMembershipCaches(utils);
+        invalidateMembershipCaches(queryClient, trpc);
         toastCarpoolEnded("Group has been successfully deleted");
         onLeftGroup?.();
       },
-    });
+    }),
+  );
 
-  const { mutate: editGroup, isPending: isEditing } =
-    trpc.user.groups.edit.useMutation({
+  const { mutate: editGroup, isPending: isEditing } = useMutation(
+    trpc.user.groups.edit.mutationOptions({
       onError: (error) => {
         toast.error(`Something went wrong: ${error.message}`);
       },
@@ -85,7 +88,7 @@ export const useGroupMembership = ({
       // removes their last rider now gets the modal dismissed too, which the
       // riderId comparison alone would miss.
       onSuccess: (data, variables) => {
-        invalidateMembershipCaches(utils);
+        invalidateMembershipCaches(queryClient, trpc);
 
         const callerLeft = variables.riderId === currentUserId;
         const groupDissolved = data === null;
@@ -104,7 +107,8 @@ export const useGroupMembership = ({
           onLeftGroup?.();
         }
       },
-    });
+    }),
+  );
 
   const handleDeleteGroup = useCallback(() => {
     if (!groupId) {

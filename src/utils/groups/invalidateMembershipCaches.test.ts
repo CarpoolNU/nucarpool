@@ -27,7 +27,7 @@ describe("invalidateMembershipCaches", () => {
   it("invalidates exactly the five caches a membership change changes", () => {
     const recorder = recordInvalidations();
 
-    invalidateMembershipCaches(recorder.utils);
+    invalidateMembershipCaches(recorder.queryClient, recorder.trpc);
 
     // Sorted `calls`, not `paths()`: this is the set *and* the count, so a
     // double invalidation fails here too. The two discovery queries are the
@@ -52,7 +52,7 @@ describe("invalidateMembershipCaches", () => {
   it("covers the two discovery queries nothing else would refetch", () => {
     const recorder = recordInvalidations();
 
-    invalidateMembershipCaches(recorder.utils);
+    invalidateMembershipCaches(recorder.queryClient, recorder.trpc);
 
     expect(recorder.paths()).toContain("user.recommendations.me.invalidate");
     expect(recorder.paths()).toContain("mapbox.geoJsonUserList.invalidate");
@@ -70,6 +70,8 @@ describe("invalidateMembershipCaches", () => {
   it("does not hand the caller a promise to wait on", () => {
     const recorder = recordInvalidations();
 
-    expect(invalidateMembershipCaches(recorder.utils)).toBeUndefined();
+    expect(
+      invalidateMembershipCaches(recorder.queryClient, recorder.trpc),
+    ).toBeUndefined();
   });
 });

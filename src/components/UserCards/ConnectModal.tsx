@@ -2,7 +2,8 @@ import { Dialog } from "@headlessui/react";
 import React, { useState } from "react";
 import { EnhancedPublicUser, User } from "../../utils/types";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import Image from "next/image";
 import StartIcon from "../../../public/start.png";
 import EndIcon from "../../../public/end.png";
@@ -48,26 +49,31 @@ const ConnectModal = (props: ConnectModalProps): React.JSX.Element => {
   const onClose = async (action: string) => {
     const resolved = requestSent ? "closeAfterSend" : action;
     if (resolved === "closeAfterSend") {
-      await utils.user.recommendations.me.invalidate();
-      await utils.user.requests.me.invalidate();
+      await queryClient.invalidateQueries(
+        trpc.user.recommendations.me.pathFilter(),
+      );
+      await queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
     }
     setIsOpen(false);
     props.onClose(resolved);
   };
   const handleViewRequest = async () => {
-    await utils.user.recommendations.me.invalidate();
-    await utils.user.requests.me.invalidate();
+    await queryClient.invalidateQueries(
+      trpc.user.recommendations.me.pathFilter(),
+    );
+    await queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
     props.onViewRequest(props.otherUser.id);
     props.onClose("connect");
   };
 
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   // Declared before the request mutation so that mutation's onSuccess can call
   // it. Names, addresses and the driver/rider template are resolved
   // server-side from the request the id refers to.
-  const { mutate: sendConnectEmail } =
-    trpc.user.emails.sendRequestNotification.useMutation({
+  const { mutate: sendConnectEmail } = useMutation(
+    trpc.user.emails.sendRequestNotification.mutationOptions({
       // By the time this runs the request already exists, so a failure here is
       // a failure to notify — not a failure to send the request. Saying
       // "something went wrong" would tell the user the opposite of the truth.
@@ -76,7 +82,8 @@ const ConnectModal = (props: ConnectModalProps): React.JSX.Element => {
           `Your request was sent, but we could not email ${props.otherUser.preferredName}: ${error.message}`,
         );
       },
-    });
+    }),
+  );
 
   // `isSending` is what disables Send while the write is in flight.
   // `requestSent` below cannot do that job: it is set in `onSuccess`, so it
@@ -86,8 +93,8 @@ const ConnectModal = (props: ConnectModalProps): React.JSX.Element => {
   // messages and two notification emails for one pair, and withdrawing would
   // clear only one of them. `isSending` goes false again on error, so a
   // genuine retry after a failure is still possible.
-  const { mutate: createRequests, isPending: isSending } =
-    trpc.user.requests.create.useMutation({
+  const { mutate: createRequests, isPending: isSending } = useMutation(
+    trpc.user.requests.create.mutationOptions({
       // Shown as written rather than behind "Something went wrong", because
       // every way this procedure refuses is a rule the user can act on -
       // already in a group with them, a request already open, a missing email
@@ -111,7 +118,8 @@ const ConnectModal = (props: ConnectModalProps): React.JSX.Element => {
         // the server quotes the message it stored with the request.
         sendConnectEmail({ requestId: request.id });
       },
-    });
+    }),
+  );
 
   const handleOnClick = () => {
     // The missing-email check belongs in `requests.create`, not here. A check

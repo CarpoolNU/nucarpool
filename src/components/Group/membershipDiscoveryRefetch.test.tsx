@@ -46,8 +46,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { trpc } from "../../utils/trpc";
-import { trpcSpies, resetTrpcSpies } from "../../testing/trpcHarness";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
+import { resetTrpcSpies } from "../../testing/trpcHarness";
 import type { FiltersState } from "../../utils/types";
 import { useGroupMembership } from "./useGroupMembership";
 
@@ -67,41 +68,24 @@ const blocksFn = jest.fn();
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
-    // Real `invalidate`, reaching the live client. The harness hands these
-    // stubs the `QueryClient` the provider below is holding, which is the
-    // whole reason this file can watch a refetch rather than a spy.
-    //
-    // The harness keys every query as `[path, input]`, so a prefix of the path
-    // alone matches whatever input the component passed.
-    "user.recommendations.me": {
-      query: () => recommendationsFn(),
-      invalidate: (client: QueryClient) =>
-        client.invalidateQueries({ queryKey: ["user.recommendations.me"] }),
-    },
-    "mapbox.geoJsonUserList": {
-      query: () => mapUsersFn(),
-      invalidate: (client: QueryClient) =>
-        client.invalidateQueries({ queryKey: ["mapbox.geoJsonUserList"] }),
-    },
-    // Active throughout and never invalidated by a membership change. Its
-    // `invalidate` is deliberately left as the harness's inert spy, so if the
-    // shared set ever grew to include it this control would start failing.
-    "user.blocks.me": {
-      query: () => blocksFn(),
-      invalidate: (client: QueryClient) =>
-        client.invalidateQueries({ queryKey: ["user.blocks.me"] }),
-    },
+    // `useTRPC()` in both the hook and `Explore` below, whose invalidations
+    // reach the live client for real: `useGroupMembership` invalidates through
+    // TanStack's own `useQueryClient()`, which is the `QueryClient` the
+    // provider below is holding. That is the whole reason this file can watch
+    // a refetch rather than a spy.
+    "user.recommendations.me": { query: () => recommendationsFn() },
+    "mapbox.geoJsonUserList": { query: () => mapUsersFn() },
+    // Active throughout and never invalidated by a membership change. If the
+    // shared set ever grew to include it, this control would start failing.
+    "user.blocks.me": { query: () => blocksFn() },
     // The leave itself: a real `useMutation`, so `onSuccess` runs on React
     // Query's own timeline rather than being called by hand.
     "user.groups.edit": { mutation: () => ({ id: GROUP_ID }) },
     // Wired up by the hook but never fired here.
     "user.groups.delete": { inertMutation: true },
-    // The rest of the set. Declared so `useUtils` has them to invalidate -
-    // without them the hook throws - and left inert, because reaching the
-    // cache for these would refetch queries this file is not about.
-    "user.me": {},
-    "user.groups.me": {},
-    "user.requests.me": {},
+    // The rest of the set needs no entry: an invalidation builds its filter
+    // from the real options proxy, and with nothing mounted under those keys
+    // it refetches nothing.
   }),
 );
 
@@ -173,12 +157,15 @@ const Membership = () => {
  * and `geoJsonUserList` passes none at all.
  */
 const Explore = () => {
-  const recommendations = trpc.user.recommendations.me.useQuery(
-    { sort: "any", filters: FILTERS },
-    { refetchOnMount: true },
+  const trpc = useTRPC();
+  const recommendations = useQuery(
+    trpc.user.recommendations.me.queryOptions(
+      { sort: "any", filters: FILTERS },
+      { refetchOnMount: true },
+    ),
   );
-  const mapUsers = trpc.mapbox.geoJsonUserList.useQuery(FILTERS);
-  const blocks = trpc.user.blocks.me.useQuery();
+  const mapUsers = useQuery(trpc.mapbox.geoJsonUserList.queryOptions(FILTERS));
+  const blocks = useQuery(trpc.user.blocks.me.queryOptions());
 
   return (
     <div>
@@ -206,10 +193,22 @@ beforeEach(() => {
   blocksFn.mockResolvedValue([]);
 });
 
+/**
+ * The procedure path of every filter handed to `invalidateQueries`, so a case
+ * can say which caches the leave invalidated without stubbing the method: the
+ * spy passes each call through to the real one.
+ */
+let invalidatedPaths: () => string[];
+
 const renderExplore = () => {
   const client = new QueryClient({
     defaultOptions: { queries: defaultQueryOptions },
   });
+  const invalidate = jest.spyOn(client, "invalidateQueries");
+  invalidatedPaths = () =>
+    invalidate.mock.calls.map(([filters]) =>
+      (filters?.queryKey?.[0] as string[]).join("."),
+    );
   render(
     <QueryClientProvider client={client}>
       <Explore />
@@ -239,10 +238,10 @@ describe("a rider who leaves a carpool", () => {
     expect(await screen.findByText("map: Dana")).toBeVisible();
     expect(screen.queryByText("sidebar: no drivers match you")).toBeNull();
 
-    // Both went through the shared helper's `invalidate`, which is what the
+    // Both went through the shared helper's invalidation, which is what the
     // refetch above was caused by.
-    expect(trpcSpies("user.recommendations.me").invalidate).toHaveBeenCalled();
-    expect(trpcSpies("mapbox.geoJsonUserList").invalidate).toHaveBeenCalled();
+    expect(invalidatedPaths()).toContain("user.recommendations.me");
+    expect(invalidatedPaths()).toContain("mapbox.geoJsonUserList");
 
     // Once each, which is the cost this design accepts and the whole of it:
     // one scoring pass and one Mapbox-metered request per membership change.
@@ -291,6 +290,6 @@ describe("a rider who leaves a carpool", () => {
     expect(await screen.findByText("sidebar: Dana")).toBeVisible();
 
     expect(blocksFn).toHaveBeenCalledTimes(callsBefore);
-    expect(trpcSpies("user.blocks.me").invalidate).not.toHaveBeenCalled();
+    expect(invalidatedPaths()).not.toContain("user.blocks.me");
   });
 });

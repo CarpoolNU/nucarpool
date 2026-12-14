@@ -28,10 +28,11 @@
  * either one the Requests tab had no sent card, the explore card still offered
  * Connect, and a second Send ran into the server's CONFLICT.
  *
- * **Real React Query**, per `sendMessageThreadRefresh.test.tsx`: the
- * invalidations are spies that also reach a real `QueryClient`, and a probe
- * component holds a live `requests.me` query - so what is asserted is that the
- * list actually refetched, not merely that a function was called. The request
+ * **Real React Query**, per `sendMessageThreadRefresh.test.tsx`: the modal
+ * invalidates through the real `QueryClient` the provider holds, a spy on its
+ * `invalidateQueries` records which paths it named, and a probe component
+ * holds a live `requests.me` query - so what is asserted is that the list
+ * actually refetched, not merely that a function was called. The request
  * mutation is real too, with a stubbed `mutationFn`, so `requestSent` flips
  * through the component's own `onSuccess`.
  *
@@ -54,6 +55,7 @@ import {
 } from "@tanstack/react-query";
 import { Role, Status } from "@prisma/client";
 import ConnectModal from "./ConnectModal";
+import { useTRPC } from "../../utils/trpc";
 import { EnhancedPublicUser, User } from "../../utils/types";
 import {
   DESKTOP_WIDTH,
@@ -62,31 +64,16 @@ import {
   setViewportWidth,
 } from "../../testing/viewport";
 
-const invalidateRequests = jest.fn();
-const invalidateRecommendations = jest.fn();
 const requestsQueryFn = jest.fn(async () => []);
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.requests.create": { mutation: async () => ({ id: "request-1" }) },
     "user.emails.sendRequestNotification": { inertMutation: true },
-    "user.recommendations.me": {
-      invalidate: async () => {
-        invalidateRecommendations();
-      },
-    },
-    "user.requests.me": {
-      /*
-       * Reaches the cache for real, because the point is that the Requests
-       * tab refreshes. The key is `RequestsProbe`'s own literal one - that
-       * query is a plain `useQuery` in this file, not a harness path, so it
-       * must stay `["requests.me"]` rather than follow the harness's scheme.
-       */
-      invalidate: (queryClient: QueryClient) => {
-        invalidateRequests();
-        return queryClient.invalidateQueries({ queryKey: ["requests.me"] });
-      },
-    },
+    // The Requests tab's list, held live by `RequestsProbe`. The modal's
+    // invalidation reaches it for real, because the point is that the tab
+    // refreshes.
+    "user.requests.me": { query: () => requestsQueryFn() },
   }),
 );
 
@@ -123,19 +110,32 @@ const VIEWER = {
 
 /** The Requests tab's list, standing in for everything reading `requests.me`. */
 const RequestsProbe = () => {
-  useQuery({ queryKey: ["requests.me"], queryFn: requestsQueryFn });
+  const trpc = useTRPC();
+  useQuery(trpc.user.requests.me.queryOptions());
   return null;
 };
+
+/**
+ * How many times the modal invalidated one procedure path, read off a spy on
+ * the live client's `invalidateQueries`, which still passes every call
+ * through.
+ */
+let invalidations: (path: string) => number;
 
 const onClose = jest.fn();
 
 const renderModal = async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const invalidate = jest.spyOn(client, "invalidateQueries");
+  invalidations = (path) =>
+    invalidate.mock.calls.filter(
+      ([filters]) =>
+        (filters?.queryKey?.[0] as string[] | undefined)?.join(".") === path,
+    ).length;
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={client}>
       <RequestsProbe />
       <ConnectModal
         user={VIEWER}
@@ -170,8 +170,8 @@ describe("closing the connect modal after a request was sent", () => {
     pressEscape();
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(invalidateRequests).toHaveBeenCalledTimes(1);
-    expect(invalidateRecommendations).toHaveBeenCalledTimes(1);
+    expect(invalidations("user.requests.me")).toBe(1);
+    expect(invalidations("user.recommendations.me")).toBe(1);
     // The invalidation reached the cache and the list fetched again.
     await waitFor(() => expect(requestsQueryFn).toHaveBeenCalledTimes(2));
   });
@@ -209,8 +209,8 @@ describe("closing the connect modal after a request was sent", () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onClose).toHaveBeenCalledWith("close");
-    expect(invalidateRequests).not.toHaveBeenCalled();
-    expect(invalidateRecommendations).not.toHaveBeenCalled();
+    expect(invalidations("user.requests.me")).toBe(0);
+    expect(invalidations("user.recommendations.me")).toBe(0);
     expect(requestsQueryFn).toHaveBeenCalledTimes(1);
   });
 });

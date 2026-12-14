@@ -1,5 +1,5 @@
 /**
- * `createRequestHandlers` — the accept/reject gate.
+ * `useRequestHandlers` — the accept/reject gate.
  *
  * If `handleAcceptRequest` resolved `undefined` whether the acceptance had
  * happened or not, `MessagePanel.handleAccept` could not tell success from
@@ -15,15 +15,20 @@
  * and the conversation stays open, and "no success toast" is the assertion that
  * nothing on the accepter's own screen claims otherwise either.
  *
- * `trpc` and `react-toastify` are mocked, so `createRequestHandlers` runs outside
- * React and nothing here reaches the network. The click-through itself needs a
+ * Every hook it calls is mocked - `useMutation`, `useQueryClient`, `useTRPC` -
+ * as is `react-toastify`, so `useRequestHandlers` runs as a plain function
+ * outside React and nothing here reaches the network. This is a node suite,
+ * with no DOM for `renderHook`. The options proxy and client the hook reads
+ * are the invalidation recorder's: a real `@trpc/tanstack-react-query` proxy,
+ * so each mutation's options carry the real mutation key the mock below routes
+ * on. The click-through itself needs a
  * browser and is not covered here.
  */
 
 import { Permission, RequestStatus, Role, Status } from "@prisma/client";
 import type { Request as PrismaRequest } from "@prisma/client";
 import { CURRENT_TERMS_VERSION } from "./termsAcceptance";
-import { createRequestHandlers } from "./requestHandlers";
+import { useRequestHandlers } from "./requestHandlers";
 import type { EnhancedPublicUser, User } from "./types";
 import { toastSpies } from "../testing/toastStub";
 import { recordInvalidations } from "../testing/invalidationRecorder";
@@ -85,27 +90,29 @@ const mockEditGroup = mockMutation();
 const mockCreateGroup = mockMutation();
 
 jest.mock("./trpc", () => ({
-  trpc: {
-    user: {
-      requests: {
-        delete: {
-          useMutation: (options?: MutationOptions) =>
-            mockDeleteRequest.useMutation(options),
-        },
-      },
-      groups: {
-        edit: {
-          useMutation: (options?: MutationOptions) =>
-            mockEditGroup.useMutation(options),
-        },
-        create: {
-          useMutation: (options?: MutationOptions) =>
-            mockCreateGroup.useMutation(options),
-        },
-      },
-    },
-  },
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+/**
+ * Routes each `useMutation` to its stand-in by the procedure path in the
+ * mutation key the real options proxy built.
+ */
+jest.mock("@tanstack/react-query", () => {
+  const byPath: Record<string, () => ReturnType<typeof mockMutation>> = {
+    "user.requests.delete": () => mockDeleteRequest,
+    "user.groups.edit": () => mockEditGroup,
+    "user.groups.create": () => mockCreateGroup,
+  };
+  return {
+    ...jest.requireActual("@tanstack/react-query"),
+    useQueryClient: () => mockRecorder.queryClient,
+    useMutation: (options: MutationOptions & { mutationKey: string[][] }) => {
+      const route = byPath[options.mutationKey[0].join(".")];
+      if (!route) throw new Error(`unexpected mutation ${options.mutationKey}`);
+      return route().useMutation(options);
+    },
+  };
+});
 
 /**
  * `react-toastify/unstyled`, matching what the module under test imports.
@@ -133,9 +140,16 @@ const mockToastSuccess = toastSpies().success;
  * named and got wrong. The proxy materialises any path instead, so the
  * fixture states nothing and the assertion states the whole set.
  */
-const recorder = recordInvalidations();
+const mockRecorder = recordInvalidations();
 
-const handlers = () => createRequestHandlers(recorder.utils);
+/*
+ * Called as a plain function, which the hooks rule cannot tell apart from a
+ * call outside a component in real code. Here every hook it reaches is mocked
+ * above, so there is no React state for the rule to protect.
+ */
+const handlers = () =>
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useRequestHandlers();
 
 /**
  * Everything a membership change makes stale, which is the list in
@@ -249,7 +263,7 @@ beforeEach(() => {
   mockCreateGroup.reset();
   mockToastError.mockClear();
   mockToastSuccess.mockClear();
-  recorder.reset();
+  mockRecorder.reset();
 });
 
 describe("handleAcceptRequest — a refused acceptance", () => {
@@ -474,7 +488,7 @@ describe("handleAcceptRequest — the writes a real acceptance makes", () => {
     // Each exactly once, since the two discovery queries are the expensive
     // ones: `recommendations.me` runs the full scoring pass and
     // `geoJsonUserList` is metered against the Mapbox quota.
-    expect([...recorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
+    expect([...mockRecorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
   });
 
   /**
@@ -505,7 +519,7 @@ describe("handleAcceptRequest — the writes a real acceptance makes", () => {
     // The same set as `groups.create` above. Both mutations share one
     // `onSuccess`, and the whole point of the shared helper is that the two
     // shapes of group write cannot answer this differently.
-    expect([...recorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
+    expect([...mockRecorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
   });
 });
 
@@ -582,7 +596,7 @@ describe("handleRejectRequest", () => {
 
     await handleRejectRequest(user(), otherUser(), request);
 
-    expect([...recorder.calls].sort()).toEqual([
+    expect([...mockRecorder.calls].sort()).toEqual([
       "user.recommendations.me.invalidate",
       "user.requests.me.invalidate",
     ]);

@@ -56,7 +56,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Role } from "@prisma/client";
-import { trpc } from "../../utils/trpc";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 import { GroupPage } from "./GroupPage";
 import { GroupMembers } from "./GroupMemberCard";
 import { useGroupDetails } from "./useGroupDetails";
@@ -70,23 +70,24 @@ import {
   setViewportWidth,
 } from "../../testing/viewport";
 
+/*
+ * The components call `useTRPC()` and TanStack's own hooks. `useTRPC()` hands
+ * back the recorder's real options proxy, and `routeReactQueryToShape` sends
+ * each hook to the `jest.fn()` in `mockedTrpc` below named by its procedure
+ * path, so the shape is configured per test exactly as before.
+ */
+let mockRecorder = recordInvalidations();
+
 jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: jest.fn(),
-    user: {
-      me: { useQuery: jest.fn() },
-      groups: {
-        me: { useQuery: jest.fn() },
-        edit: { useMutation: jest.fn() },
-        delete: { useMutation: jest.fn() },
-      },
-      // `UserActionsMenu` on the member rows. Its block confirmation mounts
-      // with the row rather than on open - the dialog has no form to reset -
-      // so this hook runs even though nothing in this file opens the menu.
-      blocks: { block: { useMutation: jest.fn() } },
-    },
-  },
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("./useGroupDetails", () => ({
   useGroupDetails: jest.fn(),
@@ -107,17 +108,19 @@ jest.mock("../../utils/useProfileImage", () =>
   require("../../testing/profileImageStub").buildProfileImageMock(),
 );
 
-const mockedTrpc = trpc as unknown as {
-  useUtils: jest.Mock;
+const mockedTrpc = {
   user: {
-    me: { useQuery: jest.Mock };
+    me: { useQuery: jest.fn() },
     groups: {
-      me: { useQuery: jest.Mock };
-      edit: { useMutation: jest.Mock };
-      delete: { useMutation: jest.Mock };
-    };
-    blocks: { block: { useMutation: jest.Mock } };
-  };
+      me: { useQuery: jest.fn() },
+      edit: { useMutation: jest.fn() },
+      delete: { useMutation: jest.fn() },
+    },
+    // `UserActionsMenu` on the member rows. Its block confirmation mounts
+    // with the row rather than on open - the dialog has no form to reset -
+    // so this hook runs even though nothing in this file opens the menu.
+    blocks: { block: { useMutation: jest.fn() } },
+  },
 };
 
 const mockedUseGroupDetails = useGroupDetails as unknown as jest.Mock;
@@ -176,12 +179,7 @@ const deleteGroup = jest.fn();
 beforeEach(() => {
   jest.clearAllMocks();
 
-  mockedTrpc.useUtils.mockReturnValue({
-    user: {
-      me: { invalidate: jest.fn() },
-      groups: { me: { invalidate: jest.fn() } },
-    },
-  });
+  mockRecorder = recordInvalidations();
   mockedTrpc.user.me.useQuery.mockReturnValue({ data: undefined });
   mockedTrpc.user.groups.edit.useMutation.mockReturnValue({
     mutate: editGroup,

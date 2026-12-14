@@ -43,54 +43,39 @@ const mockReportOptions: {
   onSuccess?: (data: unknown) => void | Promise<void>;
   onError?: (error: { message: string }) => void;
 } = {};
-const mockInvalidate = jest.fn();
-
 /*
- * Two shapes, because the file renders two generations of component. The
- * section's own query goes through `useTRPC()` (SCRUM-855), so it comes from
- * the shared harness and runs on a real React Query. `UserActionsMenu` still
- * calls the classic proxy for its block and report mutations, and the literal
- * fake below captures their options so a test can fire `onError` by hand.
+ * Both components are on `useTRPC()` now (SCRUM-855, SCRUM-856), so both come
+ * from the shared harness and the section's query runs on a real React Query.
+ * `UserActionsMenu`'s block and report mutations are the exception: their
+ * `useMutation` is intercepted below, by the procedure path in the mutation
+ * key, so the options are captured and a test can fire `onError` by hand.
+ * Every other `useMutation` is the real one.
  */
-jest.mock("../../utils/trpc", () => {
-  const invalidatable = () => ({ invalidate: mockInvalidate });
-  const { useTRPC } = require("../../testing/trpcHarness").buildTrpcMock({
+jest.mock("../../utils/trpc", () =>
+  require("../../testing/trpcHarness").buildTrpcMock({
     "user.pastConnections.me": { query: () => mockNextResult() },
-  });
+    // Declared so the options proxy will build them; the hook that consumes
+    // them is the intercepted one below.
+    "user.blocks.block": { inertMutation: true },
+    "user.reports.create": { inertMutation: true },
+  }),
+);
+
+jest.mock("@tanstack/react-query", () => {
+  const actual = jest.requireActual("@tanstack/react-query");
   return {
-    useTRPC,
-    trpc: {
-      useUtils: () => ({
-        user: {
-          blocks: { me: invalidatable() },
-          recommendations: { me: invalidatable() },
-          favorites: { me: invalidatable() },
-          requests: { me: invalidatable() },
-          messages: {
-            getUnreadMessageCount: invalidatable(),
-            conversation: invalidatable(),
-          },
-        },
-        mapbox: { geoJsonUserList: invalidatable() },
-      }),
-      user: {
-        blocks: {
-          block: {
-            useMutation: (options: typeof mockBlockOptions) => {
-              Object.assign(mockBlockOptions, options);
-              return { mutate: mockBlock, isPending: false };
-            },
-          },
-        },
-        reports: {
-          create: {
-            useMutation: (options: typeof mockReportOptions) => {
-              Object.assign(mockReportOptions, options);
-              return { mutate: mockReport, isPending: false };
-            },
-          },
-        },
-      },
+    ...actual,
+    useMutation: (options: { mutationKey?: string[][] }) => {
+      switch (options.mutationKey?.[0]?.join(".")) {
+        case "user.blocks.block":
+          Object.assign(mockBlockOptions, options);
+          return { mutate: mockBlock, isPending: false };
+        case "user.reports.create":
+          Object.assign(mockReportOptions, options);
+          return { mutate: mockReport, isPending: false };
+        default:
+          return actual.useMutation(options);
+      }
     },
   };
 });

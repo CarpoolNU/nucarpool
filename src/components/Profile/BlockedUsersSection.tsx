@@ -3,7 +3,8 @@ import { toast } from "react-toastify/unstyled";
 import { Note } from "../../styles/profile";
 import { QueryError } from "../QueryError";
 import Spinner from "../Spinner";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { invalidateBlockCaches } from "../../utils/blocks/invalidateBlockCaches";
 
 /**
@@ -18,21 +19,24 @@ import { invalidateBlockCaches } from "../../utils/blocks/invalidateBlockCaches"
  * who blocked *them*.
  */
 const BlockedUsersSection = () => {
-  const utils = trpc.useUtils();
-  const blocked = trpc.user.blocks.me.useQuery();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const blocked = useQuery(trpc.user.blocks.me.queryOptions());
 
-  const unblock = trpc.user.blocks.unblock.useMutation({
-    onSuccess: async (_, variables) => {
-      await invalidateBlockCaches(utils);
-      const name = blocked.data?.find(
-        (entry) => entry.userId === variables.userId,
-      )?.name;
-      toast.success(name ? `You unblocked ${name}.` : "User unblocked.");
-    },
-    onError: (error) => {
-      toast.error(`Something went wrong: ${error.message}`);
-    },
-  });
+  const unblock = useMutation(
+    trpc.user.blocks.unblock.mutationOptions({
+      onSuccess: async (_, variables) => {
+        await invalidateBlockCaches(queryClient, trpc);
+        const name = blocked.data?.find(
+          (entry) => entry.userId === variables.userId,
+        )?.name;
+        toast.success(name ? `You unblocked ${name}.` : "User unblocked.");
+      },
+      onError: (error) => {
+        toast.error(`Something went wrong: ${error.message}`);
+      },
+    }),
+  );
 
   return (
     <section aria-labelledby="blocked-users-heading" className="pb-8">

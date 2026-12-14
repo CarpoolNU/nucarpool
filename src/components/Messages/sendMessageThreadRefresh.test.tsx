@@ -87,22 +87,12 @@ const sendMessageFn = jest.fn(
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock(
     {
+      // `MessagePanel` invalidates through TanStack's own `useQueryClient()`,
+      // which is the client `renderPanel` mounts, so this invalidation reaches
+      // the cache for real - that is the whole subject. `renderPanel` is where
+      // the control stops it.
       "user.messages.conversation": {
         infiniteQuery: () => conversationQueryFn(),
-        /*
-         * The one util in this file that reaches the cache for real - that is
-         * the whole subject - so it is declared rather than left as the
-         * harness's recording no-op, and is handed the live client.
-         *
-         * The key is the harness's own `[path, input]`, so a prefix of the
-         * dotted path matches every page of the thread.
-         */
-        invalidate: (queryClient: QueryClient) =>
-          invalidationReachesCache
-            ? queryClient.invalidateQueries({
-                queryKey: ["user.messages.conversation"],
-              })
-            : Promise.resolve(),
       },
       "user.messages.sendMessage": {
         mutation: (variables: { requestId: string; content: string }) =>
@@ -115,13 +105,9 @@ jest.mock("../../utils/trpc", () =>
       "user.requests.delete": { inertMutation: true },
       "user.groups.edit": { inertMutation: true },
       "user.groups.create": { inertMutation: true },
-      // Utils-only, and deliberately inert: an invalidation that reached the
-      // cache here would refetch mid-assertion.
-      "user.me": {},
-      "user.requests.me": {},
-      "user.recommendations.me": {},
-      "user.groups.me": {},
-      "user.messages.getUnreadMessageCount": {},
+      // The caches the panel's other handlers invalidate need no entry: the
+      // filter comes from the real options proxy, and nothing is mounted
+      // under those keys to refetch.
     },
     { realTimeQueryOptions: {} },
   ),
@@ -181,13 +167,32 @@ const THEIR_MESSAGE = {
  */
 const onMessageSent = jest.fn();
 
+/**
+ * The client the panel invalidates through. In the control case its
+ * `invalidateQueries` drops the conversation's filter, and only that one, so
+ * the control changes one variable: whether that invalidation reaches the
+ * cache.
+ */
+const makeClient = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const invalidate = client.invalidateQueries.bind(client);
+  jest
+    .spyOn(client, "invalidateQueries")
+    .mockImplementation(async (filters, options) => {
+      const path = (filters?.queryKey?.[0] as string[] | undefined)?.join(".");
+      if (!invalidationReachesCache && path === "user.messages.conversation") {
+        return;
+      }
+      return invalidate(filters, options);
+    });
+  return client;
+};
+
 const renderPanel = () =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={makeClient()}>
       <UserContext.Provider value={CURRENT_USER}>
         <MessagePanel
           selectedUser={SELECTED_USER}

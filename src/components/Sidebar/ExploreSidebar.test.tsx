@@ -12,6 +12,7 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../../testing/viewport";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * `ExploreSidebar`: which list controls a phone can reach, and which list the
@@ -58,40 +59,45 @@ import {
 
 const mockCreateRequest = jest.fn();
 
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: {
-        recommendations: { me: { invalidate: jest.fn() } },
-        requests: { me: { invalidate: jest.fn() } },
+const mockRecorder = recordInvalidations();
+
+const mockedTrpc = {
+  user: {
+    favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
+    blocks: {
+      block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
+    },
+    requests: {
+      create: {
+        useMutation: (options?: {
+          onSuccess?: (request: { id: string }, variables: unknown) => void;
+        }) => ({
+          mutate: (variables: unknown) => {
+            mockCreateRequest(variables);
+            options?.onSuccess?.({ id: "request-1" }, variables);
+          },
+          isPending: false,
+        }),
       },
-    }),
-    user: {
-      favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
-      blocks: {
-        block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
-      },
-      requests: {
-        create: {
-          useMutation: (options?: {
-            onSuccess?: (request: { id: string }, variables: unknown) => void;
-          }) => ({
-            mutate: (variables: unknown) => {
-              mockCreateRequest(variables);
-              options?.onSuccess?.({ id: "request-1" }, variables);
-            },
-            isPending: false,
-          }),
-        },
-      },
-      emails: {
-        sendRequestNotification: {
-          useMutation: () => ({ mutate: jest.fn() }),
-        },
+    },
+    emails: {
+      sendRequestNotification: {
+        useMutation: () => ({ mutate: jest.fn() }),
       },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("../../utils/useProfileImage", () =>
   require("../../testing/profileImageStub").buildProfileImageMock(),

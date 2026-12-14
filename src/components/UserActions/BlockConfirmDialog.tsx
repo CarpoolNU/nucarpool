@@ -1,6 +1,7 @@
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { invalidateBlockCaches } from "../../utils/blocks/invalidateBlockCaches";
 import SafetyGuidanceLink from "../SafetyGuidanceLink";
 
@@ -28,20 +29,23 @@ const BlockConfirmDialog = ({
   onClose,
   onBlocked,
 }: BlockConfirmDialogProps) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
-  const { mutate: block, isPending } = trpc.user.blocks.block.useMutation({
-    onSuccess: async () => {
-      await invalidateBlockCaches(utils);
-      toast.success(`You blocked ${userName}.`);
-      onClose();
-      onBlocked?.();
-    },
-    onError: (error) => {
-      toast.error(error.message);
-      onClose();
-    },
-  });
+  const { mutate: block, isPending } = useMutation(
+    trpc.user.blocks.block.mutationOptions({
+      onSuccess: async () => {
+        await invalidateBlockCaches(queryClient, trpc);
+        toast.success(`You blocked ${userName}.`);
+        onClose();
+        onBlocked?.();
+      },
+      onError: (error) => {
+        toast.error(error.message);
+        onClose();
+      },
+    }),
+  );
 
   return (
     <Dialog open={open} onClose={onClose} className="relative z-50">

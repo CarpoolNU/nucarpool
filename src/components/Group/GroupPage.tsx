@@ -2,7 +2,8 @@ import { Dialog } from "@headlessui/react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { FaTimes } from "react-icons/fa";
 import { GroupMembers } from "./GroupMemberCard";
-import { trpc } from "../../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { UserContext } from "../../utils/userContext";
 import { Role } from "@prisma/client";
 import Spinner from "../Spinner";
@@ -391,7 +392,8 @@ const NoGroupSection = ({
   role: Role;
   variant: Variant;
 }) => {
-  const { data: user } = trpc.user.me.useQuery();
+  const trpc = useTRPC();
+  const { data: user } = useQuery(trpc.user.me.queryOptions());
   const { details, setDetails, save, isSaving } = useGroupDetails({
     // Same resolver as the has-group branch below, so a driver sees identical
     // preferences before and after forming a group.
@@ -462,9 +464,12 @@ const GroupSection = ({
    * correctness requirement rather than an optimisation, so it should survive
    * someone adding one.
    */
-  const groupQuery = trpc.user.groups.me.useQuery(undefined, {
-    refetchOnMount: "always",
-  });
+  const trpc = useTRPC();
+  const groupQuery = useQuery(
+    trpc.user.groups.me.queryOptions(undefined, {
+      refetchOnMount: "always",
+    }),
+  );
   const { data: group } = groupQuery;
   const users = group?.users ?? [];
   const driver = users.find((user) => user.role === Role.DRIVER);

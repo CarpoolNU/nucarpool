@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   GroupDetails,
   StoredGroupPreferences,
@@ -29,7 +30,8 @@ type UseGroupDetailsArgs = {
 };
 
 export const useGroupDetails = ({ stored, canEdit }: UseGroupDetailsArgs) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [details, setDetails] = useState<GroupDetails>(() =>
     resolveGroupDetails(stored),
   );
@@ -83,15 +85,16 @@ export const useGroupDetails = ({ stored, canEdit }: UseGroupDetailsArgs) => {
   // `mutateAsync`, not `mutate`: `mutate` returns void, so `await mutate(...)`
   // would resolve immediately and a success toast after it would fire
   // whether or not the write landed.
-  const { mutateAsync: updatePreferences } =
-    trpc.user.groups.updatePreferences.useMutation({
+  const { mutateAsync: updatePreferences } = useMutation(
+    trpc.user.groups.updatePreferences.mutationOptions({
       onSuccess: () => {
         // Both queries carry these values now: `user.me` for the no-group form
         // and `groups.me` for the one riders read.
-        utils.user.me.invalidate();
-        utils.user.groups.me.invalidate();
+        queryClient.invalidateQueries(trpc.user.me.pathFilter());
+        queryClient.invalidateQueries(trpc.user.groups.me.pathFilter());
       },
-    });
+    }),
+  );
 
   const save = useCallback(
     async ({ successMessage }: { successMessage: string }) => {

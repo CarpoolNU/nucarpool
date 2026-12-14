@@ -8,7 +8,12 @@ import React, {
 } from "react";
 import { EnhancedPublicUser, Message } from "../../utils/types";
 import { format, isSameDay } from "date-fns";
-import { trpc, realTimeQueryOptions } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC, realTimeQueryOptions } from "../../utils/trpc";
 import { UserContext } from "../../utils/userContext";
 import { conversationChannel } from "../../utils/pusherChannels";
 import {
@@ -25,7 +30,8 @@ interface MessageContentProps {
 
 const MessageContent = ({ selectedUser }: MessageContentProps) => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const user = useContext(UserContext);
 
   const request = useMemo(
@@ -52,14 +58,16 @@ const MessageContent = ({ selectedUser }: MessageContentProps) => {
    * place, and the merge effect below folds the recovered messages in beside
    * whatever did arrive live.
    */
-  const threadQuery = trpc.user.messages.conversation.useInfiniteQuery(
-    { requestId: request?.id ?? "" },
-    {
-      enabled: !!request?.id,
-      getNextPageParam: (lastPage) => lastPage.nextCursor,
-      refetchOnMount: "always",
-      ...realTimeQueryOptions,
-    },
+  const threadQuery = useInfiniteQuery(
+    trpc.user.messages.conversation.infiniteQueryOptions(
+      { requestId: request?.id ?? "" },
+      {
+        enabled: !!request?.id,
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
+        refetchOnMount: "always",
+        ...realTimeQueryOptions,
+      },
+    ),
   );
 
   const fetchedMessages = useMemo(
@@ -171,10 +179,12 @@ const MessageContent = ({ selectedUser }: MessageContentProps) => {
         confirmedMessageIdsRef.current.add(id);
         inFlightMessageIdsRef.current.delete(id);
       }
-      utils.user.messages.getUnreadMessageCount.invalidate();
-      utils.user.requests.me.invalidate();
+      queryClient.invalidateQueries(
+        trpc.user.messages.getUnreadMessageCount.pathFilter(),
+      );
+      queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
     },
-    [utils.user.messages.getUnreadMessageCount, utils.user.requests.me],
+    [queryClient, trpc],
   );
 
   const onError = useCallback(
@@ -195,16 +205,16 @@ const MessageContent = ({ selectedUser }: MessageContentProps) => {
   // every render, so the object in this effect's dependency array re-ran it on
   // every render and left the guard below doing all the work. `mutate` itself
   // is `useCallback`-stable for the component's lifetime.
-  const { mutate: markMessagesAsRead } =
-    trpc.user.messages.markMessagesAsRead.useMutation(
-      useMemo(
-        () => ({
+  const { mutate: markMessagesAsRead } = useMutation(
+    useMemo(
+      () =>
+        trpc.user.messages.markMessagesAsRead.mutationOptions({
           onSuccess,
           onError,
         }),
-        [onSuccess, onError],
-      ),
-    );
+      [trpc, onSuccess, onError],
+    ),
+  );
 
   useEffect(() => {
     if (!user) return;

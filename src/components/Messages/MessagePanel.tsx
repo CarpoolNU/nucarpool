@@ -3,8 +3,9 @@ import { EnhancedPublicUser, PublicUser, User } from "../../utils/types";
 import MessageHeader from "./MessageHeader";
 import MessageContent from "./MessageContent";
 import SendBar from "./SendBar";
-import { trpc } from "../../utils/trpc";
-import { createRequestHandlers } from "../../utils/requestHandlers";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
+import { useRequestHandlers } from "../../utils/requestHandlers";
 import { UserContext } from "../../utils/userContext";
 import { toast } from "react-toastify/unstyled";
 import { trackRequestResponse } from "../../utils/mixpanel";
@@ -73,51 +74,57 @@ const ConversationPanel = ({
   activeTab,
   onTabChange,
 }: ConversationPanelProps) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const user = useContext(UserContext);
   const [hasCalculatedRoute, setHasCalculatedRoute] = useState(false);
 
   // Create request handlers
   const { handleAcceptRequest, handleRejectRequest, isMutating } =
-    createRequestHandlers(utils);
+    useRequestHandlers();
 
-  const sendMessage = trpc.user.messages.sendMessage.useMutation({
-    // Without this a failed send would be completely invisible: the
-    // composed text disappears from the box and nothing is ever delivered.
-    onError: (error: any) => {
-      toast.error(`Your message could not be sent: ${error.message}`);
-    },
-    onSuccess: () => {
-      // The reason this line exists: the only other way the sender's
-      // message would reach the open conversation is the Pusher echo, and
-      // the server treats that delivery as best-effort - `message.ts`
-      // catches a trigger failure, logs that the row was saved, and returns
-      // success. So a Pusher outage or a refused private-channel
-      // subscription would produce a send that clears the box, raises no
-      // toast, updates the sidebar card's preview (that is `onMessageSent`
-      // below) and leaves the conversation the user is looking at
-      // unchanged. Nothing would come along to correct it either: the
-      // global policy sets `refetchOnMount` and `refetchOnWindowFocus` to
-      // false, and the thread's own `refetchOnMount: "always"` only helps
-      // once it is closed and reopened.
-      //
-      // The echo stays as the path for the *recipient*, who has no mutation to
-      // hang an invalidation off. `MessageContent` merges by id, so the two
-      // arriving for the same message is not a duplicate.
-      utils.user.messages.conversation.invalidate();
-      onMessageSent(selectedUser.id);
-    },
-  });
+  const sendMessage = useMutation(
+    trpc.user.messages.sendMessage.mutationOptions({
+      // Without this a failed send would be completely invisible: the
+      // composed text disappears from the box and nothing is ever delivered.
+      onError: (error: any) => {
+        toast.error(`Your message could not be sent: ${error.message}`);
+      },
+      onSuccess: () => {
+        // The reason this line exists: the only other way the sender's
+        // message would reach the open conversation is the Pusher echo, and
+        // the server treats that delivery as best-effort - `message.ts`
+        // catches a trigger failure, logs that the row was saved, and returns
+        // success. So a Pusher outage or a refused private-channel
+        // subscription would produce a send that clears the box, raises no
+        // toast, updates the sidebar card's preview (that is `onMessageSent`
+        // below) and leaves the conversation the user is looking at
+        // unchanged. Nothing would come along to correct it either: the
+        // global policy sets `refetchOnMount` and `refetchOnWindowFocus` to
+        // false, and the thread's own `refetchOnMount: "always"` only helps
+        // once it is closed and reopened.
+        //
+        // The echo stays as the path for the *recipient*, who has no mutation to
+        // hang an invalidation off. `MessageContent` merges by id, so the two
+        // arriving for the same message is not a duplicate.
+        queryClient.invalidateQueries(
+          trpc.user.messages.conversation.pathFilter(),
+        );
+        onMessageSent(selectedUser.id);
+      },
+    }),
+  );
 
-  const { mutate: sendMessageNotification } =
-    trpc.user.emails.sendMessageNotification.useMutation({
+  const { mutate: sendMessageNotification } = useMutation(
+    trpc.user.emails.sendMessageNotification.mutationOptions({
       onError: (error: any) => {
         toast.error(`Something went wrong: ${error.message}`);
       },
       onSuccess() {
         console.log("Message notification email sent successfully");
       },
-    });
+    }),
+  );
 
   const handleSendMessage = async (content: string) => {
     const request =
@@ -182,15 +189,16 @@ const ConversationPanel = ({
     }
   };
 
-  const { mutate: sendAcceptanceNotification } =
-    trpc.user.emails.sendAcceptanceNotification.useMutation({
+  const { mutate: sendAcceptanceNotification } = useMutation(
+    trpc.user.emails.sendAcceptanceNotification.mutationOptions({
       onError: (error: any) => {
         toast.error(`Failed to send acceptance notification: ${error.message}`);
       },
       onSuccess() {
         console.log("Acceptance notification email sent successfully");
       },
-    });
+    }),
+  );
 
   const handleAccept = async () => {
     if (!user || !selectedUser) return;
