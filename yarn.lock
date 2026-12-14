@@ -2694,17 +2694,17 @@
     postcss "^8.5.25"
     tailwindcss "4.3.5"
 
-"@tanstack/query-core@5.108.4":
-  version "5.108.4"
-  resolved "https://registry.yarnpkg.com/@tanstack/query-core/-/query-core-5.108.4.tgz#c1fcda6970a99b90b5a12598dd30e4f42bd0f440"
-  integrity sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg==
+"@tanstack/query-core@5.108.6":
+  version "5.108.6"
+  resolved "https://registry.yarnpkg.com/@tanstack/query-core/-/query-core-5.108.6.tgz#69c91eb2eafc6def4a250e3a36fe2e0caff488c0"
+  integrity sha512-HvF8gQzWHTd3rSQcY/0wa11qeeCXSd5AOiqzJGiE6tSnA81Y61/aEgt9j94FcBPscMNof+ViDnWPBCOOrxW2fw==
 
-"@tanstack/react-query@5.108.4":
-  version "5.108.4"
-  resolved "https://registry.yarnpkg.com/@tanstack/react-query/-/react-query-5.108.4.tgz#345d86ef70f229cd47e725591ad3300dc134b10a"
-  integrity sha512-GlTa94kfEKTVsbzXe58rFA3GZ0ZE7N1aFtbZAfOS3XxMv8YNn4C+8rsz40LorHLazdm5PsqCroWaYAR+ZkMXMQ==
+"@tanstack/react-query@5.108.6":
+  version "5.108.6"
+  resolved "https://registry.yarnpkg.com/@tanstack/react-query/-/react-query-5.108.6.tgz#a4d19904ee49696650973ba3deabfa7f6b042346"
+  integrity sha512-kPEd8Vx2KoF80G7PhIdTJ3FHGGLtg9lUgIH4E92HlxCCIit8sa3GuKejEo4V2jezU7ebv3rmRuKMinAYXz+jPA==
   dependencies:
-    "@tanstack/query-core" "5.108.4"
+    "@tanstack/query-core" "5.108.6"
 
 "@tanstack/react-virtual@^3.13.9":
   version "3.14.10"
@@ -2756,25 +2756,25 @@
   resolved "https://registry.yarnpkg.com/@testing-library/user-event/-/user-event-14.6.14.tgz#ed8633a698375510cbfaa761d964a5c01ce4209b"
   integrity sha512-N2IuJHrFLa4uEpVzOqMjwoFJ26PLjbEZnX+8ogaDKRcKyKGb5WviZW4IZ1zOQZJzIZGpB0ESkG4QTjJ4ViiYtA==
 
-"@trpc/client@^11.32.2":
-  version "11.32.2"
-  resolved "https://registry.yarnpkg.com/@trpc/client/-/client-11.32.2.tgz#21d22a2f6e082c0a0fabf63223e859397449100c"
-  integrity sha512-YPpPQ7QBZzAHKIZZzy6XggezCTyo3PQ0CuY3JvV1gk9XFywHIHkypBdIgSfrruDU0wczoK+Tky+0S/1a7EyU0w==
+"@trpc/client@^11.36.7":
+  version "11.36.7"
+  resolved "https://registry.yarnpkg.com/@trpc/client/-/client-11.36.7.tgz#72431109ce02372cd8fa9c051da128cfea8a2a05"
+  integrity sha512-G/IJfUthFbbVvWd3oCBnP1iIi52eMDn6HIJqg2kT29YjsNRZnDMbaZtAXG4Ox5ZT5No7PNPgLmgTsZWyBXN3+g==
 
-"@trpc/next@^11.32.2":
-  version "11.32.2"
-  resolved "https://registry.yarnpkg.com/@trpc/next/-/next-11.32.2.tgz#34a0dac9e878d56699c22cdd7546aa15e95d5e6d"
-  integrity sha512-TKEZOQRO6qWYcjCbdHMYqpskmKtdjkoc74+Q/Z4ZDRXVWPiY9BsCoxXj8s22VYNvotKnTO3M8dotLXxXW9qcaQ==
+"@trpc/next@^11.36.7":
+  version "11.36.7"
+  resolved "https://registry.yarnpkg.com/@trpc/next/-/next-11.36.7.tgz#9871ecac7d1d150c4633cb5741fee90e1d5467fb"
+  integrity sha512-ZVgJd9xM+WWTML8WdHEA9OMsiQXllrL79GNeQy7OizXd8ihBPlS77VDGXANt+UrU02dEkZowTy8B5FJZvJuypg==
 
-"@trpc/react-query@^11.29.7":
-  version "11.29.7"
-  resolved "https://registry.yarnpkg.com/@trpc/react-query/-/react-query-11.29.7.tgz#583eef2a690f1739c98b5d7cf96dc75c4a9c530d"
-  integrity sha512-PJTOKkfZhUesn0jYIiSC5wAu/Fix+acGQsgDwvPgqaA/3jb9LPySVJ8BiMAN3F3ZJ2tiyaX9Mycp8iLi4NZsUw==
+"@trpc/react-query@^11.36.7":
+  version "11.36.7"
+  resolved "https://registry.yarnpkg.com/@trpc/react-query/-/react-query-11.36.7.tgz#5e68c5cca9ac9077c3e939c85d42fdfcad1706e1"
+  integrity sha512-SjHDfZJyfYhTrsEjNs2GObxBnuElAzFAq5SdHVWd930UgWuQvqmoEWbfk0pItWIsu87DvPSi/6YTCCT8QtA8Mg==
 
-"@trpc/server@^11.32.2":
-  version "11.32.2"
-  resolved "https://registry.yarnpkg.com/@trpc/server/-/server-11.32.2.tgz#887663d6c95c96cfe6227e9f2855919d741ef321"
-  integrity sha512-4DEsVi9Y0IY9kYaofrUCXOL/B4MYutTTnfSknxi00VEXyANxZZFZYIF+XKpI1Z5zQQoSGAnB9NolF7ghiYM6uQ==
+"@trpc/server@^11.36.7":
+  version "11.36.7"
+  resolved "https://registry.yarnpkg.com/@trpc/server/-/server-11.36.7.tgz#f98b1fe938dff85be9227002ab75780f64ed6ce5"
+  integrity sha512-9DTctn7OzuW7JG42JSLs/9GJmUZsKcDLS6UIlY9wu8086KzlWo+qfWw4MmauNPFn+uIFnTa9Y6V8+T/VXARJvg==
 
 "@tsconfig/node10@^1.0.7":
   version "1.0.11"
