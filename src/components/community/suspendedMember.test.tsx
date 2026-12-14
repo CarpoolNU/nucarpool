@@ -243,6 +243,14 @@ describe("what a suspended member can still use", () => {
     expect(
       screen.getByRole("button", { name: "Save this post" }),
     ).toBeDisabled();
+    // The tooltips agree with the notice, rather than offering a handle the
+    // member already has (SCRUM-845).
+    expect(
+      screen.getByRole("button", { name: "Upvote, 3 votes" }),
+    ).toHaveAccessibleDescription(NOTICE);
+    expect(
+      screen.getByRole("button", { name: "Save this post" }),
+    ).toHaveAccessibleDescription(NOTICE);
     expect(screen.queryByRole("button", { name: /^Report/ })).toBeNull();
     // A suspended member has a handle, so the handle banner is not for them.
     expect(
@@ -261,6 +269,12 @@ describe("what a suspended member can still use", () => {
     expect(
       screen.getByRole("button", { name: "Upvote, 3 votes" }),
     ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Upvote, 3 votes" }),
+    ).toHaveAccessibleDescription(NOTICE);
+    expect(
+      screen.getByRole("button", { name: "Save this post" }),
+    ).toHaveAccessibleDescription(NOTICE);
     expect(
       screen.queryByRole("heading", { name: /^Choose a handle to/ }),
     ).toBeNull();
@@ -284,6 +298,41 @@ describe("what a suspended member can still use", () => {
     expect(fns.byHandle).not.toHaveBeenCalled();
     expect(fns.profilePosts).not.toHaveBeenCalled();
   });
+});
+
+/**
+ * The control for the tooltips above (SCRUM-845): a student, who has no
+ * handle, is still told to choose one, on the feed and on a thread.
+ */
+describe("a student with no handle", () => {
+  beforeEach(() => {
+    fns.me.mockResolvedValue(null);
+  });
+
+  it.each<{
+    name: string;
+    query: Record<string, string>;
+    ui: () => ReactElement;
+  }>([
+    { name: "the feed", query: {}, ui: () => <FeedPage /> },
+    { name: "a thread", query: { postId: "post-1" }, ui: () => <ThreadPage /> },
+  ])(
+    "is still told to choose a handle to vote and save on $name",
+    async ({ query, ui }) => {
+      mockRouter.query = query;
+      renderPage(ui());
+
+      const vote = await screen.findByRole("button", {
+        name: "Upvote, 3 votes",
+      });
+      expect(vote).toBeDisabled();
+      expect(vote).toHaveAccessibleDescription("Choose a handle to vote");
+      expect(
+        screen.getByRole("button", { name: "Save this post" }),
+      ).toHaveAccessibleDescription("Choose a handle to save posts");
+      expect(screen.queryByText(NOTICE)).toBeNull();
+    },
+  );
 });
 
 /**

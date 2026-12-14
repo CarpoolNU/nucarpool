@@ -34,6 +34,7 @@ import { HandlePrompt } from "../../components/community/handlePrompt";
 import {
   SuspendedNotice,
   canWrite,
+  isSuspended,
 } from "../../components/community/suspendedNotice";
 import PageTitle from "../../components/PageTitle";
 import { communityPageGuard } from "../../utils/community/pageGuard";
@@ -168,6 +169,7 @@ const Feed = () => {
               key={post.id}
               post={post}
               canWrite={isMember}
+              suspended={isSuspended(me.data)}
               onChanged={() => utils.community.posts.list.invalidate()}
             />
           ))}

@@ -87,6 +87,32 @@ describe("queueViewState", () => {
       },
     );
 
+    it("names the suspension when the viewer's handle is suspended, instead of a refusal they cannot retry (SCRUM-845)", () => {
+      expect(
+        queueViewState(
+          input({
+            error: "Only moderators can do that.",
+            errorCode: "FORBIDDEN",
+            viewerHandle: "suspended",
+          }),
+        ),
+      ).toEqual({ kind: "suspended" });
+    });
+
+    it("keeps any other refusal retryable for a suspended viewer", () => {
+      // As for the handle gate: the code decides, so a transient failure is
+      // not mistaken for the suspension.
+      expect(
+        queueViewState(
+          input({
+            error: "Something went wrong.",
+            errorCode: "INTERNAL_SERVER_ERROR",
+            viewerHandle: "suspended",
+          }),
+        ),
+      ).toEqual({ kind: "error", message: "Something went wrong." });
+    });
+
     it("never offers the handle gate for any other refusal, handle or not", () => {
       // The check is on the code, not the message: a transient failure must
       // stay retryable even for someone who has not claimed a handle.

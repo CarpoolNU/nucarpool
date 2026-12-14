@@ -24,19 +24,27 @@
  */
 import { trpc } from "../../utils/trpc";
 import { ErrorNote } from "./shell";
+import { SUSPENDED } from "./suspendedNotice";
 
 export const VoteButton = ({
   postId,
   voteCount,
   viewerHasVoted,
   canVote,
+  suspended,
   onChanged,
 }: {
   postId: string;
   voteCount: number;
   viewerHasVoted: boolean;
-  /** False for a student, who has no handle and so cannot write. */
+  /** False for a student, who has no handle, and for a suspended member. */
   canVote: boolean;
+  /**
+   * Which of those two the reader is, so the disabled control's tooltip names
+   * the right one (SCRUM-845). A suspended member has a handle, and telling
+   * them to choose one contradicts the notice above the page.
+   */
+  suspended: boolean;
   onChanged: () => Promise<unknown> | void;
 }) => {
   const settled = () => onChanged();
@@ -84,7 +92,13 @@ export const VoteButton = ({
         aria-busy={pending}
         aria-pressed={viewerHasVoted}
         aria-label={`Upvote, ${voteCount === 1 ? "1 vote" : `${voteCount} votes`}`}
-        title={canVote ? undefined : "Choose a handle to vote"}
+        title={
+          canVote
+            ? undefined
+            : suspended
+              ? SUSPENDED
+              : "Choose a handle to vote"
+        }
         onClick={act}
         className={`focus-visible:outline-northeastern-red flex w-12 flex-col items-center gap-0.5 rounded-md py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-wait aria-disabled:opacity-50 ${
           viewerHasVoted

@@ -35,6 +35,13 @@ export const isSuspended = (me: Me): boolean => me?.suspended === true;
 export const canWrite = (me: Me): boolean =>
   me !== null && me !== undefined && !me.suspended;
 
+/**
+ * The notice's headline, and the tooltip a write control carries while it is
+ * off for this reason (SCRUM-845). One string, so the control never says
+ * something different from the notice above it.
+ */
+export const SUSPENDED = "Your community account is suspended.";
+
 /** The sentence every page shows, unless it has something narrower to say. */
 const WHAT_IS_LEFT =
   "You can still read posts and replies, but you can't post, reply, vote, save or report.";
@@ -61,9 +68,7 @@ export const SuspendedNotice = ({
       role="status"
       className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm"
     >
-      <p className="font-bold text-amber-900">
-        Your community account is suspended.
-      </p>
+      <p className="font-bold text-amber-900">{SUSPENDED}</p>
       <p className="mt-1 text-gray-700">{children ?? WHAT_IS_LEFT}</p>
     </div>
   );

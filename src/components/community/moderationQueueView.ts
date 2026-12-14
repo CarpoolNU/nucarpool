@@ -22,17 +22,21 @@ export type QueueViewState =
   | { kind: "loading" }
   | { kind: "error"; message: string }
   | { kind: "needsHandle" }
+  | { kind: "suspended" }
   | { kind: "empty"; status: ReportStatus }
   | { kind: "reports"; reports: QueuedReport[]; hasMore: boolean };
 
 /**
  * Whether the viewer has a Community handle, as far as the page knows.
  *
+ * `"suspended"` is a handle a moderator has suspended (SCRUM-845), which the
+ * moderator tier refuses whatever the viewer's platform permission.
  * `"checking"` is a read in flight. `"unknown"` means the page has no answer,
  * either because it never asked or because the read failed. The page asks only
  * after a `FORBIDDEN`, and nothing else depends on the answer.
  */
-export type ViewerHandle = "claimed" | "none" | "checking" | "unknown";
+export type ViewerHandle =
+  "claimed" | "suspended" | "none" | "checking" | "unknown";
 
 /**
  * Reads the paged queue as one of the four states.
@@ -74,6 +78,12 @@ export type ViewerHandle = "claimed" | "none" | "checking" | "unknown";
  * who *has* a handle stays an error, because a handle is not their missing
  * step. While the handle read is in flight the state is `loading`, so the dead
  * end does not flash on screen before the gate replaces it.
+ *
+ * **A `FORBIDDEN` for a suspended viewer is the suspension** (SCRUM-845). The
+ * actor is resolved as suspended before its permission is looked at, so a
+ * suspended staff member is refused as "Only moderators can do that." and
+ * "Try again" cannot get past it either. That case becomes `suspended`, on the
+ * same terms as `needsHandle`: the code and the viewer, never the message.
  */
 export const queueViewState = ({
   status,
@@ -91,6 +101,7 @@ export const queueViewState = ({
 }): QueueViewState => {
   if (error !== null && errorCode === "FORBIDDEN") {
     if (viewerHandle === "none") return { kind: "needsHandle" };
+    if (viewerHandle === "suspended") return { kind: "suspended" };
     if (viewerHandle === "checking") return { kind: "loading" };
   }
   if (error !== null) return { kind: "error", message: error };
