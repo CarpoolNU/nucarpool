@@ -1,7 +1,8 @@
 import { toast } from "react-toastify/unstyled";
 import { toScheduleTimeInput } from "../scheduleTime";
 import { NextRouter } from "next/router";
-import { trpc } from "../trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../trpc";
 import { UserInfo } from "../types";
 export const updateUser = async ({
   userInfo,
@@ -65,24 +66,31 @@ export const useEditUserMutation = (
   onComplete: () => void,
   pushMap: boolean = true,
 ) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
-  return trpc.user.edit.useMutation({
-    onSuccess: async () => {
-      await utils.user.me.refetch();
-      await utils.user.recommendations.me.invalidate();
-      await utils.mapbox.geoJsonUserList.invalidate();
-      if (pushMap) {
-        router.push("/").then(() => {
+  return useMutation(
+    trpc.user.edit.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.refetchQueries(trpc.user.me.queryFilter());
+        await queryClient.invalidateQueries(
+          trpc.user.recommendations.me.pathFilter(),
+        );
+        await queryClient.invalidateQueries(
+          trpc.mapbox.geoJsonUserList.pathFilter(),
+        );
+        if (pushMap) {
+          router.push("/").then(() => {
+            onComplete();
+          });
+        } else {
           onComplete();
-        });
-      } else {
+        }
+      },
+      onError: (error) => {
+        toast.error(`Something went wrong: ${error.message}`);
         onComplete();
-      }
-    },
-    onError: (error) => {
-      toast.error(`Something went wrong: ${error.message}`);
-      onComplete();
-    },
-  });
+      },
+    }),
+  );
 };

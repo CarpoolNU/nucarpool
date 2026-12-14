@@ -2,7 +2,8 @@ import { format } from "date-fns";
 import { Note } from "../../styles/profile";
 import { QueryError } from "../QueryError";
 import Spinner from "../Spinner";
-import { trpc } from "../../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import UserActionsMenu from "../UserActions/UserActionsMenu";
 
 /**
@@ -53,7 +54,8 @@ import UserActionsMenu from "../UserActions/UserActionsMenu";
  * report filed from here simply carries no snapshot.
  */
 const PastConnectionsSection = () => {
-  const connections = trpc.user.pastConnections.me.useQuery();
+  const trpc = useTRPC();
+  const connections = useQuery(trpc.user.pastConnections.me.queryOptions());
 
   return (
     <section aria-labelledby="past-connections-heading" className="pb-8">

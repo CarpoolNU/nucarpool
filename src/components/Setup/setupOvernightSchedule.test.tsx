@@ -11,13 +11,7 @@
  * under `src/pages/`, because a test file there is also a route.
  */
 
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Control } from "react-hook-form";
 import type { OnboardingFormInputs } from "../../utils/types";
 import {
@@ -62,9 +56,11 @@ const USER = {
   companyCoordLat: 42.3601,
 };
 
-jest.mock("../../utils/trpc", () => ({
-  trpc: { user: { me: { useQuery: () => ({ data: USER }) } } },
-}));
+jest.mock("../../utils/trpc", () =>
+  require("../../testing/trpcHarness").buildTrpcMock({
+    "user.me": { query: async () => USER },
+  }),
+);
 jest.mock("../../utils/useAddressSelection", () => ({
   useAddressSelection: () => ({
     selectedAddress: {
@@ -125,6 +121,7 @@ jest.mock("../../components/Setup/ProgressBar", () => ({
 }));
 
 import Setup from "../../pages/profile/setup";
+import { renderAfterLoad } from "../../testing/renderAfterLoad";
 
 installResizeObserverStub();
 
@@ -136,7 +133,7 @@ const pressContinue = async () => {
 
 /** Get Started, then Continue past the role and address steps. */
 const renderAtScheduleStep = async () => {
-  render(<Setup />);
+  await renderAfterLoad(<Setup />);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Get Started" }));
   });

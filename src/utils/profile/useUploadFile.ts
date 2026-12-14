@@ -1,4 +1,5 @@
-import { trpc } from "../trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../trpc";
 import { useInvalidateProfileImage } from "../useProfileImage";
 import {
   MAX_PROFILE_IMAGE_BYTES,
@@ -9,14 +10,16 @@ import {
 
 export const useUploadFile = (selectedFile: File | null) => {
   const invalidateProfileImage = useInvalidateProfileImage();
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const uploadable = !!selectedFile && isUploadableProfileImage(selectedFile);
   // The server is not otherwise told the PUT happened - the client uploads
   // straight to S3 - so this is what records the picture's existence. It is
   // the only record: `getPresignedDownloadUrl` never asks S3, so a picture
   // whose upload is not recorded here is never shown.
-  const { mutateAsync: recordUpload } =
-    trpc.user.recordProfilePictureUpload.useMutation();
+  const { mutateAsync: recordUpload } = useMutation(
+    trpc.user.recordProfilePictureUpload.mutationOptions(),
+  );
 
   const uploadFile = async () => {
     if (!selectedFile) {
@@ -54,12 +57,14 @@ export const useUploadFile = (selectedFile: File | null) => {
     // today, so this changes nothing now; it is here because a future global
     // `staleTime` would otherwise quietly let `fetchQuery` serve the cached
     // credential again and restore exactly this bug.
-    const { url } = await utils.user.getPresignedUrl.fetch(
-      {
-        contentType: selectedFile.type as ProfileImageContentType,
-        contentLength: selectedFile.size,
-      },
-      { staleTime: 0 },
+    const { url } = await queryClient.fetchQuery(
+      trpc.user.getPresignedUrl.queryOptions(
+        {
+          contentType: selectedFile.type as ProfileImageContentType,
+          contentLength: selectedFile.size,
+        },
+        { staleTime: 0 },
+      ),
     );
 
     // Content-Type has to match what the server signed, and the browser sets

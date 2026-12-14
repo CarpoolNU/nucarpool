@@ -20,7 +20,7 @@
  * route.
  */
 
-import { render, screen, act } from "@testing-library/react";
+import { screen, act } from "@testing-library/react";
 
 jest.mock("../../pages/api/auth/[...nextauth]", () => ({ authOptions: {} }));
 jest.mock("next-auth", () => ({ getServerSession: jest.fn() }));
@@ -32,26 +32,16 @@ jest.mock("next-auth/react", () =>
   require("../../testing/nextAuthStub").buildNextAuthMock(),
 );
 
-const mockUseMeQuery = jest.fn();
+const mockMeRow = jest.fn();
 
-// `useAddressSelection` reaches Mapbox autocomplete through `useSearch`, which
-// calls the `useTRPC()` options proxy and TanStack's own `useQuery` (SCRUM-854).
-// This suite's `trpc` mock is the classic shape and mounts no `QueryClient`, so
-// the hook is stubbed at its module boundary instead. The classic stub it
-// replaces answered every search with no data, and so does this.
-jest.mock("../../utils/search", () => ({
-  __esModule: true,
-  default: () => undefined,
-}));
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    user: {
-      me: {
-        useQuery: (...args: unknown[]) => mockUseMeQuery(...args),
-      },
-    },
-  },
-}));
+jest.mock("../../utils/trpc", () =>
+  require("../../testing/trpcHarness").buildTrpcMock({
+    "user.me": { query: async () => mockMeRow() },
+    // The address box's own lookup, held at no result: it is not the
+    // subject, and a real fetch here would be a second thing to control.
+    "mapbox.search": { inertQuery: true },
+  }),
+);
 
 jest.mock("../../utils/mixpanel", () => ({
   trackFTUEStep: jest.fn(),
@@ -91,6 +81,7 @@ jest.mock("../../components/Setup/ProgressBar", () => ({
 }));
 
 import Setup from "../../pages/profile/setup";
+import { renderAfterLoad } from "../../testing/renderAfterLoad";
 
 /** The fields the wizard's `initialLoad` effect and step 1 actually read. */
 const baseUser = {
@@ -115,7 +106,7 @@ const baseUser = {
 
 /** Renders the wizard and advances from step 0 to step 1. */
 const renderAtStepOne = async () => {
-  const view = render(<Setup />);
+  const view = await renderAfterLoad(<Setup />);
   await act(async () => {
     screen.getByRole("button", { name: "Get Started" }).click();
   });
@@ -136,8 +127,10 @@ const radioFor = (container: HTMLElement, id: "viewer" | "rider" | "driver") =>
 
 describe("onboarding wizard step 1 — role default", () => {
   it("selects Rider, not Viewer, for a brand-new user with no CarpoolSearch row", async () => {
-    mockUseMeQuery.mockReturnValue({
-      data: { ...baseUser, role: "VIEWER", hasCarpoolSearch: false },
+    mockMeRow.mockReturnValue({
+      ...baseUser,
+      role: "VIEWER",
+      hasCarpoolSearch: false,
     });
 
     const { container } = await renderAtStepOne();
@@ -153,8 +146,10 @@ describe("onboarding wizard step 1 — role default", () => {
   });
 
   it("restores Viewer for a returning user whose CarpoolSearch genuinely stores it", async () => {
-    mockUseMeQuery.mockReturnValue({
-      data: { ...baseUser, role: "VIEWER", hasCarpoolSearch: true },
+    mockMeRow.mockReturnValue({
+      ...baseUser,
+      role: "VIEWER",
+      hasCarpoolSearch: true,
     });
 
     const { container } = await renderAtStepOne();

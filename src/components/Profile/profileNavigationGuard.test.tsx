@@ -60,8 +60,8 @@ const STORED_NAME = "Sam";
  * The server's copy of the one field this suite edits.
  *
  * It has to be mutable, and the reason is the whole of the "no prompt after a
- * successful save" case. `updateUser`'s `onSuccess` calls
- * `utils.user.me.refetch()`, and the page resets the form from whatever comes
+ * successful save" case. `updateUser`'s `onSuccess` refetches
+ * `user.me` through the live cache, and the page resets the form from whatever comes
  * back - so a `user.me` pinned to the old value leaves the form reading
  * `Samantha` against a stored `Sam` and the page is still, correctly, dirty.
  * Asserting "no prompt" against that stub would have been asserting that the
@@ -84,20 +84,11 @@ jest.mock("../../utils/trpc", () =>
         ...VIEWER_USER,
         preferredName: storedPreferredName,
       }),
-      // `useUtils()` hands back spies that resolve and do nothing, so the
-      // `utils.user.me.refetch()` in `updateUser`'s `onSuccess` would never
-      // re-read the stub - and the page would go on comparing the edited form
-      // against the pre-save value, which is dirty forever. `trpcHarness`
-      // documents this declaration as the way to reach the live cache.
-      refetch: (queryClient: import("@tanstack/react-query").QueryClient) =>
-        queryClient.refetchQueries(),
     },
     "user.edit": { mutation: () => editFn() },
-    "user.recommendations.me": {},
     // Not what these tests are about; the profile page issues it for the
     // rider-demand notice beside the role radios (SCRUM-638).
     "user.recommendations.riderDemand": { inertQuery: true },
-    "mapbox.geoJsonUserList": {},
   }),
 );
 

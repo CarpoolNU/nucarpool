@@ -32,7 +32,7 @@
  * `AdminPage.test.tsx` does.
  */
 
-import { render, screen, act } from "@testing-library/react";
+import { screen, act } from "@testing-library/react";
 import {
   MOBILE_WIDTH,
   restoreViewportAfterEach,
@@ -65,45 +65,35 @@ jest.mock("next-auth/react", () =>
  * every step, not only step 2. It returns nothing: no step that queries it is
  * rendered unmocked, and a real call would spend Mapbox quota.
  */
-// `useAddressSelection` reaches Mapbox autocomplete through `useSearch`, which
-// calls the `useTRPC()` options proxy and TanStack's own `useQuery` (SCRUM-854).
-// This suite's `trpc` mock is the classic shape and mounts no `QueryClient`, so
-// the hook is stubbed at its module boundary instead. The classic stub it
-// replaces answered every search with no data, and so does this.
-jest.mock("../../utils/search", () => ({
-  __esModule: true,
-  default: () => undefined,
-}));
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    user: {
-      me: {
-        useQuery: () => ({
-          data: {
-            role: "RIDER",
-            seatAvail: 0,
-            status: "ACTIVE",
-            companyName: "",
-            companyAddress: "",
-            startAddress: "",
-            preferredName: "",
-            pronouns: "",
-            daysWorking: "0,1,1,1,1,1,0",
-            startTime: null,
-            endTime: null,
-            coopStartDate: null,
-            coopEndDate: null,
-            bio: "",
-            startCoordLng: 0,
-            startCoordLat: 0,
-            companyCoordLng: 0,
-            companyCoordLat: 0,
-          },
-        }),
-      },
+jest.mock("../../utils/trpc", () =>
+  require("../../testing/trpcHarness").buildTrpcMock({
+    "user.me": {
+      query: async () => ({
+        role: "RIDER",
+        seatAvail: 0,
+        status: "ACTIVE",
+        companyName: "",
+        companyAddress: "",
+        startAddress: "",
+        preferredName: "",
+        pronouns: "",
+        daysWorking: "0,1,1,1,1,1,0",
+        startTime: null,
+        endTime: null,
+        coopStartDate: null,
+        coopEndDate: null,
+        bio: "",
+        startCoordLng: 0,
+        startCoordLat: 0,
+        companyCoordLng: 0,
+        companyCoordLat: 0,
+      }),
     },
-  },
-}));
+    // The address box's own lookup, held at no result: it is not the
+    // subject, and a real fetch here would be a second thing to control.
+    "mapbox.search": { inertQuery: true },
+  }),
+);
 
 jest.mock("../../utils/mixpanel", () => ({
   trackFTUEStep: jest.fn(),
@@ -158,6 +148,7 @@ jest.mock("../../components/Setup/ProgressBar", () => ({
 }));
 
 import Setup from "../../pages/profile/setup";
+import { renderAfterLoad } from "../../testing/renderAfterLoad";
 
 restoreViewportAfterEach();
 
@@ -167,7 +158,7 @@ restoreViewportAfterEach();
  */
 const renderAtStepOne = async () => {
   setViewportWidth(MOBILE_WIDTH);
-  const view = render(<Setup />);
+  const view = await renderAfterLoad(<Setup />);
 
   await act(async () => {
     screen.getByRole("button", { name: "advance" }).click();
