@@ -108,6 +108,7 @@ const build = async () => {
   return {
     profiles: new ProfileService(profileRepo, host),
     posts: postService,
+    profileRepo,
   };
 };
 
@@ -156,5 +157,29 @@ describe("the profile endpoints on the wire", () => {
     // nothing would pass both of them.
     expect(profile.strings).toContain("Avery");
     expect(page.strings).toContain("Avery");
+  });
+
+  /**
+   * SCRUM-844 gives the caller's own `me` a `suspended` flag. The same row
+   * backs `byHandle`, so this is where the flag would leak if the two
+   * projections were ever merged back into one.
+   */
+  it("tells no other member that a profile is suspended, though `me` tells its owner", async () => {
+    const { profiles, profileRepo } = await build();
+    const before = await profiles.byHandle(VIEWER, "avery");
+
+    // The fake assigns its own row ids, so Avery's is found the way the
+    // service finds it rather than taken from the fixture.
+    const stored = await profileRepo.findByUserId(AVERY.userId);
+    if (stored === null) throw new Error("Avery has no profile");
+    await profileRepo.suspend(stored.id, new Date("2026-12-01T00:00:00.000Z"));
+
+    // Positive control, so the absence below cannot pass on a profile the
+    // suspension never reached.
+    expect(await profiles.me(AVERY)).toMatchObject({ suspended: true });
+
+    const after = await profiles.byHandle(VIEWER, "avery");
+    expect(onTheWire(after).keys).not.toContain("suspended");
+    expect(superjson.serialize(after)).toEqual(superjson.serialize(before));
   });
 });

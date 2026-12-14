@@ -49,6 +49,10 @@ import { SaveButton } from "../../components/community/saveButton";
 import { timeAgo } from "../../components/community/timeAgo";
 import { VoteButton } from "../../components/community/voteButton";
 import PageTitle from "../../components/PageTitle";
+import {
+  SuspendedNotice,
+  canWrite,
+} from "../../components/community/suspendedNotice";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
 
@@ -244,7 +248,8 @@ const PostDetail = () => {
     error: readableError(comments.error?.message),
   });
 
-  const isMember = me.data !== null && me.data !== undefined;
+  // "May write", not "has a handle": a suspended member has one (SCRUM-844).
+  const isMember = canWrite(me.data);
   const refresh = async () => {
     // Invalidation refetches the pages already held, and a new reply is on the
     // last one — so on a thread the reader has not paged through, their own
@@ -281,6 +286,11 @@ const PostDetail = () => {
       <Link href="/community" className="text-sm text-gray-500 hover:underline">
         Back to the community
       </Link>
+
+      {/* At the top rather than where the reply box would be (SCRUM-844):
+          the vote and save buttons beside the title are the first controls a
+          suspended member meets, and they are already off. */}
+      <SuspendedNotice member={me.data} />
 
       <article className="mt-4 flex gap-3">
         <VoteButton
@@ -330,7 +340,9 @@ const PostDetail = () => {
                 canReport={isMember}
               />
             )}
-            {post.data.viewerIsAuthor ? (
+            {/* Edit and Delete are writes, so a suspended author does not get
+                them either (SCRUM-844); the notice above says why. */}
+            {post.data.viewerIsAuthor && isMember ? (
               <AuthorActions
                 noun="post"
                 busy={deletePost.isPending}
@@ -398,7 +410,7 @@ const PostDetail = () => {
                       canReport={isMember}
                     />
                   )}
-                  {comment.viewerIsAuthor ? (
+                  {comment.viewerIsAuthor && isMember ? (
                     <AuthorActions
                       noun="reply"
                       editing={editingCommentId === comment.id}
