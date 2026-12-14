@@ -2766,10 +2766,10 @@
   resolved "https://registry.yarnpkg.com/@trpc/next/-/next-11.36.7.tgz#9871ecac7d1d150c4633cb5741fee90e1d5467fb"
   integrity sha512-ZVgJd9xM+WWTML8WdHEA9OMsiQXllrL79GNeQy7OizXd8ihBPlS77VDGXANt+UrU02dEkZowTy8B5FJZvJuypg==
 
-"@trpc/react-query@^11.29.7":
-  version "11.29.7"
-  resolved "https://registry.yarnpkg.com/@trpc/react-query/-/react-query-11.29.7.tgz#583eef2a690f1739c98b5d7cf96dc75c4a9c530d"
-  integrity sha512-PJTOKkfZhUesn0jYIiSC5wAu/Fix+acGQsgDwvPgqaA/3jb9LPySVJ8BiMAN3F3ZJ2tiyaX9Mycp8iLi4NZsUw==
+"@trpc/react-query@^11.36.7":
+  version "11.36.7"
+  resolved "https://registry.yarnpkg.com/@trpc/react-query/-/react-query-11.36.7.tgz#5e68c5cca9ac9077c3e939c85d42fdfcad1706e1"
+  integrity sha512-SjHDfZJyfYhTrsEjNs2GObxBnuElAzFAq5SdHVWd930UgWuQvqmoEWbfk0pItWIsu87DvPSi/6YTCCT8QtA8Mg==
 
 "@trpc/server@^11.36.7":
   version "11.36.7"
