@@ -5,15 +5,17 @@ import { join } from "path";
  * Every installed `@trpc/*` package has to be the same release.
  *
  * tRPC peer-pins its packages to one another at exact versions:
- * `@trpc/next@11.36.7` asks for `@trpc/client`, `@trpc/server` and
- * `@trpc/react-query` at exactly `11.36.7`. Yarn Classic only warns when a
- * peer is unmet, so a split tree installs, builds and passes every check.
+ * `@trpc/react-query@11.36.7` and `@trpc/tanstack-react-query@11.36.7` each
+ * ask for `@trpc/client` and `@trpc/server` at exactly `11.36.7`. Yarn
+ * Classic only warns when a peer is unmet, so a split tree installs, builds
+ * and passes every check.
  *
  * And it splits on its own. npm marks `@trpc/react-query` deprecated from
  * 11.29.0 on, and the weekly Dependabot `trpc` group PRs since then have
  * moved client, next and server and left react-query behind. SCRUM-763
  * realigned the four by hand; PR #696 split them again a week later, and
  * SCRUM-846 found `main` running react-query 11.29.7 against 11.32.2.
+ * (`@trpc/next` was the fourth then; SCRUM-852 removed it.)
  *
  * This file turns that into a red check on the Dependabot branch itself.
  *
@@ -27,8 +29,8 @@ import { join } from "path";
  * hard-coded set, so any `@trpc/*` package is held to the same version from
  * the moment it is installed. The declared list is spelled out by name
  * instead: a list read from disk that comes back short would make every
- * comparison below agree vacuously, and adding a package (the eventual
- * `@trpc/tanstack-react-query` migration will) should mean editing it.
+ * comparison below agree vacuously, and adding or removing a package should
+ * mean editing it.
  */
 
 const repoRoot = __dirname;
@@ -84,14 +86,16 @@ const allAs = (
 
 describe("the tRPC packages", () => {
   it("are the four this app is built on", () => {
-    // `src/utils/trpc.ts` builds the client with `createTRPCNext`, and
-    // `@trpc/next` peer-requires the other three. Dropping one is a real
-    // change that should come with an edit to this line.
+    // `src/utils/trpc.ts` mounts two React integrations side by side while
+    // SCRUM-850 moves call sites from one to the other: the classic
+    // `@trpc/react-query` and its replacement `@trpc/tanstack-react-query`,
+    // both over `@trpc/client`. The last part of that migration drops
+    // `@trpc/react-query`, and should come with an edit to this line.
     expect(declared).toEqual([
       "@trpc/client",
-      "@trpc/next",
       "@trpc/react-query",
       "@trpc/server",
+      "@trpc/tanstack-react-query",
     ]);
   });
 

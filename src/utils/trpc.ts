@@ -1,10 +1,16 @@
-import { httpBatchLink, loggerLink } from "@trpc/client";
-import { createTRPCNext } from "@trpc/next";
+import {
+  createTRPCClient,
+  httpBatchLink,
+  loggerLink,
+  routerType,
+} from "@trpc/client";
+import { createTRPCReact } from "@trpc/react-query";
+import { createTRPCContext } from "@trpc/tanstack-react-query";
 import type { AppRouter } from "../server/router";
 import superjson from "superjson";
 import { TRPCError } from "@trpc/server";
 import { getBaseUrl } from "./getBaseUrl";
-import type { DefaultOptions } from "@tanstack/react-query";
+import { QueryClient, type DefaultOptions } from "@tanstack/react-query";
 
 /**
  * Codes that describe the request rather than a transient failure, so a retry
@@ -113,49 +119,85 @@ export const realTimeQueryOptions = {
   refetchOnWindowFocus: true,
 } satisfies DefaultOptions["queries"];
 
-export const trpc = createTRPCNext<AppRouter>({
-  /**
-   * tRPC v11 wants the transformer named twice, and both are required — the
-   * compiler rejects either one alone.
-   *
-   * On the link, because serialization is now a per-link concern rather than a
-   * client-wide one: v10 took a single `transformer` on the client config and
-   * v11 replaced that with a `TypeError` type telling you to move it.
-   *
-   * Here at the root, because `createTRPCNext` also needs it outside `config()`
-   * for the data it dehydrates. The two must agree; `superjson` is the same
-   * transformer `initTRPC` is created with on the server, which is what makes
-   * `Date` survive the wire in both directions.
-   */
-  transformer: superjson,
-  config(opts) {
-    return {
-      links: [
-        loggerLink({
-          enabled: (opts) =>
-            process.env.NODE_ENV === "development" ||
-            (opts.direction === "down" && opts.result instanceof Error),
-        }),
-        httpBatchLink({
-          url: `${getBaseUrl()}/api/trpc`,
-          transformer: superjson,
-        }),
-      ],
-      queryClientConfig: {
-        defaultOptions: {
-          queries: defaultQueryOptions,
-        },
-      },
-    };
-  },
-  /**
-   * Queries render on the client only, so `getBaseUrl` never takes its
-   * server-side branch in practice. **Turning this on means the deployed
-   * server-side origin starts being used for real** — check that `NEXTAUTH_URL`
-   * is set in every deployed environment before you do, or requests fall back
-   * to localhost.
-   *
-   * @link https://trpc.io/docs/ssr
-   **/
-  ssr: false,
+/**
+ * The **classic** hooks: `trpc.x.y.useQuery()`, `.useMutation()`,
+ * `.useInfiniteQuery()` and `trpc.useUtils()`. Every call site in the app uses
+ * these today.
+ *
+ * Built on `@trpc/react-query`, which npm marks deprecated and tRPC 12 removes.
+ * SCRUM-850 moves the call sites to {@link useTRPC} one area at a time, and the
+ * last part of it deletes this export along with the package.
+ *
+ * This used to be `createTRPCNext` from `@trpc/next`, whose `withTRPC` built
+ * its own tRPC client and `QueryClient` where nothing else could reach them.
+ * `createTRPCReact` is the same proxy without that wrapper, so
+ * [`TrpcProviders`](../components/TrpcProviders.tsx) can hand it the clients
+ * {@link useTRPC} uses as well.
+ */
+export const trpc = createTRPCReact<AppRouter>();
+
+/**
+ * The **new** integration, from `@trpc/tanstack-react-query`: `useTRPC()`
+ * returns an options proxy (`trpc.x.y.queryOptions(input)`,
+ * `.mutationOptions()`, `.queryFilter()`) that is handed to TanStack's own
+ * `useQuery` / `useMutation` / `useQueryClient`.
+ *
+ * Mounted beside the classic hooks on the **same** `QueryClient` and tRPC
+ * client. tRPC builds identical query keys in both integrations, so an
+ * invalidation through either one reaches queries cached by the other, and
+ * call sites can move over a feature at a time without stale data at the
+ * seam.
+ */
+export const { TRPCProvider, useTRPC, useTRPCClient } = createTRPCContext({
+  router: routerType<AppRouter>(),
 });
+
+/**
+ * The one tRPC client both integrations send through.
+ *
+ * Called once per app mount, from a `useState` initialiser in `TrpcProviders`,
+ * which is when `withTRPC` used to call its `config()`. That keeps
+ * `getBaseUrl()` evaluated at the same moment it always was.
+ *
+ * `transformer` is on the link rather than the client: tRPC v11 made
+ * serialization a per-link concern. `superjson` is the transformer `initTRPC`
+ * is created with on the server, which is what makes `Date` survive the wire in
+ * both directions. (`createTRPCNext` also wanted it at its root, for the data it
+ * dehydrated; nothing dehydrates now.)
+ *
+ * **No query runs on the server.** Nothing prefetches in `getServerSideProps`
+ * or `getInitialProps`, and TanStack Query never fetches during a server render,
+ * so every query renders client-only and `getBaseUrl` never takes its
+ * server-side branch. That is what comments elsewhere in the repository mean by
+ * "`trpc` is configured `ssr: false`": `createTRPCNext` had an `ssr` flag, and
+ * it was off. **Adding server-side prefetching means the deployed server-side
+ * origin starts being used for real** — check that `NEXTAUTH_URL` is set in
+ * every deployed environment first, or requests fall back to localhost.
+ */
+export const makeTRPCClient = () =>
+  createTRPCClient({
+    router: routerType<AppRouter>(),
+    links: [
+      loggerLink({
+        enabled: (opts) =>
+          process.env.NODE_ENV === "development" ||
+          (opts.direction === "down" && opts.result instanceof Error),
+      }),
+      httpBatchLink({
+        url: `${getBaseUrl()}/api/trpc`,
+        transformer: superjson,
+      }),
+    ],
+  });
+
+/**
+ * The one `QueryClient` both integrations cache in, built from
+ * {@link defaultQueryOptions} and nothing else. Mutations keep React Query's
+ * own defaults, as they did under `withTRPC`.
+ */
+export const makeQueryClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: defaultQueryOptions,
+    },
+  });
