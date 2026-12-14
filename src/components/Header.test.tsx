@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
 import { Role, Status } from "@prisma/client";
 import Header from "./Header";
 import { resetTrpcSpies, trpcSpies } from "../testing/trpcHarness";
@@ -143,6 +144,20 @@ const VIEWER = {
   status: Status.ACTIVE,
   preferredName: "Sam",
 } as unknown as User;
+
+/**
+ * A `QueryClientProvider` holding one fresh client for the life of the render,
+ * kept across a `rerender` by `useState`. `Header` builds its unread-count
+ * query through `useTRPC()` and TanStack's own `useQuery` (SCRUM-854), and
+ * both throw outside a provider - as they would in the app, where `_app`
+ * always mounts one, including around the sign-in page.
+ */
+const FreshQueryClient = ({ children }: { children: ReactNode }) => {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
 
 /**
  * A fresh `QueryClient` per render, not one shared across the file.
@@ -378,6 +393,7 @@ describe("Header navigation at a mobile viewport — reselecting My Group", () =
           onViewGroupRoute={() => undefined}
         />
       </UserContext.Provider>,
+      { wrapper: FreshQueryClient },
     );
 
     fireEvent.click(screen.getByTestId("mygroup-sidebar"));
@@ -405,6 +421,7 @@ describe("Header navigation at a mobile viewport — reselecting My Group", () =
           onViewGroupRoute={() => undefined}
         />
       </UserContext.Provider>,
+      { wrapper: FreshQueryClient },
     );
 
     fireEvent.click(screen.getByTestId("mygroup-sidebar"));
@@ -639,7 +656,7 @@ describe("Header styling across the breakpoint", () => {
    * - an overflow of zero, which is the whole reason this one is not a defect.
    */
   it("leaves the sign-in logo's fixed height alone, because its bar has none", () => {
-    render(<Header signIn={true} />);
+    render(<Header signIn={true} />, { wrapper: FreshQueryClient });
 
     const logo = screen.getByText("CarpoolNU");
 
@@ -855,7 +872,7 @@ describe("Header controls inside the bar they have to fit", () => {
    * rendered on that page at all.
    */
   it("renders neither control on the sign-in page", () => {
-    render(<Header signIn={true} />);
+    render(<Header signIn={true} />, { wrapper: FreshQueryClient });
 
     // The control: the sign-in header does render, so these are real absences.
     expect(screen.getByText("CarpoolNU")).toBeInTheDocument();
@@ -918,7 +935,7 @@ describe("the header's brand mark", () => {
   });
 
   it("leaves the sign-in brand mark a heading, because it is not a control", () => {
-    render(<Header signIn={true} />);
+    render(<Header signIn={true} />, { wrapper: FreshQueryClient });
 
     // The control: the sign-in header renders its brand mark, so the absence
     // below is a real absence and not an unrendered tree.

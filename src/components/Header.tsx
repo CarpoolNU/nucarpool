@@ -9,7 +9,8 @@ import styled from "styled-components";
 import DropDownMenu from "./DropDownMenu";
 import { createPortal } from "react-dom";
 import { GroupPage } from "./Group/GroupPage";
-import { trpc, realTimeQueryOptions } from "../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC, realTimeQueryOptions } from "../utils/trpc";
 import { UserContext } from "../utils/userContext";
 import { useRouter } from "next/router";
 import Spinner from "./Spinner";
@@ -422,11 +423,13 @@ const Header = (props: HeaderProps) => {
   // the phone was locked would leave the badge wrong for the rest of the
   // session. `useUnreadNotifications` covers the same gap from the transport
   // side, for a socket that drops without the tab ever being backgrounded.
-  const { data: unreadMessagesCount } =
-    trpc.user.messages.getUnreadMessageCount.useQuery(
+  const trpc = useTRPC();
+  const { data: unreadMessagesCount } = useQuery(
+    trpc.user.messages.getUnreadMessageCount.queryOptions(
       undefined,
       realTimeQueryOptions,
-    );
+    ),
+  );
   const user = useContext(UserContext);
   const router = useRouter();
 

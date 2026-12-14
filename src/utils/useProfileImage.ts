@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { trpc } from "./trpc";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "./trpc";
 import useIsHydrated from "./useIsHydrated";
 
 /**
@@ -66,15 +67,17 @@ const useProfileImage = (userId?: string, options?: { enabled?: boolean }) => {
    */
   const callerWantsIt = options?.enabled ?? true;
 
-  const { data, error, isLoading, isPending } =
-    trpc.user.getPresignedDownloadUrl.useQuery(
+  const trpc = useTRPC();
+  const { data, error, isLoading, isPending } = useQuery(
+    trpc.user.getPresignedDownloadUrl.queryOptions(
       { userId },
       {
         staleTime: PRESIGNED_URL_STALE_TIME_MS,
         gcTime: PRESIGNED_URL_CACHE_TIME_MS,
         enabled: isHydrated && callerWantsIt,
       },
-    );
+    ),
+  );
 
   return {
     profileImageUrl: data?.url ?? null,
@@ -124,10 +127,14 @@ const useProfileImage = (userId?: string, options?: { enabled?: boolean }) => {
  * would refetch every other user's avatar mounted at the time.
  */
 export const useInvalidateProfileImage = () => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   return useCallback(
-    () => utils.user.getPresignedDownloadUrl.invalidate({ userId: undefined }),
-    [utils],
+    () =>
+      queryClient.invalidateQueries(
+        trpc.user.getPresignedDownloadUrl.queryFilter({ userId: undefined }),
+      ),
+    [queryClient, trpc],
   );
 };
 

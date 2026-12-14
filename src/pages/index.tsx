@@ -11,7 +11,8 @@ import {
 } from "react";
 import addMapEvents from "../utils/map/addMapEvents";
 import { useMapInstance, useMapResize } from "../utils/map/useMapInstance";
-import { trpc, realTimeQueryOptions } from "../utils/trpc";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC, realTimeQueryOptions } from "../utils/trpc";
 import { browserEnv } from "../utils/env/browser";
 import Header, { HeaderOptions } from "../components/Header";
 import PageTitle from "../components/PageTitle";
@@ -289,7 +290,9 @@ const Home: NextPage<any> = () => {
   //
   // Declared above the map query rather than below it because that query now
   // reads `user.role` - see `mapQueryInput`.
-  const userQuery = trpc.user.me.useQuery();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const userQuery = useQuery(trpc.user.me.queryOptions());
   const { data: user = null } = userQuery;
 
   // The two addresses a VIEWER picks in `viewerBox`, and the only geography
@@ -361,7 +364,9 @@ const Home: NextPage<any> = () => {
    * retry - the single worst failure mode a matching product has, because it
    * looks like an answer.
    */
-  const geoJsonUsersQuery = trpc.mapbox.geoJsonUserList.useQuery(mapQueryInput);
+  const geoJsonUsersQuery = useQuery(
+    trpc.mapbox.geoJsonUserList.queryOptions(mapQueryInput),
+  );
   const { data: geoJsonUsers } = geoJsonUsersQuery;
   const mapUsersState = toQueryState(geoJsonUsersQuery);
 
@@ -443,15 +448,17 @@ const Home: NextPage<any> = () => {
   // Nothing downstream mistakes this for a spinner: React Query v5 defines
   // `isLoading` as `isPending && isFetching`, and a disabled query is not
   // fetching, so `toQueryState` reads it as `ready` with an empty list.
-  const recommendationsQuery = trpc.user.recommendations.me.useQuery(
-    {
-      sort: sort,
-      filters: debouncedFilters,
-    },
-    {
-      refetchOnMount: true,
-      enabled: roleFetchesRecommendations(user?.role),
-    },
+  const recommendationsQuery = useQuery(
+    trpc.user.recommendations.me.queryOptions(
+      {
+        sort: sort,
+        filters: debouncedFilters,
+      },
+      {
+        refetchOnMount: true,
+        enabled: roleFetchesRecommendations(user?.role),
+      },
+    ),
   );
   const { data: recommendations = NO_USERS } = recommendationsQuery;
 
@@ -478,11 +485,15 @@ const Home: NextPage<any> = () => {
    * platform, not of navigations, and a reader who has dismissed the notice
    * will not see a refetched number anyway.
    */
-  const riderDemandQuery = trpc.user.recommendations.riderDemand.useQuery();
+  const riderDemandQuery = useQuery(
+    trpc.user.recommendations.riderDemand.queryOptions(),
+  );
 
-  const favoritesQuery = trpc.user.favorites.me.useQuery(undefined, {
-    refetchOnMount: true,
-  });
+  const favoritesQuery = useQuery(
+    trpc.user.favorites.me.queryOptions(undefined, {
+      refetchOnMount: true,
+    }),
+  );
   const { data: favorites = NO_USERS } = favoritesQuery;
 
   // `"always"` rather than `true`, and kept deliberately.
@@ -496,7 +507,7 @@ const Home: NextPage<any> = () => {
   // Requests tab can show a stale "New!" for a message already read, or miss a
   // reply entirely. `true` would still respect `staleTime`; `"always"` does not.
   //
-  // The six explicit `utils.user.requests.me.invalidate()` call sites cover
+  // The six explicit invalidations of `user.requests.me` cover
   // mutations this tab initiates. They cannot cover what happened while the
   // user was on another page, which is what this is for.
   //
@@ -509,16 +520,17 @@ const Home: NextPage<any> = () => {
   // from the background. "What happened while the user was on another page" and
   // "what happened while the phone was locked" are the same gap; only the
   // former fires a mount. Bounded by the projection above for the same reason.
-  const requestsQuery = trpc.user.requests.me.useQuery(undefined, {
-    refetchOnMount: "always",
-    ...realTimeQueryOptions,
-  });
+  const requestsQuery = useQuery(
+    trpc.user.requests.me.queryOptions(undefined, {
+      refetchOnMount: "always",
+      ...realTimeQueryOptions,
+    }),
+  );
   const { data: requests = NO_REQUESTS } = requestsQuery;
 
   const recsState = toQueryState(recommendationsQuery);
   const favsState = toQueryState(favoritesQuery);
   const requestsState = toQueryState(requestsQuery);
-  const utils = trpc.useUtils();
 
   // Tutorial logic: Show tutorial if user is onboarded but hasn't completed tutorial
   useEffect(() => {
@@ -653,7 +665,7 @@ const Home: NextPage<any> = () => {
    * page back to A. Closing the conversation mid-send reopened it the same way.
    */
   const handleMessageSent = () => {
-    utils.user.requests.me.invalidate();
+    queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
     requestsQuery.refetch();
   };
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);

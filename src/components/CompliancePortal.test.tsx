@@ -26,9 +26,15 @@
  * the class that produces it and nothing more. See `src/testing/viewport.ts`.
  */
 
-import { render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { ComplianceModal } from "./CompliancePortal";
+import { useTRPC } from "../utils/trpc";
+import { trpcSpies } from "../testing/trpcHarness";
 
 // `utils/mixpanel` initialises the SDK at module scope from `browserEnv`, which
 // `envsafe` validates on import - so importing it for real would make this file
@@ -38,20 +44,17 @@ jest.mock("../utils/mixpanel", () => ({
 }));
 
 /**
- * `acceptTerms` is declared `inertMutation`: the component wires it up on every
- * render, but nothing in this file clicks "I Agree", so it never fires. That
- * the dialog stays up until the write succeeds is a different claim, and not
- * this file's subject.
+ * `acceptTerms` is a real mutation that resolves, and `user.me` a real query,
+ * for the one case below that clicks "I Agree". The accessibility cases never
+ * click, so neither fires for them.
  *
- * `user.me` is declared with no hooks at all, because the component never
- * queries it. It is here for `useUtils`, which mirrors the spec's paths: the
- * `onSuccess` above reaches `utils.user.me.invalidate`, and a path the spec
- * omits is absent from `useUtils` too.
+ * The component itself never queries `user.me`; `MeObserver` below stands in
+ * for `ComplianceGate`, which does.
  */
 jest.mock("../utils/trpc", () =>
   require("../testing/trpcHarness").buildTrpcMock({
-    "user.acceptTerms": { inertMutation: true },
-    "user.me": {},
+    "user.acceptTerms": { mutation: async () => undefined },
+    "user.me": { query: async () => ({ licenseSigned: false }) },
   }),
 );
 
@@ -71,9 +74,9 @@ const ancestorsOf = (element: HTMLElement): HTMLElement[] => {
 };
 
 /**
- * A real `QueryClientProvider`, which the harness's `useUtils` requires: it
- * calls `useQueryClient()` unconditionally, as tRPC's own `useUtils` does, so a
- * component reaching for utils outside a provider fails here the way it would
+ * A real `QueryClientProvider`, which `useQueryClient()`, `useMutation` and the
+ * harness's `useTRPC()` all require: each throws outside one, as the real
+ * hooks do, so a component rendered without one fails here the way it would
  * in the app rather than silently working. `ComplianceGate` mounts this dialog
  * inside `_app`'s provider, so this is the real shape.
  */
@@ -133,5 +136,48 @@ describe("the compliance gate's accessibility tree", () => {
     expect(backdrops[0]).not.toContainElement(
       screen.getByRole("button", { name: "I Agree" }),
     );
+  });
+});
+
+/**
+ * `user.me` mounted the way `ComplianceGate` mounts it, built through
+ * `useTRPC()` so it shares the cache key the dialog's invalidation targets.
+ */
+const MeObserver = () => {
+  const trpc = useTRPC();
+  useQuery(trpc.user.me.queryOptions());
+  return null;
+};
+
+describe("accepting the terms", () => {
+  /**
+   * The only way this dialog leaves the screen. It holds no open state of its
+   * own; `ComplianceGate` unmounts it once `user.me` comes back accepted, so an
+   * acceptance that is stored but never invalidates `user.me` leaves the user
+   * behind a dialog they have already agreed to.
+   */
+  it("refetches user.me once the acceptance is stored", async () => {
+    const meQueryFn = trpcSpies("user.me").queryFn;
+    meQueryFn.mockClear();
+    trpcSpies("user.acceptTerms").mutationFn.mockClear();
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <MeObserver />
+        <ComplianceModal />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(meQueryFn).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "I Agree" }));
+
+    await waitFor(() =>
+      expect(trpcSpies("user.acceptTerms").mutationFn).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(meQueryFn).toHaveBeenCalledTimes(2));
   });
 });

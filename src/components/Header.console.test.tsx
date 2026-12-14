@@ -36,6 +36,7 @@
  * asserting against a suppressed warning and would pass regardless.
  */
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { Role, Status } from "@prisma/client";
 import Header from "./Header";
@@ -123,6 +124,15 @@ it("renders the mobile navigation without logging a React warning", () => {
           onViewGroupRoute={() => undefined}
         />
       </UserContext.Provider>,
+      {
+        // `Header` builds its unread-count query through `useTRPC()`, which
+        // throws outside a provider, as it would in the app.
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={new QueryClient()}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
     );
 
     // The bar really did render, so the assertion below is about a tree that

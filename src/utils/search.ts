@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useEffect } from "react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "./trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "./trpc";
 import { CarpoolFeature } from "./types";
 import type { MapboxSearchType } from "./map/mapboxUrls";
 
@@ -46,16 +47,19 @@ export default function useSearch({
   // whitespace alone does not count as a search. The procedure trims too.
   const query = value.trim();
 
-  const { data, error } = trpc.mapbox.search.useQuery(
-    { value: query, types: type },
-    {
-      enabled: query.length > 0,
-      staleTime: SEARCH_STALE_TIME_MS,
-      gcTime: SEARCH_CACHE_TIME_MS,
-      // The user is still typing; the next keystroke is a better retry than
-      // three immediate ones against a metered API.
-      retry: false,
-    },
+  const trpc = useTRPC();
+  const { data, error } = useQuery(
+    trpc.mapbox.search.queryOptions(
+      { value: query, types: type },
+      {
+        enabled: query.length > 0,
+        staleTime: SEARCH_STALE_TIME_MS,
+        gcTime: SEARCH_CACHE_TIME_MS,
+        // The user is still typing; the next keystroke is a better retry than
+        // three immediate ones against a metered API.
+        retry: false,
+      },
+    ),
   );
 
   useEffect(() => {

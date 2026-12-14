@@ -1,13 +1,14 @@
 import { act, renderHook } from "@testing-library/react";
-import { trpc } from "../trpc";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../trpc";
 import { acquirePusherClient, releasePusherClient } from "../pusherClient";
 import { useUnreadNotifications } from "./useUnreadNotifications";
 
 /**
  * The unread-count notification subscription.
  *
- * `trpc` and `pusherClient` are mocked as shapes rather than driven through a
- * real client and a real socket, the pattern `useGroupDetails.test.tsx`
+ * `useTRPC`, `useQueryClient` and `pusherClient` are mocked as shapes rather
+ * than driven through a real client and a real socket, the pattern `useGroupDetails.test.tsx`
  * established: the hook's contract is "subscribe to my own notification
  * channel, and invalidate the unread count when one arrives", and a real
  * QueryClient here would be testing @tanstack/react-query instead.
@@ -21,9 +22,13 @@ import { useUnreadNotifications } from "./useUnreadNotifications";
  */
 
 jest.mock("../trpc", () => ({
-  trpc: {
-    useUtils: jest.fn(),
-  },
+  useTRPC: jest.fn(),
+}));
+
+// Only `useQueryClient`: the hook builds no query of its own, so nothing else
+// from React Query is reached.
+jest.mock("@tanstack/react-query", () => ({
+  useQueryClient: jest.fn(),
 }));
 
 jest.mock("../pusherClient", () => ({
@@ -31,12 +36,35 @@ jest.mock("../pusherClient", () => ({
   releasePusherClient: jest.fn(),
 }));
 
-const mockedTrpc = trpc as unknown as { useUtils: jest.Mock };
+const mockedUseTRPC = useTRPC as unknown as jest.Mock;
+const mockedUseQueryClient = useQueryClient as unknown as jest.Mock;
 const mockedAcquire = acquirePusherClient as unknown as jest.Mock;
 const mockedRelease = releasePusherClient as unknown as jest.Mock;
 
-/** `invalidate` on `user.messages.getUnreadMessageCount`. */
-const invalidate = jest.fn(() => Promise.resolve());
+/**
+ * What `trpc.user.messages.getUnreadMessageCount.pathFilter()` returns: the
+ * whole procedure, every input, which is what the classic
+ * `utils…getUnreadMessageCount.invalidate()` it replaced reached. The real key
+ * is checked against the real options proxy in `trpcHarness.test.tsx`; here it
+ * only has to be recognisable.
+ */
+const UNREAD_COUNT_FILTER = {
+  queryKey: [["user", "messages", "getUnreadMessageCount"]],
+};
+
+/**
+ * `queryClient.invalidateQueries`. Named for what the assertions below mean by
+ * it; the `afterEach` further down holds every call to the unread-count
+ * filter, so a count here is a count of unread-count invalidations and not of
+ * anything else the hook might invalidate.
+ */
+const invalidate = jest.fn((_filter: unknown) => Promise.resolve());
+
+afterEach(() => {
+  for (const [filter] of invalidate.mock.calls) {
+    expect(filter).toBe(UNREAD_COUNT_FILTER);
+  }
+});
 
 const bind = jest.fn();
 const unbind = jest.fn();
@@ -58,15 +86,25 @@ beforeEach(() => {
   jest.clearAllMocks();
 
   /**
-   * A **fresh object on every call**, deliberately. The real
-   * `trpc.useUtils()` is memoized on the tRPC context, so it is probably
-   * stable — but `utils.user.messages.getUnreadMessageCount` is a new proxy on
-   * every property access, so a hook that put the accessor in a dependency
-   * array would churn. Returning a new object here puts the hook under the
+   * A **fresh object on every call**, for both, deliberately. The real
+   * `useTRPC()` and `useQueryClient()` are stable for the life of their
+   * providers — but `trpc.user.messages.getUnreadMessageCount` is a new proxy
+   * on every property access, so a hook that put the accessor in a dependency
+   * array would churn. Returning new objects here puts the hook under the
    * worst case, which is what makes "does not re-subscribe" mean something.
+   *
+   * Only the one procedure is reachable, so a hook building its filter from
+   * any other path throws rather than invalidating it.
    */
-  mockedTrpc.useUtils.mockImplementation(() => ({
-    user: { messages: { getUnreadMessageCount: { invalidate } } },
+  mockedUseTRPC.mockImplementation(() => ({
+    user: {
+      messages: {
+        getUnreadMessageCount: { pathFilter: () => UNREAD_COUNT_FILTER },
+      },
+    },
+  }));
+  mockedUseQueryClient.mockImplementation(() => ({
+    invalidateQueries: invalidate,
   }));
 
   connection.state = "connecting";
@@ -249,7 +287,7 @@ describe("useUnreadNotifications — receiving a notification", () => {
     // all, so there is nothing to filter the count by.
     renderHook(() => useUnreadNotifications("user-1"));
 
-    expect(mockedTrpc.useUtils).toHaveBeenCalled();
+    expect(mockedUseTRPC).toHaveBeenCalled();
     receiveNotification();
 
     expect(invalidate).toHaveBeenCalledTimes(1);
@@ -311,11 +349,11 @@ describe("useUnreadNotifications — receiving a notification", () => {
     expect(connection.unbind).toHaveBeenCalledWith("connected", handler);
   });
 
-  it("still invalidates after a re-render has replaced the utils object", () => {
+  it("still invalidates after a re-render has replaced the client objects", () => {
     // The ref that keeps the subscription effect on `[userId]` has to stay
     // current, or the notification would invalidate through a stale closure.
-    // `useUtils` returns a fresh object per call here, so this fails if the
-    // ref is never updated.
+    // `useTRPC` and `useQueryClient` return fresh objects per call here, so
+    // this fails if the ref is never updated.
     const { rerender } = renderHook(() => useUnreadNotifications("user-1"));
 
     rerender();

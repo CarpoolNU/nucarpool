@@ -38,11 +38,17 @@ jest.mock("next-auth/react", () =>
   require("../../testing/nextAuthStub").buildNextAuthMock(),
 );
 
+// `useAddressSelection` reaches Mapbox autocomplete through `useSearch`, which
+// calls the `useTRPC()` options proxy and TanStack's own `useQuery` (SCRUM-854).
+// This suite's `trpc` mock is the classic shape and mounts no `QueryClient`, so
+// the hook is stubbed at its module boundary instead. The classic stub it
+// replaces answered every search with no data, and so does this.
+jest.mock("../../utils/search", () => ({
+  __esModule: true,
+  default: () => undefined,
+}));
 jest.mock("../../utils/trpc", () => ({
   trpc: {
-    mapbox: {
-      search: { useQuery: () => ({ data: undefined, error: null }) },
-    },
     user: {
       me: {
         useQuery: () => ({

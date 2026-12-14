@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Dialog } from "@headlessui/react";
 import { trackEvent } from "../utils/mixpanel";
-import { trpc } from "../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../utils/trpc";
 
 /**
  * The terms a user has to accept before using the app.
@@ -15,13 +16,15 @@ import { trpc } from "../utils/trpc";
  * close on click and hide a failed write.
  */
 export const ComplianceModal = () => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [failed, setFailed] = useState(false);
 
-  const { mutateAsync: acceptTerms, isPending } =
-    trpc.user.acceptTerms.useMutation({
-      onSuccess: () => utils.user.me.invalidate(),
-    });
+  const { mutateAsync: acceptTerms, isPending } = useMutation(
+    trpc.user.acceptTerms.mutationOptions({
+      onSuccess: () => queryClient.invalidateQueries(trpc.user.me.pathFilter()),
+    }),
+  );
 
   const handleAgreeClick = async () => {
     if (isPending) {

@@ -14,6 +14,7 @@
  */
 
 import { useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Role, Status } from "@prisma/client";
 import Header, { HeaderOptions } from "./Header";
@@ -81,21 +82,29 @@ const USER = {
   preferredName: "Sam",
 } as unknown as User;
 
-/** `pages/index.tsx`'s shape: its own state, and `data` as a new literal. */
+/**
+ * `pages/index.tsx`'s shape: its own state, and `data` as a new literal.
+ *
+ * Inside a `QueryClientProvider` because `Header` builds its unread-count query
+ * through `useTRPC()`, which throws outside one - as it would in the app.
+ */
 const Harness = ({ initial }: { initial: HeaderOptions }) => {
   const [sidebarType, setSidebarType] = useState<HeaderOptions>(initial);
+  const [client] = useState(() => new QueryClient());
   return (
-    <UserContext.Provider value={USER}>
-      <Header
-        data={{
-          sidebarValue: sidebarType,
-          setSidebar: setSidebarType,
-          disabled: false,
-        }}
-        onViewGroupRoute={() => undefined}
-      />
-      <output data-testid="sidebar">{sidebarType}</output>
-    </UserContext.Provider>
+    <QueryClientProvider client={client}>
+      <UserContext.Provider value={USER}>
+        <Header
+          data={{
+            sidebarValue: sidebarType,
+            setSidebar: setSidebarType,
+            disabled: false,
+          }}
+          onViewGroupRoute={() => undefined}
+        />
+        <output data-testid="sidebar">{sidebarType}</output>
+      </UserContext.Provider>
+    </QueryClientProvider>
   );
 };
 
