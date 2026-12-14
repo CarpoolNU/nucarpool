@@ -22,6 +22,8 @@ import {
 const queueFn = jest.fn();
 const reviewFn = jest.fn();
 const identifyFn = jest.fn();
+const suspendFn = jest.fn();
+const unsuspendFn = jest.fn();
 const meFn = jest.fn();
 const claimFn = jest.fn();
 
@@ -49,6 +51,12 @@ jest.mock("../../utils/trpc", () =>
     },
     "community.moderation.identify": {
       mutation: (variables: unknown) => identifyFn(variables),
+    },
+    "community.moderation.suspend": {
+      mutation: (variables: unknown) => suspendFn(variables),
+    },
+    "community.moderation.unsuspend": {
+      mutation: (variables: unknown) => unsuspendFn(variables),
     },
   }),
 );
@@ -129,6 +137,8 @@ beforeEach(() => {
   queueFn.mockReset();
   reviewFn.mockReset();
   identifyFn.mockReset();
+  suspendFn.mockReset();
+  unsuspendFn.mockReset();
   meFn.mockReset();
   claimFn.mockReset();
   resetTrpcSpies();
@@ -836,6 +846,228 @@ describe("CommunityModeration", () => {
       const lost = cardFor("LostWren");
       expect(within(lost).queryByRole("link", { name: /View/ })).toBeNull();
       expect(within(lost).queryByText(/open report/)).toBeNull();
+    });
+  });
+
+  describe("suspending the reported member (SCRUM-844)", () => {
+    /** A promise the test settles, so the pending state can be inspected. */
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((settle) => {
+        resolve = settle;
+      });
+      return { promise, resolve };
+    };
+
+    it("suspends only on request, shows progress on that card alone, then offers only the lift", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-a", reportedHandle: "LoudHeron" }),
+          report({ id: "report-b", reportedHandle: "CalmFinch" }),
+        ]),
+      );
+      const answer = deferred<unknown>();
+      suspendFn.mockReturnValue(answer.promise);
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "LoudHeron" });
+      await drain();
+
+      // Each writes an audit row, so loading the queue must not call either.
+      expect(suspendFn).not.toHaveBeenCalled();
+      expect(unsuspendFn).not.toHaveBeenCalled();
+      // The queue does not say who is suspended, so both are offered.
+      expect(
+        within(cardFor("CalmFinch")).getByRole("button", {
+          name: "Suspend CalmFinch",
+        }),
+      ).toBeVisible();
+      expect(
+        within(cardFor("CalmFinch")).getByRole("button", {
+          name: "Lift CalmFinch's suspension",
+        }),
+      ).toBeVisible();
+
+      await user.click(
+        within(cardFor("CalmFinch")).getByRole("button", {
+          name: "Suspend CalmFinch",
+        }),
+      );
+
+      expect(
+        await within(cardFor("CalmFinch")).findByRole("button", {
+          name: "Suspending…",
+        }),
+      ).toHaveAttribute("aria-disabled", "true");
+      // One at a time: the other card's control is held while this runs, and
+      // pressing it asks for nothing.
+      const otherSuspend = within(cardFor("LoudHeron")).getByRole("button", {
+        name: "Suspend LoudHeron",
+      });
+      expect(otherSuspend).toHaveAttribute("aria-disabled", "true");
+      await user.click(otherSuspend);
+      await drain();
+      expect(suspendFn).toHaveBeenCalledTimes(1);
+      expect(suspendFn).toHaveBeenCalledWith({ reportId: "report-b" });
+
+      await act(async () => {
+        answer.resolve({ handle: "CalmFinch", suspended: true, changed: true });
+      });
+
+      const card = cardFor("CalmFinch");
+      expect(
+        await within(card).findByText("CalmFinch is suspended."),
+      ).toBeVisible();
+      expect(
+        within(card).queryByRole("button", { name: "Suspend CalmFinch" }),
+      ).toBeNull();
+      expect(
+        within(card).getByRole("button", {
+          name: "Lift CalmFinch's suspension",
+        }),
+      ).toHaveAttribute("aria-disabled", "false");
+
+      const other = cardFor("LoudHeron");
+      expect(within(other).queryByText(/suspended\./)).toBeNull();
+      expect(
+        within(other).getByRole("button", { name: "Suspend LoudHeron" }),
+      ).toHaveAttribute("aria-disabled", "false");
+    });
+
+    it("says when the member was already suspended, and lifts it from there", async () => {
+      queueFn.mockResolvedValue(page([report()]));
+      suspendFn.mockResolvedValue({
+        handle: "QuietOtter",
+        suspended: true,
+        changed: false,
+      });
+      unsuspendFn.mockResolvedValue({
+        handle: "QuietOtter",
+        suspended: false,
+        changed: true,
+      });
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "QuietOtter" });
+
+      await user.click(
+        screen.getByRole("button", { name: "Suspend QuietOtter" }),
+      );
+      // Not "is suspended": another moderator did it, and this click did not.
+      expect(
+        await screen.findByText("QuietOtter was already suspended."),
+      ).toBeVisible();
+
+      await user.click(
+        screen.getByRole("button", { name: "Lift QuietOtter's suspension" }),
+      );
+      expect(
+        await screen.findByText("QuietOtter's suspension is lifted."),
+      ).toBeVisible();
+      expect(unsuspendFn).toHaveBeenCalledWith({ reportId: "report-1" });
+      expect(
+        screen.queryByRole("button", { name: "Lift QuietOtter's suspension" }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Suspend QuietOtter" }),
+      ).toBeVisible();
+      expect(screen.queryByText(/already suspended/)).toBeNull();
+    });
+
+    it("shows the answer on every card about the same member", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-a", contentSnapshot: "First thing they said" }),
+          report({ id: "report-b", contentSnapshot: "Second thing they said" }),
+        ]),
+      );
+      suspendFn.mockResolvedValue({
+        handle: "QuietOtter",
+        suspended: true,
+        changed: true,
+      });
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByText("First thing they said");
+      const [first, second] = screen.getAllByRole("listitem");
+
+      await user.click(
+        within(second!).getByRole("button", { name: "Suspend QuietOtter" }),
+      );
+
+      // A suspension is the member's, not the report's.
+      expect(
+        await within(first!).findByText("QuietOtter is suspended."),
+      ).toBeVisible();
+      expect(
+        within(second!).getByText("QuietOtter is suspended."),
+      ).toBeVisible();
+      expect(suspendFn).toHaveBeenCalledWith({ reportId: "report-b" });
+    });
+
+    it("shows a refusal on the card it was about, and keeps the control", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-a", reportedHandle: "LoudHeron" }),
+          report({ id: "report-b", reportedHandle: "CalmFinch" }),
+        ]),
+      );
+      suspendFn.mockRejectedValue(
+        trpcError("FORBIDDEN", "You can't suspend your own account."),
+      );
+      const user = userEvent.setup();
+
+      renderQueue();
+      await screen.findByRole("link", { name: "LoudHeron" });
+
+      await user.click(
+        within(cardFor("LoudHeron")).getByRole("button", {
+          name: "Suspend LoudHeron",
+        }),
+      );
+
+      expect(
+        await within(cardFor("LoudHeron")).findByRole("alert"),
+      ).toHaveTextContent("You can't suspend your own account.");
+      expect(
+        within(cardFor("LoudHeron")).getByRole("button", {
+          name: "Suspend LoudHeron",
+        }),
+      ).toHaveAttribute("aria-disabled", "false");
+      expect(
+        within(cardFor("CalmFinch")).queryByRole("alert"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("offers no suspension on a report about a user with no profile", async () => {
+      queueFn.mockResolvedValue(
+        page([
+          report({ id: "report-known", reportedHandle: "LoudHeron" }),
+          report({
+            id: "report-orphan",
+            reportedHandle: UNKNOWN_REPORTED_HANDLE,
+          }),
+        ]),
+      );
+
+      renderQueue();
+      // Positive control: a card with a real handle has the control.
+      expect(
+        await screen.findByRole("button", { name: "Suspend LoudHeron" }),
+      ).toBeVisible();
+
+      const orphan = screen
+        .getAllByRole("listitem")
+        .find((item) =>
+          within(item).queryByText(new RegExp(`by ${UNKNOWN_REPORTED_HANDLE}`)),
+        );
+      expect(orphan).toBeDefined();
+      expect(
+        within(orphan!).queryByRole("button", { name: /Suspend|Lift/ }),
+      ).toBeNull();
     });
   });
 });

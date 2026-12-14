@@ -7,7 +7,12 @@ import {
 } from "../shared/errors";
 import { parseHandle } from "./domain/handle";
 import { requireVisibleProfile } from "./visibleProfile";
-import { toPublicProfile, type PublicProfile } from "./public";
+import {
+  toOwnProfile,
+  toPublicProfile,
+  type OwnProfile,
+  type PublicProfile,
+} from "./public";
 import {
   UniqueViolation,
   type ProfileReader,
@@ -77,9 +82,17 @@ export class ProfileService {
     }
   }
 
-  async me(actor: CommunityActor): Promise<PublicProfile | null> {
+  /**
+   * The caller's own profile, with whether a moderator has suspended it
+   * (SCRUM-844). See `OwnProfile` for why only this read carries that.
+   *
+   * Read from the profile row rather than from `actor.kind`, which says the
+   * same thing: this is the one read every page makes, and it should answer
+   * from storage whatever tier it is called on.
+   */
+  async me(actor: CommunityActor): Promise<OwnProfile | null> {
     const stored = await this.profiles.findByUserId(actor.userId);
-    return stored ? toPublicProfile(stored) : null;
+    return stored ? toOwnProfile(stored) : null;
   }
 
   /**

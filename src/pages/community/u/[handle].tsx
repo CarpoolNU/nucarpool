@@ -50,6 +50,10 @@ import {
   readHandleParam,
 } from "../../../components/community/profileView";
 import PageTitle from "../../../components/PageTitle";
+import {
+  SuspendedNotice,
+  canWrite,
+} from "../../../components/community/suspendedNotice";
 import { communityPageGuard } from "../../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../../utils/community/queryOptions";
 
@@ -62,10 +66,12 @@ const Profile = () => {
   const handle = readHandleParam(router.query);
 
   const me = trpc.community.profiles.me.useQuery();
-  const isMember = me.data !== null && me.data !== undefined;
+  // A suspended member is refused by the member tier too (SCRUM-844), so
+  // `canWrite` rather than "has a handle".
+  const isMember = canWrite(me.data);
   // Both queries are gated on membership as well as on the handle: a student
-  // would get FORBIDDEN from either, and the gate below is what they should
-  // see instead of an error.
+  // or a suspended member would get FORBIDDEN from either, and the gate or the
+  // notice below is what they should see instead of an error.
   const enabled = isMember && handle !== undefined;
 
   const profile = trpc.community.profiles.byHandle.useQuery(
@@ -123,6 +129,20 @@ const Profile = () => {
             }
           />
         </div>
+      </CommunityShell>
+    );
+  }
+
+  // The member tier refuses a suspended profile, so the page says that rather
+  // than reading the profile only to show its FORBIDDEN (SCRUM-844).
+  if (me.data.suspended) {
+    return (
+      <CommunityShell>
+        <h1 className="font-montserrat text-lg font-bold">Profiles</h1>
+        <SuspendedNotice member={me.data}>
+          Profiles aren&apos;t available while it is. You can still read posts
+          and replies on the board.
+        </SuspendedNotice>
       </CommunityShell>
     );
   }

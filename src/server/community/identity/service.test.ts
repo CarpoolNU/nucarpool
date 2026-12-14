@@ -177,13 +177,32 @@ describe("ProfileService.me", () => {
     expect(await service.me(STUDENT)).toBeNull();
   });
 
-  it("returns the public profile once claimed", async () => {
+  it("returns the caller's own profile once claimed, not suspended", async () => {
     const { service } = build();
     await service.create(STUDENT, "husky");
     expect(await service.me(STUDENT)).toEqual({
       handle: "husky",
       memberSince: "2026-10",
+      suspended: false,
     });
+  });
+
+  // SCRUM-844: the page reads this to say so before the member tries to write.
+  it("says the caller is suspended while a moderator's suspension stands, and not after it is lifted", async () => {
+    const { profiles, service } = build();
+    await service.create(STUDENT, "husky");
+    const stored = await profiles.findByUserId(STUDENT.userId);
+    if (stored === null) throw new Error("the claim stored no profile");
+
+    await profiles.suspend(stored.id, new Date("2026-12-01T00:00:00.000Z"));
+    expect(await service.me(STUDENT)).toEqual({
+      handle: "husky",
+      memberSince: "2026-10",
+      suspended: true,
+    });
+
+    await profiles.lift(stored.id);
+    expect(await service.me(STUDENT)).toMatchObject({ suspended: false });
   });
 });
 

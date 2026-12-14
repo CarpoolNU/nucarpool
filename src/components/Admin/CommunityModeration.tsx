@@ -1,6 +1,7 @@
 /**
  * The admin console's Community moderation queue: `community.moderation.queue`,
- * `.review` and `.identify`, for staff who can already reach `/admin`.
+ * `.review`, `.identify`, `.suspend` and `.unsuspend`, for staff who can
+ * already reach `/admin`.
  *
  * Ported from the sibling repo's standalone harness page
  * (`nucarpool-community@7d69b96`, `src/pages/community/moderation.tsx`), minus
@@ -53,6 +54,12 @@ import {
   identityPanelState,
   type IdentityPanelState,
 } from "../community/identityPanel";
+import {
+  suspensionPanelState,
+  suspensionSentence,
+  type SuspensionAction,
+  type SuspensionPanelState,
+} from "../community/suspensionPanel";
 import { REPORT_REASONS } from "../community/reportReasons";
 import { profileHref } from "../community/profileView";
 import { REVIEW_NOTE_MAX_LENGTH } from "../../server/community/moderation/domain/reportLimits";
@@ -60,6 +67,7 @@ import {
   UNKNOWN_REPORTED_HANDLE,
   type QueuedReport,
   type ReportStatus as CommunityReportStatus,
+  type SuspensionResult,
 } from "../../server/community/moderation/public";
 
 const STATUSES: ReadonlyArray<{
@@ -153,14 +161,96 @@ const IdentityPanel = ({
   );
 };
 
+/**
+ * Suspending the reported member, and lifting it (SCRUM-844).
+ *
+ * **Both are offered until this page knows which applies.** The queue does
+ * not say whether a member is suspended, and adding that would put a
+ * moderator's decision about someone on every queued report. So before
+ * anyone here has asked, the card offers both. Each is safe to press in
+ * either state: the server answers with the state afterwards and whether
+ * this call moved it, and from then on the card offers only the one that
+ * would change something.
+ *
+ * **No confirm, unlike Hide.** A suspension is undone from the same card, by
+ * the same moderator, and nothing is taken down. Hide sits behind a confirm
+ * because nothing on this page can reverse it.
+ *
+ * **Offered on resolved reports too**, as Identify is: a suspension usually
+ * follows a hide, which moves the report off the Open tab.
+ */
+const SuspensionPanel = ({
+  state,
+  handle,
+  busy,
+  onChange,
+}: {
+  state: SuspensionPanelState;
+  handle: string;
+  /** Some suspend or lift is in flight; only one is attempted at a time. */
+  busy: boolean;
+  onChange: (action: SuspensionAction) => void;
+}) => {
+  const { known, pending, error } = state;
+  const offerSuspend = known === null || !known.suspended;
+  const offerLift = known === null || known.suspended;
+
+  const control = (
+    action: SuspensionAction,
+    label: string,
+    busyLabel: string,
+  ) => (
+    <button
+      type="button"
+      onClick={() => {
+        if (!busy) onChange(action);
+      }}
+      aria-disabled={busy}
+      className={`focus-visible:outline-northeastern-red text-sm underline focus-visible:outline-2 focus-visible:outline-offset-2 ${
+        busy ? "cursor-wait text-gray-400" : "text-gray-700 hover:text-gray-900"
+      }`}
+    >
+      {pending === action ? busyLabel : label}
+    </button>
+  );
+
+  return (
+    <div className="mt-3">
+      {known ? (
+        <p role="status" className="text-sm font-bold text-gray-900">
+          {suspensionSentence(known)}
+        </p>
+      ) : null}
+      {/* Above the control rather than in place of it, for the reason the
+          identify refusal gives. */}
+      {error !== null ? <ErrorNote>{error}</ErrorNote> : null}
+      <div className="flex flex-wrap gap-x-4">
+        {offerSuspend
+          ? control("suspend", `Suspend ${handle}`, "Suspending…")
+          : null}
+        {offerLift
+          ? control("unsuspend", `Lift ${handle}'s suspension`, "Lifting…")
+          : null}
+      </div>
+      <p className="mt-1 text-xs text-gray-500">
+        A suspended member can still read, but cannot post, reply, vote, save or
+        report until it is lifted. Both are written to the admin audit log.
+      </p>
+    </div>
+  );
+};
+
 const ReportCard = ({
   report,
   busy,
   reviewingThis,
   error,
   identity,
+  suspension,
+  suspensionBusy,
   onReview,
   onIdentify,
+  onSuspension,
 }: {
   report: QueuedReport;
   /** Some review is in flight; only one is attempted at a time. */
@@ -170,8 +260,11 @@ const ReportCard = ({
   /** A refusal for this report that is not the already-resolved case. */
   error: string | null;
   identity: IdentityPanelState;
+  suspension: SuspensionPanelState;
+  suspensionBusy: boolean;
   onReview: (decision: Decision, note: string) => void;
   onIdentify: () => void;
+  onSuspension: (action: SuspensionAction) => void;
 }) => {
   const [note, setNote] = useState("");
   const noteId = `review-note-${report.id}`;
@@ -390,6 +483,17 @@ const ReportCard = ({
         handle={report.reportedHandle}
         onIdentify={onIdentify}
       />
+
+      {/* The missing-profile label names nobody, so there is no one to
+          suspend, and the server would refuse it. */}
+      {report.reportedHandle === UNKNOWN_REPORTED_HANDLE ? null : (
+        <SuspensionPanel
+          state={suspension}
+          handle={report.reportedHandle}
+          busy={suspensionBusy}
+          onChange={onSuspension}
+        />
+      )}
     </li>
   );
 };
@@ -461,13 +565,67 @@ const CommunityModeration = () => {
   const identify = trpc.community.moderation.identify.useMutation();
 
   /**
+   * Suspend and lift (SCRUM-844): two procedures, so two mutations, and only
+   * ever one of them in use. Pressing either resets the other, so whichever is
+   * not idle is the last request, and its variables say which card asked.
+   *
+   * **Answers are kept by handle, outside both mutations.** A mutation holds
+   * only its latest result, and a suspension is a fact about the member that
+   * every card naming them should show — including after a lift has replaced
+   * the suspend that produced it. No queue invalidation, for the reason
+   * `identify` gives: the reports are untouched.
+   */
+  const [suspensions, setSuspensions] = useState<
+    ReadonlyMap<string, SuspensionResult>
+  >(() => new Map());
+  const remember = (result: SuspensionResult) =>
+    setSuspensions((previous) => new Map(previous).set(result.handle, result));
+  const suspend = trpc.community.moderation.suspend.useMutation({
+    onSuccess: remember,
+  });
+  const unsuspend = trpc.community.moderation.unsuspend.useMutation({
+    onSuccess: remember,
+  });
+  const suspensionBusy = suspend.isPending || unsuspend.isPending;
+  const lastSuspension =
+    suspend.status !== "idle"
+      ? { mutation: suspend, action: "suspend" as const }
+      : unsuspend.status !== "idle"
+        ? { mutation: unsuspend, action: "unsuspend" as const }
+        : null;
+  const suspensionRequest =
+    lastSuspension?.mutation.variables === undefined
+      ? null
+      : {
+          reportId: lastSuspension.mutation.variables.reportId,
+          action: lastSuspension.action,
+          isPending: lastSuspension.mutation.isPending,
+          error: lastSuspension.mutation.error?.message ?? null,
+        };
+  const changeSuspension = (reportId: string, action: SuspensionAction) => {
+    if (suspensionBusy) return;
+    if (action === "suspend") {
+      unsuspend.reset();
+      suspend.mutate({ reportId });
+    } else {
+      suspend.reset();
+      unsuspend.mutate({ reportId });
+    }
+  };
+
+  /**
    * Every control that re-queries goes through here.
    *
-   * **The three resets are owed by all of them.** A new query replaces the
-   * cards, so a review refusal or a resolved identity left behind would be
-   * stranded over whichever report happened to take its place — and for the
-   * identity that means a real name under the wrong handle. One function is
-   * what keeps a fourth control from forgetting one.
+   * **The resets are owed by all of them.** A new query replaces the cards,
+   * so a review refusal or a resolved identity left behind would be stranded
+   * over whichever report happened to take its place — and for the identity
+   * that means a real name under the wrong handle. One function is what keeps
+   * another control from forgetting one.
+   *
+   * **A suspension refusal is reset; a suspension answer is not.** The
+   * refusal is about a button on a card that may be gone. The answer is about
+   * a member, kept by handle, so it is still true on whichever tab their other
+   * reports are on.
    */
   const showFilter = ({ status: next, urgentOnly: urgent }: QueueFilter) => {
     setStatus(next);
@@ -475,6 +633,8 @@ const CommunityModeration = () => {
     setNotice(null);
     review.reset();
     identify.reset();
+    suspend.reset();
+    unsuspend.reset();
   };
 
   /**
@@ -740,6 +900,14 @@ const CommunityModeration = () => {
                     error: identify.error?.message ?? null,
                   })}
                   onIdentify={() => identify.mutate({ reportId: report.id })}
+                  suspension={suspensionPanelState({
+                    reportId: report.id,
+                    handle: report.reportedHandle,
+                    outcomes: suspensions,
+                    request: suspensionRequest,
+                  })}
+                  suspensionBusy={suspensionBusy}
+                  onSuspension={(action) => changeSuspension(report.id, action)}
                   onReview={(action, note) => {
                     // The last outcome is about the last review. Left up, it
                     // would sit above this one's refusal, announcing something

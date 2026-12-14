@@ -34,6 +34,10 @@ import {
 } from "../../components/community/handleGate";
 import { PostRow } from "../../components/community/postRow";
 import PageTitle from "../../components/PageTitle";
+import {
+  SuspendedNotice,
+  canWrite,
+} from "../../components/community/suspendedNotice";
 import { communityPageGuard } from "../../utils/community/pageGuard";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
 
@@ -43,7 +47,8 @@ const Saved = () => {
   const utils = trpc.useUtils();
 
   const me = trpc.community.profiles.me.useQuery();
-  const isMember = me.data !== null && me.data !== undefined;
+  // A suspended member is refused by the member tier too (SCRUM-844).
+  const isMember = canWrite(me.data);
 
   // Member-only, unlike every other read in this module: a saved list is not
   // something there is a version of for someone who has never saved anything.
@@ -129,6 +134,20 @@ const Saved = () => {
             onClaimed={() => utils.community.saved.list.invalidate()}
           />
         </div>
+      </CommunityShell>
+    );
+  }
+
+  // The saved list is a member-tier read, so it is refused to a suspended
+  // member. The page says so instead of showing that refusal (SCRUM-844).
+  if (me.data.suspended) {
+    return (
+      <CommunityShell>
+        <h1 className="font-montserrat text-lg font-bold">Saved</h1>
+        <SuspendedNotice member={me.data}>
+          Your saved posts aren&apos;t available while it is. They are kept, and
+          come back if a moderator lifts the suspension.
+        </SuspendedNotice>
       </CommunityShell>
     );
   }

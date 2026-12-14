@@ -95,6 +95,8 @@ jest.mock("../../utils/trpc", () =>
     "community.profiles.create": { inertMutation: true },
     "community.moderation.review": { inertMutation: true },
     "community.moderation.identify": { inertMutation: true },
+    "community.moderation.suspend": { inertMutation: true },
+    "community.moderation.unsuspend": { inertMutation: true },
   }),
 );
 

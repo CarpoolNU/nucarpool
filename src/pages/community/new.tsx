@@ -27,6 +27,7 @@ import {
   HandleGate,
   MembershipLoadFailed,
 } from "../../components/community/handleGate";
+import { SuspendedNotice } from "../../components/community/suspendedNotice";
 import { newDraftState } from "../../components/community/editDraft";
 import { usePostDraft } from "../../components/community/postDraft";
 import PageTitle from "../../components/PageTitle";
@@ -55,6 +56,28 @@ const NewPost = () => {
     return (
       <CommunityShell>
         <HandleGate reason="post" onClaimed={() => me.refetch()} />
+      </CommunityShell>
+    );
+  }
+
+  // In place of the composer, not above it (SCRUM-844). Every field in it
+  // would end in a refusal, and a post typed out only to be refused is the
+  // thing this ticket exists to stop. A draft already saved is left where it
+  // is, so it comes back if the suspension is lifted.
+  if (me.data.suspended) {
+    return (
+      <CommunityShell>
+        <Link
+          href="/community"
+          className="text-sm text-gray-500 hover:underline"
+        >
+          Back to the community
+        </Link>
+        <h1 className="font-montserrat mt-4 text-xl font-bold">Write a post</h1>
+        <SuspendedNotice member={me.data}>
+          You can still read posts and replies, but you can&apos;t post until a
+          moderator lifts the suspension.
+        </SuspendedNotice>
       </CommunityShell>
     );
   }
