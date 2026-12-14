@@ -34,9 +34,13 @@
  */
 
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { ComplianceGate } from "./ComplianceGate";
-import { trpc } from "../utils/trpc";
+import { useTRPC } from "../utils/trpc";
 import { trpcSpies } from "../testing/trpcHarness";
 import { CURRENT_TERMS_VERSION } from "../utils/termsAcceptance";
 import { nextAuthSpies } from "../testing/nextAuthStub";
@@ -109,9 +113,16 @@ const modalShown = () => screen.queryByText(MODAL_TEXT) !== null;
  * subscribes to the cache, so it sees the value the gate's own query put there
  * without adding a request of its own; the signed-out test below is what proves
  * it adds none.
+ *
+ * Built through `useTRPC()`, as the gate is: under the harness the classic
+ * proxy caches under a different key, so a classic observer here would never
+ * see the gate's data and every negative case would time out.
  */
 const MeSettled = () => {
-  const { data } = trpc.user.me.useQuery(undefined, { enabled: false });
+  const trpc = useTRPC();
+  const { data } = useQuery(
+    trpc.user.me.queryOptions(undefined, { enabled: false }),
+  );
   return data ? <div data-testid="me-settled" /> : null;
 };
 

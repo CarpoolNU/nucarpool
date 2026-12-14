@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { trpc } from "../trpc";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../trpc";
 import { notificationChannel } from "../pusherChannels";
 import { acquirePusherClient, releasePusherClient } from "../pusherClient";
 
@@ -28,7 +29,8 @@ import { acquirePusherClient, releasePusherClient } from "../pusherClient";
  *   resolves. No subscription is opened until it is known.
  */
 export function useUnreadNotifications(userId: string | undefined): void {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   /**
    * Held in a ref so the subscription effect below can depend on `userId`
@@ -37,20 +39,23 @@ export function useUnreadNotifications(userId: string | undefined): void {
    * opening a fresh WebSocket each time — and Pusher meters peak concurrent
    * connections, so that costs money as well as sockets.
    *
-   * `trpc.useUtils()` is in fact memoized on the tRPC context, so depending on
-   * `utils` directly would probably be stable too — but **the nested accessor
-   * is not**: `utils.user.messages.getUnreadMessageCount` is a fresh proxy
-   * object on every property access, so putting *that* in a dependency array
-   * silently defeats it. A ref makes the reconnect impossible to reintroduce
-   * either way.
+   * `useTRPC()` and `useQueryClient()` are both stable for the life of their
+   * providers, so depending on them directly would probably be stable too —
+   * but **the nested accessor is not**:
+   * `trpc.user.messages.getUnreadMessageCount` is a fresh proxy object on every
+   * property access, as is the filter it builds, so putting *either* in a
+   * dependency array silently defeats it. A ref makes the reconnect impossible
+   * to reintroduce either way.
    */
   const invalidateUnreadCount = useRef<() => void>(undefined);
 
   useEffect(() => {
     invalidateUnreadCount.current = () => {
-      void utils.user.messages.getUnreadMessageCount.invalidate();
+      void queryClient.invalidateQueries(
+        trpc.user.messages.getUnreadMessageCount.pathFilter(),
+      );
     };
-  }, [utils]);
+  }, [queryClient, trpc]);
 
   useEffect(() => {
     if (!userId) return;

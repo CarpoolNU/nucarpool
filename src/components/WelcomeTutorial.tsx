@@ -1,7 +1,8 @@
 import React, { useEffect, useCallback, useRef } from "react";
 import type { SetStateAction } from "react";
 import { useSession } from "next-auth/react";
-import { trpc } from "../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../utils/trpc";
 import { toast } from "react-toastify/unstyled";
 
 import { driver, type Driver, type DriveStep } from "driver.js";
@@ -81,22 +82,25 @@ const WelcomeTutorial: React.FC<WelcomeTutorialProps> = ({
   // Use the exact same mobile detection as the main page
   const isMobile = useIsMobile();
 
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
-  const completeTutorialMutation = trpc.user.completeTutorial.useMutation({
-    onSuccess: async () => {
-      utils.user.me.invalidate();
-      // Update session to reflect tutorial completion
-      await update();
-      isCompletingRef.current = false; // Reset completion flag
-      onComplete?.();
-    },
-    onError: (error) => {
-      console.error("Error completing tutorial:", error);
-      isCompletingRef.current = false; // Reset completion flag on error
-      toast.error("Something went wrong. Please try again.");
-    },
-  });
+  const completeTutorialMutation = useMutation(
+    trpc.user.completeTutorial.mutationOptions({
+      onSuccess: async () => {
+        queryClient.invalidateQueries(trpc.user.me.pathFilter());
+        // Update session to reflect tutorial completion
+        await update();
+        isCompletingRef.current = false; // Reset completion flag
+        onComplete?.();
+      },
+      onError: (error) => {
+        console.error("Error completing tutorial:", error);
+        isCompletingRef.current = false; // Reset completion flag on error
+        toast.error("Something went wrong. Please try again.");
+      },
+    }),
+  );
 
   const handleComplete = useCallback(async () => {
     if (isCompletingRef.current) return; // Prevent multiple completions

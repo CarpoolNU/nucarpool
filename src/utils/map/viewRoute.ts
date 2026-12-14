@@ -1,7 +1,8 @@
 import mapboxgl from "mapbox-gl";
 import { DirectionsResponse, PublicUser, User } from "../types";
-import { trpc } from "../trpc";
+import { useTRPC } from "../trpc";
 import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify/unstyled";
 import polyline from "@mapbox/polyline";
 import { StaticImageData } from "next/image";
@@ -459,7 +460,8 @@ export function useGetDirections({
   points: [number, number][];
   map: mapboxgl.Map;
 }) {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     // ensures that we don't run on page load
@@ -473,23 +475,27 @@ export function useGetDirections({
     // guards against exactly that.
     let cancelled = false;
 
-    utils.mapbox.getDirections
-      .fetch(
-        { points: points },
-        {
-          // Both of these carry over from the query options they replace, and
-          // both are load-bearing.
-          //
-          // `refetch()` always went to the network. `fetch` will serve a cached
-          // entry for a key it already holds, so without `staleTime: 0` a
-          // second look at the same pair would draw a stale line.
-          //
-          // `retry: false` opts out of the shared retry policy in
-          // `src/utils/trpc.ts`, which treats a failed directions call as
-          // transient and would spend three more Mapbox requests on it.
-          staleTime: 0,
-          retry: false,
-        },
+    queryClient
+      .fetchQuery(
+        trpc.mapbox.getDirections.queryOptions(
+          { points: points },
+          {
+            // Both of these carry over from the query options they replace.
+            //
+            // `refetch()` always went to the network. `fetchQuery` serves a
+            // cached entry that is still fresh, so `staleTime: 0` keeps a
+            // second look at the same pair from drawing a stale line. Today
+            // that is defensive rather than load-bearing: React Query's
+            // default is also 0 and `defaultQueryOptions` sets none, so it
+            // matters only if a global `staleTime` is ever added.
+            //
+            // `retry: false` opts out of the shared retry policy in
+            // `src/utils/trpc.ts`, which treats a failed directions call as
+            // transient and would spend three more Mapbox requests on it.
+            staleTime: 0,
+            retry: false,
+          },
+        ),
       )
       .then((response) => {
         if (cancelled) {
@@ -507,5 +513,5 @@ export function useGetDirections({
     return () => {
       cancelled = true;
     };
-  }, [points, map, utils]);
+  }, [points, map, queryClient, trpc]);
 }

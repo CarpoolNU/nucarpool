@@ -1,6 +1,7 @@
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
-import { trpc } from "../utils/trpc";
+import { useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../utils/trpc";
 import { needsTermsAcceptance } from "../utils/termsAcceptance";
 
 /**
@@ -44,9 +45,12 @@ export const ComplianceGate = () => {
   const { status } = useSession();
   const isAuthenticated = status === "authenticated";
 
-  const { data: user } = trpc.user.me.useQuery(undefined, {
-    enabled: isAuthenticated,
-  });
+  const trpc = useTRPC();
+  const { data: user } = useQuery(
+    trpc.user.me.queryOptions(undefined, {
+      enabled: isAuthenticated,
+    }),
+  );
 
   if (!isAuthenticated || !user || !needsTermsAcceptance(user)) {
     return null;

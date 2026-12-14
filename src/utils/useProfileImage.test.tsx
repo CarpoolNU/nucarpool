@@ -20,17 +20,19 @@
  * depends on React Query's own timing - its observer subscribes in a passive
  * effect, and whether that runs before or after React's corrective re-render
  * is a fact about React, not about this repo. So `useQuery` here is the real
- * one, keyed and fetched through a spy `queryFn`, which is what tRPC's
- * `useQuery` reduces to anyway. The counts below are therefore measurements
- * rather than restatements of the mock.
+ * one, handed the options `useTRPC()` builds with only the `queryFn` swapped
+ * for a spy - `trpcHarness` does that against tRPC's real options proxy. The
+ * counts below are therefore measurements rather than restatements of the
+ * mock.
  */
 
-import { render } from "@testing-library/react";
+import { render, renderHook, waitFor } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { hydrateRoot } from "react-dom/client";
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import useProfileImage from "./useProfileImage";
+import useProfileImage, { useInvalidateProfileImage } from "./useProfileImage";
+import { trpcSpies } from "../testing/trpcHarness";
 import useIsMobile from "./useIsMobile";
 import {
   DESKTOP_WIDTH,
@@ -39,30 +41,22 @@ import {
   setViewportWidth,
 } from "../testing/viewport";
 
-const queryFn = jest.fn(async () => ({ url: "https://s3/avatar.png" }));
-
 /**
- * `trpc.user.getPresignedDownloadUrl.useQuery`, as the React Query call it
- * compiles down to. The `options` spread is what carries `enabled` through, so
- * a fix that failed to pass it would show up as a fetch that still happens.
+ * `useTRPC().user.getPresignedDownloadUrl.queryOptions`, built by the real
+ * options proxy, so `enabled` reaches React Query exactly as it does in the
+ * app: a fix that failed to pass it would show up as a fetch that still
+ * happens.
  */
-jest.mock("./trpc", () => {
-  const reactQuery = jest.requireActual("@tanstack/react-query");
-  return {
-    trpc: {
-      user: {
-        getPresignedDownloadUrl: {
-          useQuery: (input: { userId?: string }, options: object) =>
-            reactQuery.useQuery({
-              queryKey: ["getPresignedDownloadUrl", input],
-              queryFn: () => queryFn(),
-              ...options,
-            }),
-        },
-      },
+jest.mock("./trpc", () =>
+  require("../testing/trpcHarness").buildTrpcMock({
+    "user.getPresignedDownloadUrl": {
+      query: async () => ({ url: "https://s3/avatar.png" }),
     },
-  };
-});
+  }),
+);
+
+/** What React Query actually ran - see `ProcedureSpies.queryFn`. */
+const queryFn = trpcSpies("user.getPresignedDownloadUrl").queryFn;
 
 restoreViewportAfterEach();
 
@@ -271,5 +265,47 @@ describe("useProfileImage on a fresh client mount", () => {
      * here.
      */
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useInvalidateProfileImage", () => {
+  it("refetches the signed-in user's URL and nobody else's", async () => {
+    // The key has to be the one `useProfileImage()` builds with no argument,
+    // `{ userId: undefined }`. Invalidating the whole procedure would also
+    // refetch every other avatar on screen - fifty URLs on the explore page,
+    // after one person changed their own picture.
+    setViewportWidth(DESKTOP_WIDTH);
+    queryFn.mockClear();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { result } = renderHook(
+      () => ({
+        me: useProfileImage(),
+        other: useProfileImage("other-user"),
+        invalidate: useInvalidateProfileImage(),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.me.isLoading).toBe(false));
+    await waitFor(() => expect(result.current.other.isLoading).toBe(false));
+
+    const fetchedFor = () =>
+      queryFn.mock.calls.map(
+        ([input]) => (input as { userId?: string }).userId,
+      );
+    expect(fetchedFor().sort()).toEqual(["other-user", undefined].sort());
+
+    queryFn.mockClear();
+    await act(async () => {
+      await result.current.invalidate();
+    });
+
+    expect(fetchedFor()).toEqual([undefined]);
   });
 });

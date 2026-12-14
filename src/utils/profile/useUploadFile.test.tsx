@@ -39,14 +39,11 @@ jest.mock("../trpc", () =>
     // documentation covers the rule.
     "user.getPresignedUrl": { query: () => ({ url: nextSignedUrl() }) },
     "user.recordProfilePictureUpload": { mutation: () => record("record") },
-    // Declared for two reasons. `useInvalidateProfileImage` reaches for this
-    // path's `invalidate`, and absent from the spec `useUtils()` has no such
-    // branch, so the hook dies on a TypeError long before the PUT. And the
-    // ordering case needs the call recorded - which has to happen here rather
-    // than through `mockImplementation` in a test body, because the harness
-    // re-installs this implementation on every `useUtils()` call and would
-    // overwrite anything a test set before rendering.
-    "user.getPresignedDownloadUrl": { invalidate: () => record("invalidate") },
+    // `user.getPresignedDownloadUrl` is deliberately absent. Since SCRUM-854
+    // `useInvalidateProfileImage` invalidates through TanStack's own
+    // `useQueryClient()` rather than `useUtils()`, so the harness never sees
+    // it; the ordering case records it off the `QueryClient` instead - see
+    // `beforeEach`.
   }),
 );
 
@@ -110,6 +107,23 @@ beforeEach(() => {
       mutations: { retry: false },
     },
   });
+
+  // The invalidation `useInvalidateProfileImage` sends, recorded on the way
+  // through to the real method. Matched on the procedure, so the ordering case
+  // counts this invalidation and no other.
+  const invalidateQueries = queryClient.invalidateQueries.bind(queryClient);
+  jest
+    .spyOn(queryClient, "invalidateQueries")
+    .mockImplementation((filters, options) => {
+      const [path] = (filters?.queryKey ?? []) as unknown[];
+      if (
+        Array.isArray(path) &&
+        path.join(".") === "user.getPresignedDownloadUrl"
+      ) {
+        record("invalidate");
+      }
+      return invalidateQueries(filters, options);
+    });
 });
 
 afterEach(() => {

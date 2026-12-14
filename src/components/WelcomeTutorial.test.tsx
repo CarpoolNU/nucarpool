@@ -145,16 +145,15 @@ jest.mock("react-toastify/unstyled", () =>
  * `update`, the ref reset - is exercised rather than skipped. And
  * `mutationFn` counts mutations the client actually *ran*.
  *
- * `user.me` is declared with no hooks because the component never queries it.
- * It is here for `useUtils`, which mirrors the spec's paths: `onSuccess` reaches
- * `utils.user.me.invalidate`, and a path the spec omits is absent from
- * `useUtils` too. Its `invalidate` stays a recording no-op, which is the
- * harness's default - reaching the live cache would refetch mid-assertion.
+ * `user.me` is not declared. `onSuccess` invalidates it through TanStack's own
+ * `useQueryClient()` and `trpc.user.me.pathFilter()`, which the harness hands
+ * to tRPC's real options proxy without consulting the spec - and that
+ * invalidation is real, but nothing in this file mounts `user.me`, so it
+ * reaches no query and refetches nothing mid-assertion.
  */
 jest.mock("../utils/trpc", () =>
   require("../testing/trpcHarness").buildTrpcMock({
     "user.completeTutorial": { mutation: async () => undefined },
-    "user.me": {},
   }),
 );
 
@@ -208,10 +207,9 @@ const currentDriver = () =>
 const Harness: React.FC<{ tick: number }> = () => <WelcomeTutorial />;
 
 /**
- * The provider the real `useMutation` and the harness's `useUtils` both need -
- * `useUtils` calls `useQueryClient()` unconditionally, as tRPC's own does, so a
- * component reaching for utils outside a provider fails here the way it would
- * in the app.
+ * The provider the real `useMutation`, `useQueryClient()` and the harness's
+ * `useTRPC()` all need - each throws outside one, as the real hooks do, so a
+ * component rendered without one fails here the way it would in the app.
  *
  * One client per *test*, created fresh so a mutation left in flight by one
  * cannot be observed by the next, and **stable across a `rerender`**. Both
