@@ -1,3 +1,5 @@
+import { withoutInvisible } from "../../shared/text";
+
 /**
  * The duplicate-content guard's rule (spec §8.3, SCRUM-785): identical content
  * from the same author within a short window is refused.
@@ -48,9 +50,19 @@ export const duplicateWindowStart = (now: Date): Date =>
  * The stored text is already trimmed by `requireBoundedText`, but this folds
  * whitespace anyway so that the rule does not depend on what the write path
  * happened to do.
+ *
+ * **Invisible characters are dropped before the fold (SCRUM-864).** They are
+ * the fourth free way to make a copy look new: one zero-width space appended
+ * to a post made it a different string and walked it past this guard, though
+ * it read identically. NFKC does not remove them, and `\s` does not match
+ * them. They are dropped rather than folded to a space, because they occupy
+ * no space in the rendered text.
  */
 const fingerprint = (text: string): string =>
-  text.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+  withoutInvisible(text.normalize("NFKC"))
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
 
 /** Whether `candidate` is a copy of any of `recent`. */
 export const isDuplicateContent = (

@@ -670,6 +670,20 @@ describe("ModerationService.review", () => {
     expect(second!.reviewNote).toBeNull();
   });
 
+  it("stores a note of only invisible characters as none (SCRUM-864)", async () => {
+    const { service, reports, file } = await build();
+    await file(R2.userId, AT("2026-10-01T00:00:00.000Z"));
+    const [first] = reports.rows;
+
+    await service.review(MODERATOR, {
+      reportId: first!.id,
+      action: "DISMISS",
+      note: "\u200B\u2060",
+    });
+
+    expect(first!.reviewNote).toBeNull();
+  });
+
   it("refuses a second review of the same report", async () => {
     const { service, reportId } = await build();
 

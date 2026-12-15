@@ -13,7 +13,7 @@ import {
 } from "../shared/errors";
 import { decodeCursor, encodeCursor } from "../shared/cursor";
 import { clampPageSize } from "../shared/paging";
-import { requireBoundedText } from "../shared/text";
+import { hasVisibleText, requireBoundedText } from "../shared/text";
 import { shouldAutoHide } from "./domain/autoHide";
 import {
   REPORT_MESSAGE_MAX_LENGTH,
@@ -149,9 +149,14 @@ export class ReportService {
    * A report message is optional, so a blank one is no message rather than an
    * error: `requireBoundedText` refuses empty text, which is right for a post
    * title and wrong for a dialog the reporter left empty on purpose.
+   *
+   * **Blank means nothing visible**, as `requireBoundedText` judges it
+   * (SCRUM-864). A message of zero-width spaces is no message, and is not
+   * stored, rather than a "can't be empty" refusal on a field nobody had to
+   * fill in.
    */
   private boundMessage(raw: string | undefined): string | null {
-    if (raw === undefined || raw.trim().length === 0) {
+    if (raw === undefined || !hasVisibleText(raw)) {
       return null;
     }
     return requireBoundedText("Message", raw, REPORT_MESSAGE_MAX_LENGTH);
@@ -673,7 +678,7 @@ export class ModerationService {
 
   /** A note is optional, so a blank one is no note, as with a report message. */
   private boundNote(raw: string | undefined): string | null {
-    if (raw === undefined || raw.trim().length === 0) {
+    if (raw === undefined || !hasVisibleText(raw)) {
       return null;
     }
     return requireBoundedText("Note", raw, REVIEW_NOTE_MAX_LENGTH);
