@@ -22,6 +22,7 @@ import { FakeReportRepository } from "../../community/testing/fakeReportReposito
 import { FakeReviewTransactions } from "../../community/testing/fakeReviewTransactions";
 import type { Context } from "../context";
 import { communityRouter } from "./index";
+import { sendInfiniteQueryPages } from "../../../testing/infiniteQueryWire";
 
 /**
  * What the moderation queue puts on the wire.
@@ -175,6 +176,7 @@ const build = async () => {
 
   return {
     caller: communityRouter.createCaller(ctx),
+    ctx,
     reports,
     posts,
     comments,
@@ -348,5 +350,63 @@ describe("moderation.thread on the wire", () => {
     for (const forbidden of FORBIDDEN_VALUES) {
       expect(strings).not.toContain(forbidden);
     }
+  });
+});
+
+/**
+ * The other direction: what the client sends for the queue (SCRUM-857).
+ *
+ * `CommunityModeration` reads the queue as an infinite query, and
+ * `@trpc/tanstack-react-query` merges `cursor` and `direction` into the input
+ * the component wrote. This schema is a plain `z.object`, which strips the
+ * `direction` it does not declare, so unlike `getReports` it does not need to
+ * name it. That holds only while the schema is not `.strict()`, and this is
+ * what fails if it becomes so. See `infiniteQueryWire.ts` for why the input has
+ * to come from the integration rather than from the test.
+ */
+describe("moderation.queue's input on the wire", () => {
+  it("accepts both pages @trpc/tanstack-react-query sends for CommunityModeration's call", async () => {
+    const { ctx, reports } = await build();
+    // One past the default page of 20, so a second page exists.
+    for (let index = 0; index < 20; index++) {
+      await reports.upsert({
+        reporterId: REPORTER.userId,
+        reportedUserId: AUTHOR.userId,
+        targetType: "POST",
+        targetId: `post-extra-${index}`,
+        reason: "SPAM",
+        message: null,
+        contentSnapshot: "snapshot",
+        dateCreated: new Date(Date.UTC(2026, 1, 2, 0, index)),
+      });
+    }
+
+    const { sent, data } = await sendInfiniteQueryPages({
+      router: communityRouter,
+      ctx,
+      build: (trpc) =>
+        trpc.moderation.queue.infiniteQueryOptions(
+          { status: "OPEN", urgentOnly: false },
+          { getNextPageParam: (last) => last.nextCursor ?? undefined },
+        ),
+      pages: 2,
+    });
+
+    const firstPage = data.pages[0] as { nextCursor: string | null };
+    expect(firstPage.nextCursor).toEqual(expect.any(String));
+    // The literal wire inputs: `direction` on both, `cursor` only on the
+    // second, as the integration builds them today.
+    expect(sent).toEqual([
+      { status: "OPEN", urgentOnly: false, direction: "forward" },
+      {
+        status: "OPEN",
+        urgentOnly: false,
+        cursor: firstPage.nextCursor,
+        direction: "forward",
+      },
+    ]);
+    const pages = data.pages as { reports: unknown[] }[];
+    expect(pages.map((page) => page.reports.length)).toEqual([20, 1]);
+    expect(reports.rows).toHaveLength(21);
   });
 });

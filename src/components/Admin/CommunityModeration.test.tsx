@@ -14,9 +14,11 @@ import {
  * The admin console's Community moderation queue (SCRUM-766), on a real React
  * Query client through `buildTrpcMock`.
  *
- * `invalidate` on the queue is wired to the live client rather than left as
- * the harness's inert spy, so "the queue is invalidated afterwards" is proven
- * by the queue's `queryFn` running again, not by a call being recorded.
+ * The component invalidates through TanStack's own `QueryClient`, which the
+ * harness does not intercept, so "the queue is invalidated afterwards" is
+ * proven by the queue's `queryFn` running again, not by a call being recorded.
+ * That also pins the filter: the queue is an infinite query, and a
+ * `queryFilter()` would carry `type: "query"` and never match it.
  */
 
 const queueFn = jest.fn();
@@ -32,16 +34,23 @@ jest.mock("../../utils/trpc", () =>
     "community.moderation.queue": {
       infiniteQuery: (input: unknown, context: unknown) =>
         queueFn(input, context),
-      invalidate: (queryClient: QueryClient) => queryClient.invalidateQueries(),
     },
     // `invalidate` is live, and scoped to this read alone, because
     // `HandleGate` awaits it before `onClaimed`. An inert spy would leave the
     // handle unread, and the page would never hold a handle and the old
     // FORBIDDEN together, which is the state the claim test inspects.
+    //
+    // **The key is tRPC's real one**, `[["community","profiles","me"]]`, which
+    // is what `HandleGate`'s classic `utils.community.profiles.me.invalidate()`
+    // builds in the app, and what this page's migrated `me` read caches under.
+    // The harness keeps the two shapes' keys apart, so naming its classic key
+    // here would reach nothing. The override goes when `HandleGate` moves.
     "community.profiles.me": {
       query: () => meFn(),
       invalidate: (queryClient: QueryClient) =>
-        queryClient.invalidateQueries({ queryKey: ["community.profiles.me"] }),
+        queryClient.invalidateQueries({
+          queryKey: [["community", "profiles", "me"]],
+        }),
     },
     "community.profiles.create": {
       mutation: (variables: unknown) => claimFn(variables),
@@ -247,9 +256,6 @@ describe("CommunityModeration", () => {
       note: "Not spam, a real question.",
     });
     await waitFor(() => expect(queueFn).toHaveBeenCalledTimes(3));
-    expect(
-      trpcSpies("community.moderation.queue").invalidate,
-    ).toHaveBeenCalledTimes(2);
   });
 
   it("says a CONFLICT in plain words, not the transport's message, and refetches", async () => {

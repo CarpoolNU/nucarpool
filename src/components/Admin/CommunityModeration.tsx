@@ -40,7 +40,13 @@
  */
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { communityQueryOptions } from "../../utils/community/queryOptions";
 import useIsHydrated from "../../utils/useIsHydrated";
 import { EmptyState, ErrorNote, ListFooter } from "../community/shell";
@@ -505,7 +511,8 @@ const CommunityModeration = () => {
   // Held for the reason `AdminAuditLog` gives: `/admin` is server-rendered,
   // and a phone's hydration pass can mount this for one discarded render.
   const isHydrated = useIsHydrated();
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<CommunityReportStatus>("OPEN");
   const [urgentOnly, setUrgentOnly] = useState(false);
   // What the last review came to. Page-level rather than on the card, because
@@ -524,37 +531,46 @@ const CommunityModeration = () => {
   // tabs. This one has "Try again" on the error state, and
   // `defaultQueryOptions` already treats `FORBIDDEN` — a non-moderator — as
   // final, so what is left to retry is the transient failure it exists for.
-  const queue = trpc.community.moderation.queue.useInfiniteQuery(
-    { status, urgentOnly },
-    {
-      enabled: isHydrated,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const queue = useInfiniteQuery(
+    trpc.community.moderation.queue.infiniteQueryOptions(
+      { status, urgentOnly },
+      {
+        enabled: isHydrated,
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
 
-  const review = trpc.community.moderation.review.useMutation({
-    onSuccess: (result) => {
-      setNotice(
-        result.status === "DISMISSED"
-          ? result.targetRestored
-            ? "Report dismissed. The content had been hidden automatically, and is visible again."
-            : "Report dismissed."
-          : result.targetHidden
-            ? "Hidden. Every other open report on it is resolved too."
-            : "Report resolved. The content was already hidden or gone.",
-      );
-      void utils.community.moderation.queue.invalidate();
-    },
-    onError: (error) => {
-      // **Plain, and not an error.** Someone else got there first, which on a
-      // shared queue is expected; the refetch is what drops the report.
-      if (error.data?.code === "CONFLICT") {
-        setNotice("Someone else reviewed this report.");
-        void utils.community.moderation.queue.invalidate();
-      }
-    },
-  });
+  // `pathFilter`, not `queryFilter`: the queue is an infinite query, and a
+  // `type: "query"` filter would never match it.
+  const invalidateQueue = () =>
+    queryClient.invalidateQueries(trpc.community.moderation.queue.pathFilter());
+
+  const review = useMutation(
+    trpc.community.moderation.review.mutationOptions({
+      onSuccess: (result) => {
+        setNotice(
+          result.status === "DISMISSED"
+            ? result.targetRestored
+              ? "Report dismissed. The content had been hidden automatically, and is visible again."
+              : "Report dismissed."
+            : result.targetHidden
+              ? "Hidden. Every other open report on it is resolved too."
+              : "Report resolved. The content was already hidden or gone.",
+        );
+        void invalidateQueue();
+      },
+      onError: (error) => {
+        // **Plain, and not an error.** Someone else got there first, which on
+        // a shared queue is expected; the refetch is what drops the report.
+        if (error.data?.code === "CONFLICT") {
+          setNotice("Someone else reviewed this report.");
+          void invalidateQueue();
+        }
+      },
+    }),
+  );
 
   /**
    * One mutation for every card, which is why `identityPanelState` exists:
@@ -565,7 +581,9 @@ const CommunityModeration = () => {
    * queue — the report is untouched — so refetching it would only throw the
    * answer away.
    */
-  const identify = trpc.community.moderation.identify.useMutation();
+  const identify = useMutation(
+    trpc.community.moderation.identify.mutationOptions(),
+  );
 
   /**
    * Suspend and lift (SCRUM-844): two procedures, so two mutations, and only
@@ -583,12 +601,16 @@ const CommunityModeration = () => {
   >(() => new Map());
   const remember = (result: SuspensionResult) =>
     setSuspensions((previous) => new Map(previous).set(result.handle, result));
-  const suspend = trpc.community.moderation.suspend.useMutation({
-    onSuccess: remember,
-  });
-  const unsuspend = trpc.community.moderation.unsuspend.useMutation({
-    onSuccess: remember,
-  });
+  const suspend = useMutation(
+    trpc.community.moderation.suspend.mutationOptions({
+      onSuccess: remember,
+    }),
+  );
+  const unsuspend = useMutation(
+    trpc.community.moderation.unsuspend.mutationOptions({
+      onSuccess: remember,
+    }),
+  );
   const suspensionBusy = suspend.isPending || unsuspend.isPending;
   const lastSuspension =
     suspend.status !== "idle"
@@ -681,9 +703,11 @@ const CommunityModeration = () => {
    * refetch open to keep it that way.
    */
   const forbidden = queue.error?.data?.code === "FORBIDDEN";
-  const me = trpc.community.profiles.me.useQuery(undefined, {
-    enabled: isHydrated && forbidden,
-  });
+  const me = useQuery(
+    trpc.community.profiles.me.queryOptions(undefined, {
+      enabled: isHydrated && forbidden,
+    }),
+  );
   const viewerHandle: ViewerHandle =
     me.data === null
       ? "none"

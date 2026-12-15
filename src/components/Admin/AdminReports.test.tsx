@@ -12,13 +12,11 @@ import AdminReports from "./AdminReports";
 const reportsQueryFn = jest.fn();
 const usersQueryFn = jest.fn();
 const resolveReportMutationFn = jest.fn();
-const invalidateReports = jest.fn();
 
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.admin.getReports": {
       infiniteQuery: (input: unknown) => reportsQueryFn(input),
-      invalidate: () => invalidateReports(),
     },
     "user.admin.getAllUsers": { query: () => usersQueryFn() },
     "user.admin.resolveReport": {
@@ -72,7 +70,6 @@ beforeEach(() => {
   reportsQueryFn.mockReset();
   usersQueryFn.mockReset();
   resolveReportMutationFn.mockReset();
-  invalidateReports.mockReset();
 });
 
 describe("AdminReports", () => {
@@ -221,8 +218,17 @@ describe("AdminReports", () => {
     });
   });
 
+  /**
+   * The refresh is asserted as a second real fetch whose answer reaches the
+   * screen. The invalidation goes through TanStack's own `QueryClient`, which
+   * the harness does not intercept, so this fails if it stops matching the
+   * queue: a `queryFilter()` carries `type: "query"` and never matches an
+   * infinite query.
+   */
   it("resolves an OPEN report as Reviewed and refreshes the queue", async () => {
-    reportsQueryFn.mockResolvedValue(page([report()]));
+    reportsQueryFn
+      .mockResolvedValueOnce(page([report()]))
+      .mockResolvedValue(page([]));
     usersQueryFn.mockResolvedValue(USERS);
     resolveReportMutationFn.mockResolvedValue({
       id: "report-1",
@@ -241,9 +247,8 @@ describe("AdminReports", () => {
         status: "REVIEWED",
       });
     });
-    await waitFor(() => {
-      expect(invalidateReports).toHaveBeenCalled();
-    });
+    expect(await screen.findByText("No reports yet.")).toBeInTheDocument();
+    expect(reportsQueryFn).toHaveBeenCalledTimes(2);
   });
 
   it("dismisses an OPEN report", async () => {

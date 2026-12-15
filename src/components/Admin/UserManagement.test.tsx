@@ -46,6 +46,7 @@
  */
 
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { hydrateRoot, type Root } from "react-dom/client";
 import { act } from "react";
@@ -68,16 +69,19 @@ import { trpcSpies, resetTrpcSpies } from "../../testing/trpcHarness";
  * `enabled` through - so a fix that computed the gate but failed to pass it
  * shows up here as a fetch that still happens.
  *
- * `updateUserPermission` and `setUserToViewer` are inert and `useUtils` comes
- * from the harness: the component calls all three during render and none of
- * them is the subject. `setUserToViewer`'s own decision about when it may be
- * offered is tested as a function, in `viewerAction.test.ts`.
+ * Both writes are real, for the one block that checks the list is re-read
+ * after each; nothing else fires them. `setUserToViewer`'s own decision about
+ * when it may be offered is tested as a function, in `viewerAction.test.ts`.
  */
 jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "user.admin.getAllUsers": { query: () => behaviour() },
-    "user.admin.updateUserPermission": { inertMutation: true },
-    "user.admin.setUserToViewer": { inertMutation: true },
+    "user.admin.updateUserPermission": {
+      mutation: (variables: unknown) => updateUserPermissionFn(variables),
+    },
+    "user.admin.setUserToViewer": {
+      mutation: (variables: unknown) => setUserToViewerFn(variables),
+    },
   }),
 );
 
@@ -89,6 +93,10 @@ const queryFn = () => trpcSpies("user.admin.getAllUsers").queryFn;
  * list the hydration block below wants; the failure block overrides it.
  */
 let behaviour: () => Promise<unknown[]> = async () => [];
+
+/** The two writes, for the block that fires them. */
+const setUserToViewerFn = jest.fn();
+const updateUserPermissionFn = jest.fn();
 
 restoreViewportAfterEach();
 
@@ -116,6 +124,8 @@ beforeEach(() => {
   setViewportWidth(DESKTOP_WIDTH);
   resetTrpcSpies();
   behaviour = async () => [];
+  setUserToViewerFn.mockReset();
+  updateUserPermissionFn.mockReset();
 });
 
 /**
@@ -335,5 +345,96 @@ describe("UserManagement when getAllUsers fails", () => {
 
     expect(spinner()).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * A write re-reads the list, because the selected row's own role decides
+ * whether "Set to Viewer" stays on offer, and a stale list would keep offering
+ * an action the server now refuses.
+ *
+ * Not covered before SCRUM-857: both writes were inert here. The re-read goes
+ * through TanStack's own `QueryClient`, which the harness does not intercept,
+ * so it is counted as a second real `getAllUsers` fetch.
+ */
+describe("UserManagement after a write", () => {
+  /*
+   * antd's `Select` needs two things jsdom does not provide to open its list.
+   * It schedules the open through `MessageChannel`, of which it uses only
+   * "post a message, run `onmessage` on a later macrotask", which `setTimeout`
+   * gives. It measures the popup through `ResizeObserver`, which nothing here
+   * needs to fire. Scoped to this block, the only one that opens a `Select`.
+   */
+  const realMessageChannel = globalThis.MessageChannel;
+  const realResizeObserver = globalThis.ResizeObserver;
+  beforeAll(() => {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    globalThis.MessageChannel = class {
+      port1: { onmessage: ((event: unknown) => void) | null } = {
+        onmessage: null,
+      };
+      port2 = {
+        postMessage: () => {
+          setTimeout(() => this.port1.onmessage?.({ data: null }), 0);
+        },
+      };
+    } as unknown as typeof MessageChannel;
+  });
+  afterAll(() => {
+    globalThis.MessageChannel = realMessageChannel;
+    globalThis.ResizeObserver = realResizeObserver;
+  });
+
+  it("re-reads getAllUsers once setUserToViewer succeeds", async () => {
+    behaviour = async () => [
+      {
+        ...ADMIN_USER,
+        carpoolSearches: [{ role: "RIDER", carpoolId: null }],
+      },
+    ];
+    setUserToViewerFn.mockResolvedValue({ id: ADMIN_USER.id });
+    const user = userEvent.setup();
+
+    renderTab();
+    await screen.findByText("Permissions Management");
+    expect(queryFn()).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getAllByRole("combobox")[0]);
+    await user.click(await screen.findByTitle(ADMIN_USER.email));
+    await user.click(screen.getByRole("button", { name: "Set to Viewer" }));
+
+    await waitFor(() =>
+      expect(setUserToViewerFn).toHaveBeenCalledWith({ userId: ADMIN_USER.id }),
+    );
+    await waitFor(() => expect(queryFn()).toHaveBeenCalledTimes(2));
+  });
+
+  it("re-reads getAllUsers once updateUserPermission succeeds", async () => {
+    behaviour = async () => [{ ...ADMIN_USER, carpoolSearches: [] }];
+    updateUserPermissionFn.mockResolvedValue({ id: ADMIN_USER.id });
+    const user = userEvent.setup();
+
+    renderTab();
+    await screen.findByText("Permissions Management");
+    expect(queryFn()).toHaveBeenCalledTimes(1);
+
+    const [userPicker, permissionPicker] = screen.getAllByRole("combobox");
+    await user.click(userPicker);
+    await user.click(await screen.findByTitle(ADMIN_USER.email));
+    await user.click(permissionPicker);
+    await user.click(await screen.findByTitle("admin"));
+    await user.click(screen.getByRole("button", { name: "Update Permission" }));
+
+    await waitFor(() =>
+      expect(updateUserPermissionFn).toHaveBeenCalledWith({
+        userId: ADMIN_USER.id,
+        permission: "ADMIN",
+      }),
+    );
+    await waitFor(() => expect(queryFn()).toHaveBeenCalledTimes(2));
   });
 });

@@ -8,6 +8,7 @@ import {
   DASHBOARD_WINDOW_SPAN_MESSAGE,
 } from "./admin";
 import { MAX_DASHBOARD_WEEKS } from "../../adminDataUtils";
+import { sendInfiniteQueryPages } from "../../../testing/infiniteQueryWire";
 
 /**
  * What the admin dashboard router asks the database for.
@@ -147,7 +148,7 @@ const callerFor = (
     sesClient: { send: jest.fn() },
   } as unknown as Context;
 
-  return { caller: appRouter.createCaller(ctx), prisma };
+  return { caller: appRouter.createCaller(ctx), prisma, ctx };
 };
 
 /** Every argument object the mock was ever called with, across all delegates. */
@@ -1150,6 +1151,49 @@ describe("getAuditLog", () => {
     ).resolves.toEqual({ entries: [], nextCursor: null });
   });
 
+  /**
+   * The same, with the input built by `@trpc/tanstack-react-query` itself
+   * rather than written here (SCRUM-857). `AdminAuditLog` opens with no action
+   * filter, so this is its first call as written. See `infiniteQueryWire.ts`
+   * for why the input has to come from the integration.
+   */
+  it("accepts both pages @trpc/tanstack-react-query sends for AdminAuditLog's call", async () => {
+    const { prisma } = callerFor();
+    const entry = (index: number) => ({
+      id: `log-${index}`,
+      actorId: "moderator-1",
+      action: "community.moderation.queue",
+      targetId: "OPEN",
+      metadata: null,
+      dateCreated: new Date(),
+    });
+    prisma.adminAuditLog.findMany
+      .mockResolvedValueOnce(Array.from({ length: 501 }, (_, i) => entry(i)))
+      .mockResolvedValueOnce([entry(501)]);
+
+    const { sent, data } = await sendInfiniteQueryPages({
+      router: appRouter,
+      ctx: callerFor(adminSession(), prisma).ctx,
+      build: (trpc) =>
+        trpc.user.admin.getAuditLog.infiniteQueryOptions(
+          { action: undefined },
+          { getNextPageParam: (lastPage) => lastPage.nextCursor },
+        ),
+      pages: 2,
+    });
+
+    // The literal wire inputs: `direction` on both, `cursor` only on the
+    // second, as the integration builds them today.
+    expect(sent).toEqual([
+      { direction: "forward" },
+      { cursor: "log-499", direction: "forward" },
+    ]);
+    expect(data.pages).toHaveLength(2);
+    expect(prisma.adminAuditLog.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: { id: "log-499" }, skip: 1 }),
+    );
+  });
+
   it("returns the page without its probe row, and the last id as the cursor", async () => {
     const { caller, prisma } = callerFor();
     prisma.adminAuditLog.findMany.mockResolvedValue(
@@ -1390,6 +1434,56 @@ describe("getReports", () => {
       expect.objectContaining({ cursor: { id: "report-1" }, skip: 1 }),
     );
   });
+
+  /**
+   * The two cases above, with the input built by `@trpc/tanstack-react-query`
+   * itself rather than written here (SCRUM-857), for `AdminReports`' call as
+   * the component makes it. See `infiniteQueryWire.ts` for why the input has
+   * to come from the integration. Both the default filter and "All", which
+   * sends `status: null`.
+   */
+  it.each([["OPEN" as const], [null]])(
+    "accepts both pages @trpc/tanstack-react-query sends for AdminReports' call (status %s)",
+    async (status) => {
+      const { prisma } = callerFor();
+      const row = (index: number) => ({
+        id: `report-${index}`,
+        reporterId: "user-1",
+        reportedUserId: "user-2",
+        reason: "HARASSMENT",
+        message: null,
+        requestId: null,
+        conversationSnapshot: null,
+        status: "OPEN",
+        dateCreated: new Date(2026, 8, 1),
+      });
+      prisma.report.findMany
+        .mockResolvedValueOnce(Array.from({ length: 501 }, (_, i) => row(i)))
+        .mockResolvedValueOnce([row(501)]);
+
+      const { sent, data } = await sendInfiniteQueryPages({
+        router: appRouter,
+        ctx: callerFor(adminSession(), prisma).ctx,
+        build: (trpc) =>
+          trpc.user.admin.getReports.infiniteQueryOptions(
+            { status },
+            { getNextPageParam: (lastPage) => lastPage.nextCursor },
+          ),
+        pages: 2,
+      });
+
+      // The literal wire inputs: `direction` on both, `cursor` only on the
+      // second, as the integration builds them today.
+      expect(sent).toEqual([
+        { status, direction: "forward" },
+        { status, cursor: "report-499", direction: "forward" },
+      ]);
+      expect(data.pages).toHaveLength(2);
+      expect(prisma.report.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: { id: "report-499" }, skip: 1 }),
+      );
+    },
+  );
 
   it("never reads the message table, only the copy the report kept", async () => {
     const { caller, prisma } = callerFor();

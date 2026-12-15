@@ -2,7 +2,13 @@ import { useState } from "react";
 import { format } from "date-fns";
 import { ReportStatus } from "@prisma/client";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import Spinner from "../Spinner";
 import { QueryError } from "../QueryError";
 import {
@@ -66,25 +72,34 @@ const AdminReports = () => {
 
   const [status, setStatus] = useState<ReportStatus | null>(ReportStatus.OPEN);
 
-  const utils = trpc.useUtils();
-  const reportsQuery = trpc.user.admin.getReports.useInfiniteQuery(
-    { status },
-    {
-      enabled: isHydrated,
-      getNextPageParam: (lastPage) => lastPage.nextCursor,
-    },
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const reportsQuery = useInfiniteQuery(
+    trpc.user.admin.getReports.infiniteQueryOptions(
+      { status },
+      {
+        enabled: isHydrated,
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
+      },
+    ),
   );
-  const usersQuery = trpc.user.admin.getAllUsers.useQuery(undefined, {
-    enabled: isHydrated,
-  });
-  const resolveReport = trpc.user.admin.resolveReport.useMutation({
-    onSuccess: () => {
-      utils.user.admin.getReports.invalidate();
-    },
-    onError: (error) => {
-      toast.error(`Failed to resolve report: ${error.message}`);
-    },
-  });
+  const usersQuery = useQuery(
+    trpc.user.admin.getAllUsers.queryOptions(undefined, {
+      enabled: isHydrated,
+    }),
+  );
+  const resolveReport = useMutation(
+    trpc.user.admin.resolveReport.mutationOptions({
+      onSuccess: () => {
+        // `pathFilter`, not `queryFilter`: the queue is an infinite query,
+        // and a `type: "query"` filter would never match it.
+        queryClient.invalidateQueries(trpc.user.admin.getReports.pathFilter());
+      },
+      onError: (error) => {
+        toast.error(`Failed to resolve report: ${error.message}`);
+      },
+    }),
+  );
 
   const state = isHydrated
     ? combineQueryStates(toQueryState(reportsQuery), toQueryState(usersQuery))
