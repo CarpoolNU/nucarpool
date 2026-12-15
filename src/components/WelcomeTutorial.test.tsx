@@ -61,7 +61,11 @@ import {
   detentHeightPx,
   type SheetDetent,
 } from "../utils/explore/sheetDetents";
+import { COMMUNITY_COMING_SOON_MESSAGE } from "../utils/community/comingSoon";
 import WelcomeTutorial, {
+  COMMUNITY_STEP_COMING_SOON_DESCRIPTION,
+  COMMUNITY_STEP_DESCRIPTION,
+  COMMUNITY_STEP_TITLE,
   MOBILE_STEP_DETENTS,
   SAFETY_STEP_DESCRIPTION,
   SAFETY_STEP_TITLE,
@@ -132,6 +136,39 @@ jest.mock("../utils/useIsMobile", () => ({
 jest.mock("react-toastify/unstyled", () =>
   require("../testing/toastStub").buildToastMock(),
 );
+
+/**
+ * `NEXT_PUBLIC_COMMUNITY_ENABLED` as a getter over state held in the factory,
+ * so the Community step's tests can run under both values. Every other field
+ * keeps its real value. `Header.community.test.tsx` explains why the getter
+ * goes in through `Object.defineProperty` rather than an object literal after
+ * a spread.
+ *
+ * Off by default, which is also the real default. Every suite but the
+ * Community one runs with the flag off, as it did before this mock existed.
+ */
+jest.mock("../utils/env/browser", () => {
+  const actual = jest.requireActual("../utils/env/browser");
+  let enabled = false;
+  const browserEnv = { ...actual.browserEnv };
+  Object.defineProperty(browserEnv, "NEXT_PUBLIC_COMMUNITY_ENABLED", {
+    get: () => enabled,
+  });
+  return {
+    ...actual,
+    browserEnv,
+    __setCommunityEnabled: (value: boolean) => {
+      enabled = value;
+    },
+  };
+});
+
+const setCommunityEnabled = (value: boolean) =>
+  (
+    jest.requireMock("../utils/env/browser") as {
+      __setCommunityEnabled: (value: boolean) => void;
+    }
+  ).__setCommunityEnabled(value);
 
 /**
  * `completeTutorial` is React Query's **real** `useMutation`, through
@@ -643,6 +680,108 @@ describe.each([
     expect(safetyStep().popover.description.toLowerCase()).not.toContain(
       "driver",
     );
+  });
+});
+
+/**
+ * The Community step (SCRUM-861).
+ *
+ * The Header shows the Community entry whether the flag is on or off, so the
+ * step is present under both values. Only its description changes. Each
+ * platform runs under both values, because the flag is compiled into the
+ * bundle and a deployment only ever sees one of them.
+ *
+ * Its position is asserted relative to the terminal step rather than as a
+ * fixed index, so this suite does not become a second copy of the step
+ * order. `MOBILE_STEP_DETENTS`'s own suite above already pins the indices
+ * that matter.
+ */
+describe.each([
+  ["desktop", false, '[data-testid="community-desktop"]'],
+  ["mobile", true, '[data-testid="community-sidebar"]'],
+])("WelcomeTutorial Community step on %s", (_platform, isMobile, anchor) => {
+  beforeEach(() => {
+    configure({ reactStrictMode: false });
+    mockedUseIsMobile.mockReturnValue(isMobile);
+  });
+
+  afterEach(() => {
+    configure({ reactStrictMode: true });
+    setCommunityEnabled(false);
+  });
+
+  const tourSteps = () => {
+    renderHarness();
+    return currentDriver().config.steps as any[];
+  };
+
+  describe.each([
+    ["on", true],
+    ["off", false],
+  ])("with the Community flag %s", (_state, enabled) => {
+    beforeEach(() => {
+      setCommunityEnabled(enabled);
+    });
+
+    it("is in the tour exactly once, immediately before the terminal step", () => {
+      const steps = tourSteps();
+      const indices = steps
+        .map((step, index) =>
+          step.popover.title === COMMUNITY_STEP_TITLE ? index : -1,
+        )
+        .filter((index) => index >= 0);
+
+      expect(indices).toEqual([steps.length - 2]);
+    });
+
+    it("anchors to the Community entry in the navigation", () => {
+      const step = tourSteps().find(
+        (s) => s.popover.title === COMMUNITY_STEP_TITLE,
+      );
+
+      expect(step.element).toBe(anchor);
+    });
+
+    it("drives no sheet detent, since the navigation sits outside the sheet", () => {
+      const step = tourSteps().find(
+        (s) => s.popover.title === COMMUNITY_STEP_TITLE,
+      );
+
+      expect(step.onHighlightStarted).toBeUndefined();
+    });
+
+    it("makes no claim about what a handle hides, which SCRUM-749 is reviewing", () => {
+      const description = tourSteps().find(
+        (s) => s.popover.title === COMMUNITY_STEP_TITLE,
+      ).popover.description;
+
+      expect(description).not.toMatch(/anonym|pseudonym|real name|private/i);
+    });
+  });
+
+  it("with the flag on, describes Community and the handle it asks for", () => {
+    setCommunityEnabled(true);
+    const { title, description } = tourSteps().find(
+      (s) => s.popover.title === COMMUNITY_STEP_TITLE,
+    ).popover;
+
+    expect(title).toMatch(/Community/);
+    expect(description).toBe(COMMUNITY_STEP_DESCRIPTION);
+    expect(description).toMatch(/discussion board/i);
+    expect(description).toMatch(/handle/i);
+    expect(description).not.toContain(COMMUNITY_COMING_SOON_MESSAGE);
+  });
+
+  it("with the flag off, says Community is coming soon, in the toast's own words", () => {
+    setCommunityEnabled(false);
+    const description = tourSteps().find(
+      (s) => s.popover.title === COMMUNITY_STEP_TITLE,
+    ).popover.description;
+
+    expect(description).toBe(COMMUNITY_STEP_COMING_SOON_DESCRIPTION);
+    expect(description).toContain(COMMUNITY_COMING_SOON_MESSAGE);
+    // Nobody can pick a handle yet, so the off-state copy must not ask for one.
+    expect(description).not.toMatch(/handle/i);
   });
 });
 

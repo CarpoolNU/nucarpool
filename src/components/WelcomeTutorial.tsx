@@ -9,6 +9,8 @@ import { driver, type Driver, type DriveStep } from "driver.js";
 import "driver.js/dist/driver.css";
 import useIsMobile from "../utils/useIsMobile";
 import type { SheetDetent } from "../utils/explore/sheetDetents";
+import { browserEnv } from "../utils/env/browser";
+import { COMMUNITY_COMING_SOON_MESSAGE } from "../utils/community/comingSoon";
 
 /**
  * What the mobile tour forces the explore sheet to while highlighting three of
@@ -53,6 +55,28 @@ export const MOBILE_STEP_DETENTS: Partial<Record<number, SheetDetent>> = {
 export const SAFETY_STEP_TITLE = "If someone makes you uncomfortable";
 export const SAFETY_STEP_DESCRIPTION =
   "Every card and conversation has a menu holding Report and Block. A report goes to the admins only, and the other person is never told. A block hides the two of you from each other, and you can undo it from your profile.";
+
+/**
+ * The Community step's copy, shared by both variants for the reason the safety
+ * step's is (SCRUM-861).
+ *
+ * **Which description is shown follows `NEXT_PUBLIC_COMMUNITY_ENABLED`.** The
+ * Header shows the Community entry whether or not the flag is on, so the tour
+ * points at it either way. With the flag off, clicking the entry only shows
+ * `COMMUNITY_COMING_SOON_MESSAGE` (`comingSoon.ts`). The off-state copy ends in
+ * that same sentence, so the tour and the toast say the same thing.
+ *
+ * The on-state copy names the handle requirement and nothing more about the
+ * handle. `handleGate.tsx` is where a user is told what a handle does and does
+ * not hide, and that wording is under review (SCRUM-749), so this step must
+ * not make a privacy claim of its own. That the handle cannot be changed is
+ * stated there too, and is not a privacy claim. "Post, reply or vote" are
+ * three of the actions the gate guards, not the whole list.
+ */
+export const COMMUNITY_STEP_TITLE = "This is Community";
+export const COMMUNITY_STEP_DESCRIPTION =
+  "A discussion board for co-op students. Before you post, reply or vote, you'll pick a handle to go by here, and it can't be changed later.";
+export const COMMUNITY_STEP_COMING_SOON_DESCRIPTION = `A discussion board for co-op students. ${COMMUNITY_COMING_SOON_MESSAGE}`;
 
 interface WelcomeTutorialProps {
   onComplete?: () => void;
@@ -182,6 +206,12 @@ const WelcomeTutorial: React.FC<WelcomeTutorialProps> = ({
 
     const firstName = userName.split(" ")[0];
 
+    // Compiled into the bundle, so it cannot change while the tour runs. Read
+    // here rather than at module scope only so a test can change it.
+    const communityDescription = browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED
+      ? COMMUNITY_STEP_DESCRIPTION
+      : COMMUNITY_STEP_COMING_SOON_DESCRIPTION;
+
     const desktopSteps: DriveStep[] = [
       {
         popover: {
@@ -227,6 +257,19 @@ const WelcomeTutorial: React.FC<WelcomeTutorialProps> = ({
           title: "This is the navigation bar",
           description:
             "Navigate through your requests, group details, and profile.",
+          side: "bottom",
+          align: "center",
+        },
+      },
+      {
+        // On the map page this button sits inside `navigation-desktop`, the
+        // tab group the step before highlights. `Header` renders it outside
+        // that group only when it has no `data`, which the map page always
+        // passes.
+        element: '[data-testid="community-desktop"]',
+        popover: {
+          title: COMMUNITY_STEP_TITLE,
+          description: communityDescription,
           side: "bottom",
           align: "center",
         },
@@ -311,6 +354,19 @@ const WelcomeTutorial: React.FC<WelcomeTutorialProps> = ({
           title: "This is the navigation bar",
           description:
             "Navigate through your requests, group details, and profile.",
+          side: "top",
+          align: "center",
+        },
+      },
+      {
+        // In the bottom navigation, which is outside the explore sheet, so
+        // whatever detent the map step left behind cannot cover it. That is
+        // why this step has no `onHighlightStarted` and no entry in
+        // `MOBILE_STEP_DETENTS`.
+        element: '[data-testid="community-sidebar"]',
+        popover: {
+          title: COMMUNITY_STEP_TITLE,
+          description: communityDescription,
           side: "top",
           align: "center",
         },
