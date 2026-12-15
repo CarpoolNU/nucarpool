@@ -114,9 +114,10 @@ const modalShown = () => screen.queryByText(MODAL_TEXT) !== null;
  * without adding a request of its own; the signed-out test below is what proves
  * it adds none.
  *
- * Built through `useTRPC()`, as the gate is: under the harness the classic
- * proxy caches under a different key, so a classic observer here would never
- * see the gate's data and every negative case would time out.
+ * Built through `useTRPC()`, as the gate is, so it observes the gate's own
+ * cache key. (Under the classic proxy, since removed, the harness cached under
+ * a different key, and an observer written that way never saw the gate's
+ * data.)
  */
 const MeSettled = () => {
   const trpc = useTRPC();

@@ -42,25 +42,10 @@
  *
  * ---
  *
- * **What is deliberately *not* faithful.** `useUtils()` hands back spies that
- * record and do nothing. Real `invalidate` reaches the cache and refetches;
- * here it resolves, which keeps an unrelated query from refetching
- * mid-assertion. A suite that needs the real thing declares `invalidate` on
- * the stub and gets the live `QueryClient` handed to it. `refetch` and `reset`
- * work the same way.
- *
- * `fetch` is the exception: it is wired straight to the live client's
- * `fetchQuery`, because a caller using it is usually doing so *to defeat* the
- * cache, and a stub that resolved a literal could not tell whether it had.
- *
- * ---
- *
- * **Two shapes from one spec.** Everything above describes the classic proxy,
- * `trpc.x.y.useQuery()` and `trpc.useUtils()`. The same spec also yields
- * `useTRPC()`, the `@trpc/tanstack-react-query` shape SCRUM-850 moves call
- * sites to, so one mock serves a module whose components are half migrated.
- * The two differ in where invalidation lands and in their cache keys; see
- * `buildUseTRPC` below before relying on either.
+ * **What it serves.** `useTRPC()`, the `@trpc/tanstack-react-query` options
+ * proxy every call site uses, built on the real one with only the network
+ * swapped out; see `buildUseTRPC` below for what follows from that, notably
+ * that invalidation reaches the live cache.
  */
 
 import type { QueryClient } from "@tanstack/react-query";
@@ -80,29 +65,22 @@ export type QueryFnContext = {
 };
 
 export type ProcedureStub = {
-  /** Real `useQuery`. The return value resolves as the query's data. */
+  /** `queryOptions()`'s `queryFn`. The return value resolves as the query's data. */
   query?: (input: any, context: QueryFnContext) => unknown;
-  /** Real `useInfiniteQuery`. Receives `pageParam` and `direction` in `context`. */
+  /** `infiniteQueryOptions()`'s `queryFn`. Receives `pageParam` and `direction` in `context`. */
   infiniteQuery?: (input: any, context: QueryFnContext) => unknown;
-  /** Real `useMutation`, so `onSuccess`/`onError` fire on React Query's timeline. */
+  /** `mutationOptions()`'s `mutationFn`, so `onSuccess`/`onError` fire on React Query's timeline. */
   mutation?: (variables: any) => unknown;
   /**
-   * A literal query result, for a procedure the component calls but the suite
-   * is not about. No fetch, no state machine. Defaults to
-   * `{ data: undefined, error: null }`.
+   * For a procedure the component queries but the suite is not about: a
+   * `skipToken` query that never fetches and reports `data: undefined`.
    */
-  inertQuery?: boolean | (() => unknown);
+  inertQuery?: boolean;
   /**
-   * A literal mutation result - `{ mutate, mutateAsync, isPending: false }` -
-   * for a mutation the component wires up but never fires under test.
+   * For a mutation the component wires up but the suite never settles: it
+   * records its variables on `trpcSpies(path).mutate` and stays pending.
    */
   inertMutation?: boolean;
-  /** Replaces this path's `useUtils().…invalidate`, given the live client. */
-  invalidate?: (queryClient: QueryClient) => unknown;
-  /** Replaces this path's `useUtils().…refetch`, given the live client. */
-  refetch?: (queryClient: QueryClient) => unknown;
-  /** Replaces this path's `useUtils().…reset`, given the live client. */
-  reset?: (queryClient: QueryClient) => unknown;
 };
 
 export type TrpcMockSpec = Record<string, ProcedureStub>;
@@ -118,20 +96,8 @@ export type TrpcMockSpec = Record<string, ProcedureStub>;
 export type ProcedureSpies = {
   queryFn: jest.Mock;
   mutationFn: jest.Mock;
+  /** The variables an `inertMutation` was fired with. */
   mutate: jest.Mock;
-  mutateAsync: jest.Mock;
-  invalidate: jest.Mock;
-  refetch: jest.Mock;
-  reset: jest.Mock;
-  cancel: jest.Mock;
-  /**
-   * `useUtils().<path>.fetch`, as the `queryClient.fetchQuery` it compiles
-   * down to - so it shares `queryFn` above with the same path's `useQuery`.
-   * Counting `queryFn` is therefore the way to tell an imperative fetch that
-   * went to the network from one served out of the cache, which is the whole
-   * question for a caller holding a short-lived credential.
-   */
-  fetch: jest.Mock;
 };
 
 /**
@@ -149,12 +115,6 @@ const newSpies = (): ProcedureSpies => ({
   queryFn: jest.fn(),
   mutationFn: jest.fn(),
   mutate: jest.fn(),
-  mutateAsync: jest.fn(async () => undefined),
-  invalidate: jest.fn(async () => undefined),
-  refetch: jest.fn(async () => undefined),
-  reset: jest.fn(async () => undefined),
-  cancel: jest.fn(async () => undefined),
-  fetch: jest.fn(async () => undefined),
 });
 
 const spiesFor = (path: string): ProcedureSpies => {
@@ -190,27 +150,11 @@ export const resetTrpcSpies = (): void => {
   }
 };
 
-/** Writes `value` at a dotted path inside `root`, creating objects on the way. */
-const assignAtPath = (
-  root: Record<string, any>,
-  path: string,
-  value: unknown,
-): void => {
-  const segments = path.split(".");
-  const leaf = segments.pop() as string;
-  let node = root;
-  for (const segment of segments) {
-    if (node[segment] === undefined) node[segment] = {};
-    node = node[segment];
-  }
-  node[leaf] = { ...(node[leaf] ?? {}), ...(value as object) };
-};
-
 /**
  * Builds the module object `jest.mock("…/utils/trpc")` must return.
  *
- * `extraExports` covers the module's other named exports - three suites need
- * `realTimeQueryOptions`, which their component spreads into a query's
+ * `extraExports` covers the module's other named exports - such as
+ * `realTimeQueryOptions`, which several components spread into a query's
  * options.
  */
 export const buildTrpcMock = (
@@ -221,133 +165,25 @@ export const buildTrpcMock = (
   // `require` of this file is lazy: this runs inside a hoisted factory.
   const reactQuery = jest.requireActual("@tanstack/react-query");
 
-  const trpc: Record<string, any> = {};
-
+  // Registered up front, so `trpcSpies` answers for every declared path
+  // whether or not a component has reached it yet.
   for (const [path, stub] of Object.entries(spec)) {
     const spies = spiesFor(path);
-    const hooks: Record<string, unknown> = {};
-
-    if (stub.query) {
-      const run = stub.query;
+    const run = stub.query ?? stub.infiniteQuery;
+    if (run) {
       spies.queryFn.mockImplementation(
         (input: unknown, context: QueryFnContext) => run(input, context),
       );
-      hooks.useQuery = (input: unknown, options?: object) =>
-        reactQuery.useQuery({
-          queryKey: [path, input],
-          queryFn: (context: QueryFnContext) => spies.queryFn(input, context),
-          // Spread at all, and spread last. *That* it is spread is what
-          // carries a caller's `enabled` to the client, so a fix computing a
-          // gate but failing to pass it surfaces as a fetch that still
-          // happens. *Last* is the narrower point and covers only the three
-          // keys set above: a caller overriding `queryKey`, `queryFn` or
-          // `initialPageParam` must win over this default, not lose to it.
-          ...options,
-        });
     }
-
-    if (stub.infiniteQuery) {
-      const run = stub.infiniteQuery;
-      spies.queryFn.mockImplementation(
-        (input: unknown, context: QueryFnContext) => run(input, context),
-      );
-      hooks.useInfiniteQuery = (input: unknown, options?: object) =>
-        reactQuery.useInfiniteQuery({
-          queryKey: [path, input],
-          queryFn: (context: QueryFnContext) => spies.queryFn(input, context),
-          initialPageParam: undefined,
-          ...options,
-        });
-    }
-
     if (stub.mutation) {
-      const run = stub.mutation;
+      const mutate = stub.mutation;
       spies.mutationFn.mockImplementation((variables: unknown) =>
-        run(variables),
+        mutate(variables),
       );
-      hooks.useMutation = (options?: object) =>
-        reactQuery.useMutation({
-          mutationFn: (variables: unknown) => spies.mutationFn(variables),
-          ...options,
-        });
     }
-
-    if (stub.inertQuery) {
-      const result =
-        typeof stub.inertQuery === "function"
-          ? stub.inertQuery
-          : () => ({ data: undefined, error: null });
-      hooks.useQuery = () => result();
-    }
-
-    if (stub.inertMutation) {
-      // A fresh object per call, with stable spies inside it - which is what
-      // real React Query returns. The object identity changing every render is
-      // load-bearing: a component that puts the whole result in a dependency
-      // array is relying on something that is never stable in production.
-      hooks.useMutation = () => ({
-        mutate: spies.mutate,
-        mutateAsync: spies.mutateAsync,
-        isPending: false,
-      });
-    }
-
-    assignAtPath(trpc, path, hooks);
   }
 
-  /**
-   * `trpc.useUtils()`, mirroring the spec's paths.
-   *
-   * `useQueryClient` is called unconditionally, as real `useUtils` does, so a
-   * component reaching for utils outside a `QueryClientProvider` fails here
-   * the way it would in the app rather than silently working.
-   */
-  const useUtils = () => {
-    const queryClient = reactQuery.useQueryClient();
-    const utils: Record<string, any> = {};
-
-    for (const [path, stub] of Object.entries(spec)) {
-      const spies = spiesFor(path);
-      const { invalidate, refetch, reset } = stub;
-      // Wrapped rather than replaced, so a suite supplying its own behaviour
-      // still gets the call recorded on the same spy it would otherwise read.
-      spies.invalidate.mockImplementation(
-        invalidate ? () => invalidate(queryClient) : async () => undefined,
-      );
-      spies.refetch.mockImplementation(
-        refetch ? () => refetch(queryClient) : async () => undefined,
-      );
-      spies.reset.mockImplementation(
-        reset ? () => reset(queryClient) : async () => undefined,
-      );
-      // The real thing, unlike the three utils above: this goes to
-      // the live `QueryClient` and runs the same `queryFn` the path's
-      // `useQuery` runs, under the same key. A stub resolving a literal would
-      // answer "did the caller ask for a URL" and not "did it get a fresh
-      // one", and the second question is the only one worth asking of code
-      // that fetches a credential imperatively.
-      spies.fetch.mockImplementation((input: unknown, options?: object) =>
-        queryClient.fetchQuery({
-          queryKey: [path, input],
-          queryFn: (context: QueryFnContext) => spies.queryFn(input, context),
-          ...options,
-        }),
-      );
-      assignAtPath(utils, path, {
-        invalidate: spies.invalidate,
-        refetch: spies.refetch,
-        reset: spies.reset,
-        cancel: spies.cancel,
-        fetch: spies.fetch,
-      });
-    }
-
-    return utils;
-  };
-
-  const useTRPC = buildUseTRPC(spec, reactQuery);
-
-  return { trpc: { ...trpc, useUtils }, useTRPC, ...extraExports };
+  return { useTRPC: buildUseTRPC(spec, reactQuery), ...extraExports };
 };
 
 /**
@@ -402,57 +238,47 @@ const recursiveProxy = (
   });
 
 /**
- * `useTRPC()`, the `@trpc/tanstack-react-query` shape, from the same spec as
- * the classic proxy - so one mock serves a module whose components are half
- * migrated.
+ * `useTRPC()`, the `@trpc/tanstack-react-query` shape.
  *
  * **Built on the real options proxy, with only the network swapped out.** The
  * object `queryOptions` / `infiniteQueryOptions` / `mutationOptions` return is
  * the one the real `createTRPCOptionsProxy` builds - its `queryKey`,
  * `initialPageParam`, `mutationKey`, `onSuccess` wrapper and `trpc.path` - with
  * `queryFn` or `mutationFn` replaced by one that calls the spec's stub through
- * the same `trpcSpies` the classic hooks use. Keys and filters are therefore
- * the real integration's by construction rather than by imitation, and
- * `trpcHarness.test.tsx` checks them against the provider the app mounts.
+ * `trpcSpies`. Keys and filters are therefore the real integration's by
+ * construction rather than by imitation - tRPC's
+ * `[["user", "me"], { input, type }]` - and `trpcHarness.test.tsx` checks them
+ * against the provider the app mounts.
  *
- * **What follows from that, and differs from the classic shape:**
+ * **What follows from that:**
  *
- *  - **Invalidation is real.** A migrated component invalidates through
- *    TanStack's own `useQueryClient()`, which this harness does not own, so
+ *  - **Invalidation is real.** A component invalidates through TanStack's own
+ *    `useQueryClient()`, which this harness does not own, so
  *    `queryClient.invalidateQueries(trpc.x.queryFilter())` reaches the cache
- *    and refetches. There is no record-and-resolve default here, and the
- *    stub's `invalidate` / `refetch` / `reset` overrides apply to `useUtils()`
- *    only. Assert on `trpcSpies(path).queryFn` counts instead.
- *  - **The two shapes do not share cache entries under test, though they do in
- *    the app.** Classic hooks here cache under `[path, input]`, which several
- *    suites name literally in their `invalidate` overrides; this shape
- *    caches under tRPC's real `[["user", "me"], { input, type }]`. So an
- *    invalidation through one shape does not reach a query mounted through the
- *    other, which in production it would. Part 8 of SCRUM-850 removes the
- *    classic shape and the gap with it.
+ *    and refetches. Nothing records the call; assert on
+ *    `trpcSpies(path).queryFn` counts, or spy on `queryClient`, instead.
  *  - **The caller cannot override `queryKey`, `queryFn` or `initialPageParam`**
- *    by passing them in `opts`, because the real builder spreads `opts` first.
- *    The classic harness spreads them last; this one matches production.
+ *    by passing them in `opts`, because the real builder spreads `opts` first,
+ *    as production does.
  *
- * **What stays the same, deliberately.** A stub is called `(input, context)` in
- * both shapes, so one stub serves both. For an infinite query that means the
- * stub sees the caller's input untouched and React Query's `pageParam` and
- * `direction` in `context` - the real client instead merges them into the
- * input as `cursor` and `direction`, which is the SCRUM-571 `.strict()` trap.
- * Asserting `direction` is present in `context` keeps the trap visible.
+ * **What is deliberately not faithful.** A stub is called `(input, context)`.
+ * For an infinite query that means the stub sees the caller's input untouched
+ * and React Query's `pageParam` and `direction` in `context` - the real client
+ * instead merges them into the input as `cursor` and `direction`, which is the
+ * SCRUM-571 `.strict()` trap. Asserting `direction` is present in `context`
+ * keeps the trap visible; `src/testing/infiniteQueryWire.ts` checks the wire
+ * input itself.
  *
- * **The inert shapes map onto real React Query state**, since a migrated
- * component calls TanStack's own `useQuery` and there is no hook to replace:
+ * **The inert shapes map onto real React Query state**, since a component calls
+ * TanStack's own `useQuery` and there is no hook to replace:
  *
  *  - `inertQuery: true` gives `queryFn: skipToken`. The query never fetches and
- *    reports `data: undefined`, as a held query does. The function form of
- *    `inertQuery` returns a literal *result*, which has no options-object
- *    equivalent, so it throws.
+ *    reports `data: undefined`, as a held query does.
  *  - `inertMutation` gives a `mutationFn` that records its variables on
  *    `trpcSpies(path).mutate` and never settles, so neither `onSuccess` nor
- *    `onError` fires - as with the classic literal, nothing follows from it.
- *    `isPending` does turn true once it fires, which the classic literal never
- *    reports.
+ *    `onError` fires. `isPending` turns true once it fires.
+ *
+ * Both need a `QueryClientProvider`, as every use of this harness does.
  *
  * The returned proxy is stable for a given `QueryClient`, as the real one is
  * for a given provider, so a component that lists it in a dependency array is
@@ -528,14 +354,6 @@ const buildUseTRPC = (spec: TrpcMockSpec, reactQuery: any) => {
       const isInfinite = method === "infiniteQueryOptions";
 
       if (!isInfinite && stub.inertQuery) {
-        if (typeof stub.inertQuery === "function") {
-          throw new Error(
-            `trpcHarness: "${path}" declares inertQuery as a function, which ` +
-              "returns a literal hook result. useTRPC().queryOptions() builds " +
-              "options for TanStack's own useQuery, so there is no hook result " +
-              "to replace. Declare `inertQuery: true`, or a `query` stub.",
-          );
-        }
         return { ...built, queryFn: skipToken };
       }
       if (isInfinite ? !stub.infiniteQuery : !stub.query) {

@@ -60,7 +60,7 @@ const mockRequestOnSuccessHolder: {
 const mockRecorder = recordInvalidations();
 
 /**
- * `UserCard` favourites through a mutation and reads `trpc.useUtils()`. The
+ * `UserCard` favourites through a mutation and reads `useQueryClient()`. The
  * subject here is which handler the card is given, so the client is mocked as
  * a shape rather than driven through a real provider — the precedent is
  * `GroupPage.test.tsx`.

@@ -1,22 +1,16 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import {
-  makeQueryClient,
-  makeTRPCClient,
-  trpc,
-  TRPCProvider,
-} from "../utils/trpc";
+import { makeQueryClient, makeTRPCClient, TRPCProvider } from "../utils/trpc";
 
 /**
- * Mounts both tRPC integrations on **one** `QueryClient` and **one** tRPC
- * client, which is what lets SCRUM-850 move call sites from the classic
- * `trpc.x.y.useQuery()` hooks to `useTRPC()` a feature at a time.
+ * Mounts the app's one `QueryClient` and one tRPC client, and hands both to
+ * `TRPCProvider`, so the `useTRPC()` options proxy is built on the same cache
+ * TanStack's own `useQuery`, `useMutation` and `useQueryClient` read.
  *
- * Sharing is the whole point. tRPC builds the same query key in both
- * integrations, but a key only matches inside one cache: give each provider its
- * own `QueryClient` and an invalidation from a migrated component would never
- * reach the classic query showing the same data, so the screen would go stale
- * at exactly the seam the migration creates.
+ * That sharing is load-bearing even with a single integration. A component
+ * invalidates through `useQueryClient()`, which is this `QueryClientProvider`'s
+ * client, while the proxy reads mutation defaults from the client it was given.
+ * Two clients would split those apart.
  *
  * This replaces `withTRPC` from `@trpc/next`, which created both clients itself
  * and kept them out of reach. What it did beyond that is deliberately not
@@ -39,9 +33,7 @@ export function TrpcProviders({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
-        <trpc.Provider client={trpcClient} queryClient={queryClient}>
-          {children}
-        </trpc.Provider>
+        {children}
       </TRPCProvider>
     </QueryClientProvider>
   );
