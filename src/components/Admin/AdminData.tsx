@@ -6,7 +6,8 @@ import {
   combineQueryStates,
   toQueryState,
 } from "../../utils/queryState";
-import { trpc } from "../../utils/trpc";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import BarChartUserCounts from "./BarChartUserCounts";
 import LineChartCount from "./LineChartCount";
 import BarChartDaysFrequency from "./BarChartDaysFrequency";
@@ -132,7 +133,8 @@ function AdminData() {
   const [exportState, setExportState] = useState<ExportState>({
     status: "idle",
   });
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   /*
    * The same deferral `UserManagement` carries, and here it is precaution
@@ -156,13 +158,17 @@ function AdminData() {
    */
   const isHydrated = useIsHydrated();
 
-  const dateRangeQuery = trpc.user.admin.getDateRange.useQuery(undefined, {
-    enabled: isHydrated,
-  });
+  const dateRangeQuery = useQuery(
+    trpc.user.admin.getDateRange.queryOptions(undefined, {
+      enabled: isHydrated,
+    }),
+  );
   const { data: dateRange } = dateRangeQuery;
-  const statsQuery = trpc.user.admin.getDashboardStats.useQuery(undefined, {
-    enabled: isHydrated,
-  });
+  const statsQuery = useQuery(
+    trpc.user.admin.getDashboardStats.queryOptions(undefined, {
+      enabled: isHydrated,
+    }),
+  );
   const { data: stats } = statsQuery;
   const hasData = !!dateRange?.minDate && !!dateRange?.maxDate;
   const minDate = dateRange?.minDate ?? null;
@@ -176,9 +182,11 @@ function AdminData() {
   const campaignRange =
     axis && queryRange ? rangeForSelection(axis, queryRange, mountedAt) : null;
 
-  const seriesQuery = trpc.user.admin.getCampaignSeries.useQuery(
-    campaignRange ?? { startDate: "", endDate: "" },
-    { enabled: isHydrated && campaignRange !== null },
+  const seriesQuery = useQuery(
+    trpc.user.admin.getCampaignSeries.queryOptions(
+      campaignRange ?? { startDate: "", endDate: "" },
+      { enabled: isHydrated && campaignRange !== null },
+    ),
   );
   const { data: series } = seriesQuery;
 
@@ -318,9 +326,11 @@ function AdminData() {
 
     let dataset: AdminReportDataset;
     try {
-      dataset = await utils.user.admin.getReportDataset.fetch(
-        { range, legacySeries: campaignRange !== null },
-        { staleTime: 0 },
+      dataset = await queryClient.fetchQuery(
+        trpc.user.admin.getReportDataset.queryOptions(
+          { range, legacySeries: campaignRange !== null },
+          { staleTime: 0 },
+        ),
       );
     } catch (error) {
       setExportState({

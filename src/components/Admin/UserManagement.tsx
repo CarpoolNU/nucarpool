@@ -1,5 +1,6 @@
 import { Permission } from "@prisma/client";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import React from "react";
 import Spinner from "../Spinner";
 import { QueryError } from "../QueryError";
@@ -48,9 +49,12 @@ const UserManagement = ({ permission }: UserManagementProps) => {
    */
   const isHydrated = useIsHydrated();
 
-  const usersQuery = trpc.user.admin.getAllUsers.useQuery<AdminUser[]>(
-    undefined,
-    { enabled: isHydrated },
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const usersQuery = useQuery(
+    trpc.user.admin.getAllUsers.queryOptions(undefined, {
+      enabled: isHydrated,
+    }),
   );
   const { data: users } = usersQuery;
 
@@ -61,18 +65,17 @@ const UserManagement = ({ permission }: UserManagementProps) => {
    * express that.
    */
   const usersState = isHydrated ? toQueryState(usersQuery) : HELD_QUERY_STATE;
-  const utils = trpc.useUtils();
 
-  const updateUserPermission = trpc.user.admin.updateUserPermission.useMutation(
-    {
+  const updateUserPermission = useMutation(
+    trpc.user.admin.updateUserPermission.mutationOptions({
       onSuccess: () => {
         toast.success("User permission updated successfully!");
-        utils.user.admin.getAllUsers.refetch();
+        queryClient.refetchQueries(trpc.user.admin.getAllUsers.pathFilter());
       },
       onError: (error) => {
         toast.error(`Failed to update permission: ${error.message}`);
       },
-    },
+    }),
   );
   const handleUserChange = (value: string) => {
     const user = users?.find((user) => user.id === value);
@@ -100,15 +103,17 @@ const UserManagement = ({ permission }: UserManagementProps) => {
    * whether this action stays available, so a stale list would keep offering
    * an action the server now refuses.
    */
-  const setUserToViewer = trpc.user.admin.setUserToViewer.useMutation({
-    onSuccess: () => {
-      toast.success("User set to viewer. They are no longer being matched.");
-      utils.user.admin.getAllUsers.refetch();
-    },
-    onError: (error) => {
-      toast.error(`Failed to set user to viewer: ${error.message}`);
-    },
-  });
+  const setUserToViewer = useMutation(
+    trpc.user.admin.setUserToViewer.mutationOptions({
+      onSuccess: () => {
+        toast.success("User set to viewer. They are no longer being matched.");
+        queryClient.refetchQueries(trpc.user.admin.getAllUsers.pathFilter());
+      },
+      onError: (error) => {
+        toast.error(`Failed to set user to viewer: ${error.message}`);
+      },
+    }),
+  );
 
   const viewerAction = viewerActionState(selectedUser, permission);
 

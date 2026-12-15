@@ -15,7 +15,8 @@ type RouterOutput = inferRouterOutputs<AppRouter>;
 /** Everything `UserManagement` needs to list users and change a permission. */
 export type AdminUser = {
   id: string;
-  email: string;
+  /** Nullable because `User.email` is, and `getAllUsers` returns it as read. */
+  email: string | null;
   permission: Permission;
   /**
    * The user's single `CarpoolSearch`, or an empty array for someone who never

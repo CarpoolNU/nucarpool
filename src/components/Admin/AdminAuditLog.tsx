@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { format } from "date-fns";
-import { trpc } from "../../utils/trpc";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import Spinner from "../Spinner";
 import { QueryError } from "../QueryError";
 import {
@@ -41,6 +42,7 @@ const AdminAuditLog = () => {
    * for one render React then discards. See `UserManagement.tsx`.
    */
   const isHydrated = useIsHydrated();
+  const trpc = useTRPC();
 
   /*
    * `refetchOnMount: "always"`, because every write to this table happens on a
@@ -71,17 +73,21 @@ const AdminAuditLog = () => {
    * refetches every page already loaded, so a remount still shows the newest
    * rows at the top.
    */
-  const auditLogQuery = trpc.user.admin.getAuditLog.useInfiniteQuery(
-    { action },
-    {
-      enabled: isHydrated,
-      refetchOnMount: "always",
-      getNextPageParam: (lastPage) => lastPage.nextCursor,
-    },
+  const auditLogQuery = useInfiniteQuery(
+    trpc.user.admin.getAuditLog.infiniteQueryOptions(
+      { action },
+      {
+        enabled: isHydrated,
+        refetchOnMount: "always",
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
+      },
+    ),
   );
-  const usersQuery = trpc.user.admin.getAllUsers.useQuery(undefined, {
-    enabled: isHydrated,
-  });
+  const usersQuery = useQuery(
+    trpc.user.admin.getAllUsers.queryOptions(undefined, {
+      enabled: isHydrated,
+    }),
+  );
 
   const state = isHydrated
     ? combineQueryStates(toQueryState(auditLogQuery), toQueryState(usersQuery))
