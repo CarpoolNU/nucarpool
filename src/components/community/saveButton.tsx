@@ -20,7 +20,8 @@
  *
  * Product UI — merges into NUCarpool.
  */
-import { trpc } from "../../utils/trpc";
+import { useMutation } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { ErrorNote } from "./shell";
 import { SUSPENDED } from "./suspendedNotice";
 
@@ -39,11 +40,14 @@ export const SaveButton = ({
   suspended: boolean;
   onChanged: () => Promise<unknown> | void;
 }) => {
+  const trpc = useTRPC();
   const settled = () => onChanged();
-  const save = trpc.community.saved.save.useMutation({ onSettled: settled });
-  const unsave = trpc.community.saved.unsave.useMutation({
-    onSettled: settled,
-  });
+  const save = useMutation(
+    trpc.community.saved.save.mutationOptions({ onSettled: settled }),
+  );
+  const unsave = useMutation(
+    trpc.community.saved.unsave.mutationOptions({ onSettled: settled }),
+  );
   const pending = save.isPending || unsave.isPending;
 
   // Both are reset on click, so at most one of them is ever holding an error

@@ -29,10 +29,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useMutation } from "@tanstack/react-query";
 import { REPORT_MESSAGE_MAX_LENGTH } from "../../server/community/moderation/domain/reportLimits";
 import type { TargetType } from "../../server/community/content/public";
 import type { ReportReason } from "../../server/community/moderation/public";
-import { trpc } from "../../utils/trpc";
+import { useTRPC } from "../../utils/trpc";
 import { REPORT_REASONS } from "./reportReasons";
 import { ErrorNote } from "./shell";
 
@@ -54,26 +55,29 @@ const ReportForm = ({
   const pressedBackdrop = useRef(false);
   const [reason, setReason] = useState<ReportReason | null>(null);
   const [message, setMessage] = useState("");
-  const create = trpc.community.reports.create.useMutation({
-    // **Never queue a report.** React Query's default `"online"` mode pauses a
-    // mutation submitted while offline, keeps it in the mutation cache after
-    // this form unmounts, and sends it on reconnect. For a reporter who closed
-    // the dialog having seen no acknowledgement, a report that files itself
-    // later is one they can neither know about nor undo; a report that was not
-    // filed they can simply make again, and the unique triple converges a
-    // retry to one row. `"always"` attempts the request regardless, so an
-    // offline submit fails at once and reaches the `ErrorNote` below.
-    //
-    // **`retry: false` is part of the same guarantee, not noise.** A retrying
-    // mutation can pause in its backoff while the window is unfocused and
-    // resume on refocus, after this form has gone. With both pinned here, a
-    // report is attempted exactly once and nothing is queued, by construction
-    // and whatever mutation retry default the host client sets later. This
-    // mutation only: the global client is not changed.
-    networkMode: "always",
-    retry: false,
-    onSuccess: onAcknowledged,
-  });
+  const trpc = useTRPC();
+  const create = useMutation(
+    trpc.community.reports.create.mutationOptions({
+      // **Never queue a report.** React Query's default `"online"` mode pauses a
+      // mutation submitted while offline, keeps it in the mutation cache after
+      // this form unmounts, and sends it on reconnect. For a reporter who closed
+      // the dialog having seen no acknowledgement, a report that files itself
+      // later is one they can neither know about nor undo; a report that was not
+      // filed they can simply make again, and the unique triple converges a
+      // retry to one row. `"always"` attempts the request regardless, so an
+      // offline submit fails at once and reaches the `ErrorNote` below.
+      //
+      // **`retry: false` is part of the same guarantee, not noise.** A retrying
+      // mutation can pause in its backoff while the window is unfocused and
+      // resume on refocus, after this form has gone. With both pinned here, a
+      // report is attempted exactly once and nothing is queued, by construction
+      // and whatever mutation retry default the host client sets later. This
+      // mutation only: the global client is not changed.
+      networkMode: "always",
+      retry: false,
+      onSuccess: onAcknowledged,
+    }),
+  );
 
   useEffect(() => {
     const element = dialog.current;

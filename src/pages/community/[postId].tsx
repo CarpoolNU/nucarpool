@@ -15,7 +15,13 @@
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { useRef, useState } from "react";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { COMMENT_CONTENT_MAX_LENGTH } from "../../server/community/content/domain/textLimits";
 import {
   CommunityShell,
@@ -68,16 +74,19 @@ const CommentComposer = ({
 }) => {
   const [content, setContent] = useState("");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const create = trpc.community.comments.create.useMutation({
-    onSuccess: async () => {
-      setContent("");
-      // Emptying the draft disables "Post reply" while it still has focus,
-      // which drops a keyboard reader to `<body>` (SCRUM-795). The empty box
-      // is where they would go next anyway.
-      fieldRef.current?.focus();
-      await onPosted();
-    },
-  });
+  const trpc = useTRPC();
+  const create = useMutation(
+    trpc.community.comments.create.mutationOptions({
+      onSuccess: async () => {
+        setContent("");
+        // Emptying the draft disables "Post reply" while it still has focus,
+        // which drops a keyboard reader to `<body>` (SCRUM-795). The empty
+        // box is where they would go next anyway.
+        fieldRef.current?.focus();
+        await onPosted();
+      },
+    }),
+  );
 
   const remaining = COMMENT_CONTENT_MAX_LENGTH - content.length;
   // Dead exactly where the counter goes red, rather than letting the router's
@@ -134,7 +143,8 @@ const CommentComposer = ({
 
 const PostDetail = () => {
   const router = useRouter();
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   // Which of the author's own things is open for editing. The post and a reply
   // are tracked separately rather than as one "what is open", because they are
@@ -146,23 +156,27 @@ const PostDetail = () => {
   const postId = Array.isArray(raw) ? raw[0] : raw;
   const enabled = typeof postId === "string";
 
-  const me = trpc.community.profiles.me.useQuery();
-  const post = trpc.community.posts.byId.useQuery(
-    { postId: postId ?? "" },
-    // No `retry` here: the app's policy already declines to retry NOT_FOUND,
-    // and turning retries off as well only gave up on a dropped connection
-    // after one attempt (SCRUM-792).
-    { enabled, ...communityQueryOptions },
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
+  const post = useQuery(
+    trpc.community.posts.byId.queryOptions(
+      { postId: postId ?? "" },
+      // No `retry` here: the app's policy already declines to retry
+      // NOT_FOUND, and turning retries off as well only gave up on a dropped
+      // connection after one attempt (SCRUM-792).
+      { enabled, ...communityQueryOptions },
+    ),
   );
   // Paged, for the reason SCRUM-680 gives: a thread that fetched one page
   // could swallow the reader's own reply if it landed past the first twenty.
-  const comments = trpc.community.comments.list.useInfiniteQuery(
-    { postId: postId ?? "" },
-    {
-      enabled,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const comments = useInfiniteQuery(
+    trpc.community.comments.list.infiniteQueryOptions(
+      { postId: postId ?? "" },
+      {
+        enabled,
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
 
   /**
@@ -180,17 +194,24 @@ const PostDetail = () => {
    * read. `communityQueryOptions` is what makes the feed re-ask now - but on
    * its own it would still *paint* the cached rows for one round trip first,
    * the deleted post among them, one click from "This post isn't available".
-   * `reset()` drops that cache, so the author lands on the feed's loading
+   * Resetting drops that cache, so the author lands on the feed's loading
    * state and then on the list as the server has it.
    */
-  const deletePost = trpc.community.posts.delete.useMutation({
-    onSuccess: async () => {
-      await utils.community.posts.list.reset();
-      await router.replace("/community");
-    },
-  });
+  const deletePost = useMutation(
+    trpc.community.posts.delete.mutationOptions({
+      onSuccess: async () => {
+        // `pathFilter`, the bare `[path]` key the classic `reset()` built:
+        // every feed and every search, which are all this one infinite
+        // query under different inputs.
+        await queryClient.resetQueries(trpc.community.posts.list.pathFilter());
+        await router.replace("/community");
+      },
+    }),
+  );
 
-  const deleteComment = trpc.community.comments.delete.useMutation();
+  const deleteComment = useMutation(
+    trpc.community.comments.delete.mutationOptions(),
+  );
 
   if (!postId) {
     return <CommunityShell />;
@@ -251,6 +272,14 @@ const PostDetail = () => {
 
   // "May write", not "has a handle": a suspended member has one (SCRUM-844).
   const isMember = canWrite(me.data);
+  // Scoped to this post, as the classic `invalidate({ postId })` was.
+  // `queryFilter` for the post, which is a plain query, and
+  // `infiniteQueryFilter` for its thread: each adds its own `type` to the key,
+  // and one of the wrong type would match nothing.
+  const invalidatePost = () =>
+    queryClient.invalidateQueries(
+      trpc.community.posts.byId.queryFilter({ postId }),
+    );
   const refresh = async () => {
     // Invalidation refetches the pages already held, and a new reply is on the
     // last one — so on a thread the reader has not paged through, their own
@@ -263,13 +292,17 @@ const PostDetail = () => {
     await drainAfterReply(
       async () => {
         await Promise.all([
-          utils.community.posts.byId.invalidate({ postId }),
-          utils.community.comments.list.invalidate({ postId }),
+          invalidatePost(),
+          queryClient.invalidateQueries(
+            trpc.community.comments.list.infiniteQueryFilter({ postId }),
+          ),
         ]);
 
-        const refetched = utils.community.comments.list.getInfiniteData({
-          postId,
-        });
+        // The exact key the thread's own `useInfiniteQuery` caches under,
+        // since `getQueryData` does not match partially.
+        const refetched = queryClient.getQueryData(
+          trpc.community.comments.list.infiniteQueryKey({ postId }),
+        );
         return { hasNextPage: hasMorePages(refetched?.pages) };
       },
       async () => {
@@ -300,7 +333,7 @@ const PostDetail = () => {
           viewerHasVoted={post.data.viewerHasVoted}
           canVote={isMember}
           suspended={isSuspended(me.data)}
-          onChanged={() => utils.community.posts.byId.invalidate({ postId })}
+          onChanged={invalidatePost}
         />
 
         <div className="min-w-0 flex-1">
@@ -329,9 +362,7 @@ const PostDetail = () => {
               viewerHasSaved={post.data.viewerHasSaved}
               canSave={isMember}
               suspended={isSuspended(me.data)}
-              onChanged={() =>
-                utils.community.posts.byId.invalidate({ postId })
-              }
+              onChanged={invalidatePost}
             />
             {/* **No report control on your own post.** Reporting yourself files
                 a real row a moderator then has to read, and the author of a
@@ -362,9 +393,7 @@ const PostDetail = () => {
             <div className="mt-4">
               <PostEditor
                 post={post.data}
-                onSaved={() =>
-                  utils.community.posts.byId.invalidate({ postId })
-                }
+                onSaved={invalidatePost}
                 onCancel={() => setEditingPost(false)}
               />
             </div>
@@ -445,7 +474,11 @@ const PostDetail = () => {
                   <CommentEditor
                     comment={comment}
                     onSaved={() =>
-                      utils.community.comments.list.invalidate({ postId })
+                      queryClient.invalidateQueries(
+                        trpc.community.comments.list.infiniteQueryFilter({
+                          postId,
+                        }),
+                      )
                     }
                     onCancel={() => setEditingCommentId(null)}
                   />

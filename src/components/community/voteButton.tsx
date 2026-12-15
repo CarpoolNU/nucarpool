@@ -22,7 +22,8 @@
  *
  * Product UI — merges into NUCarpool.
  */
-import { trpc } from "../../utils/trpc";
+import { useMutation } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { ErrorNote } from "./shell";
 import { SUSPENDED } from "./suspendedNotice";
 
@@ -47,11 +48,14 @@ export const VoteButton = ({
   suspended: boolean;
   onChanged: () => Promise<unknown> | void;
 }) => {
+  const trpc = useTRPC();
   const settled = () => onChanged();
-  const vote = trpc.community.votes.vote.useMutation({ onSettled: settled });
-  const unvote = trpc.community.votes.unvote.useMutation({
-    onSettled: settled,
-  });
+  const vote = useMutation(
+    trpc.community.votes.vote.mutationOptions({ onSettled: settled }),
+  );
+  const unvote = useMutation(
+    trpc.community.votes.unvote.mutationOptions({ onSettled: settled }),
+  );
   const pending = vote.isPending || unvote.isPending;
 
   // Both are reset on click, so at most one of them is ever holding an error:

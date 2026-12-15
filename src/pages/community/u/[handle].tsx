@@ -28,7 +28,12 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { trpc } from "../../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../../utils/trpc";
 import {
   CommunityShell,
   EmptyState,
@@ -61,11 +66,12 @@ export const getServerSideProps = communityPageGuard;
 
 const Profile = () => {
   const router = useRouter();
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
   const handle = readHandleParam(router.query);
 
-  const me = trpc.community.profiles.me.useQuery();
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
   // A suspended member is refused by the member tier too (SCRUM-844), so
   // `canWrite` rather than "has a handle".
   const isMember = canWrite(me.data);
@@ -74,21 +80,25 @@ const Profile = () => {
   // notice below is what they should see instead of an error.
   const enabled = isMember && handle !== undefined;
 
-  const profile = trpc.community.profiles.byHandle.useQuery(
-    { handle: handle ?? "" },
-    // No `retry` here. This used to set `retry: false` on the grounds that
-    // NOT_FOUND gets the same answer twice — but the app's policy already
-    // declines to retry NOT_FOUND, so all the flag did was give up on a
-    // dropped connection after one attempt (SCRUM-792).
-    { enabled },
+  const profile = useQuery(
+    trpc.community.profiles.byHandle.queryOptions(
+      { handle: handle ?? "" },
+      // No `retry` here. This used to set `retry: false` on the grounds that
+      // NOT_FOUND gets the same answer twice — but the app's policy already
+      // declines to retry NOT_FOUND, so all the flag did was give up on a
+      // dropped connection after one attempt (SCRUM-792).
+      { enabled },
+    ),
   );
-  const posts = trpc.community.profiles.posts.useInfiniteQuery(
-    { handle: handle ?? "" },
-    {
-      enabled,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const posts = useInfiniteQuery(
+    trpc.community.profiles.posts.infiniteQueryOptions(
+      { handle: handle ?? "" },
+      {
+        enabled,
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
 
   if (handle === undefined) {
@@ -123,8 +133,14 @@ const Profile = () => {
             reason="see profiles"
             onClaimed={() =>
               Promise.all([
-                utils.community.profiles.byHandle.invalidate({ handle }),
-                utils.community.profiles.posts.invalidate({ handle }),
+                queryClient.invalidateQueries(
+                  trpc.community.profiles.byHandle.queryFilter({ handle }),
+                ),
+                queryClient.invalidateQueries(
+                  trpc.community.profiles.posts.infiniteQueryFilter({
+                    handle,
+                  }),
+                ),
               ])
             }
           />
@@ -260,7 +276,11 @@ const Profile = () => {
               // Voting or saving from here changes the row in place, so the
               // list this page is showing is the one to refetch.
               onChanged={() =>
-                utils.community.profiles.posts.invalidate({ handle })
+                queryClient.invalidateQueries(
+                  trpc.community.profiles.posts.infiniteQueryFilter({
+                    handle,
+                  }),
+                )
               }
             />
           ))}
