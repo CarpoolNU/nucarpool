@@ -1,47 +1,34 @@
 /**
- * What SCRUM-850's incremental migration rests on: the classic hooks and the
- * new `useTRPC()` proxy, mounted by `TrpcProviders`, reach **one** cache
- * through **one** client.
+ * What `TrpcProviders` promises the app: one `QueryClient`, built from the
+ * app's query defaults, shared by TanStack's own hooks and the `useTRPC()`
+ * options proxy, and a fresh pair of clients per mount.
  *
  * Nothing here mocks `utils/trpc`. Every assertion runs through the real
- * providers, the real `createTRPCReact` utils and the real options proxy,
- * because the property under test is that two independently written
- * integrations agree. A fake of either one would agree with itself.
+ * providers and the real options proxy, because the property under test is
+ * that the two are wired to each other; a fake of either would agree with
+ * itself.
  *
- * No request is sent. Each case reads and writes the cache directly, which is
- * the part a migrated component and an unmigrated one actually share. A key
- * that differed between the integrations, or a second `QueryClient`, would
- * make a value written through one invisible to the other - and in the app,
- * an invalidation from a migrated component would miss the classic query
- * showing the same data.
+ * No request is sent. The cases read the clients and their defaults directly.
  */
 
 import { render } from "@testing-library/react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { getUntypedClient } from "@trpc/client";
 import { TrpcProviders } from "./TrpcProviders";
-import {
-  defaultQueryOptions,
-  trpc,
-  useTRPC,
-  useTRPCClient,
-} from "../utils/trpc";
+import { defaultQueryOptions, useTRPC, useTRPCClient } from "../utils/trpc";
 
 type Captured = {
   queryClient: QueryClient;
-  utils: ReturnType<typeof trpc.useUtils>;
   options: ReturnType<typeof useTRPC>;
   trpcClient: ReturnType<typeof useTRPCClient>;
 };
 
-/** Renders the providers and hands back what each integration sees. */
+/** Renders the providers and hands back what a component inside them sees. */
 const mount = (): Captured => {
   let captured: Captured | undefined;
 
   const Probe = () => {
     captured = {
       queryClient: useQueryClient(),
-      utils: trpc.useUtils(),
       options: useTRPC(),
       trpcClient: useTRPCClient(),
     };
@@ -61,50 +48,27 @@ const mount = (): Captured => {
 };
 
 describe("TrpcProviders", () => {
-  it("gives both integrations the same tRPC client", () => {
-    // Compared beneath the proxies: the classic utils wrap the client they
-    // are given in a fresh typed proxy, so the two wrappers are never the
-    // same object even when the client under them is.
-    const { utils, trpcClient } = mount();
+  it("builds the useTRPC() proxy on the QueryClient TanStack's hooks read", () => {
+    // The proxy keeps the client it was handed out of sight, but it reads
+    // mutation defaults from that client when it builds a mutation's options.
+    // A default registered on `useQueryClient()`'s client reaching the
+    // proxy's `onSuccess` therefore proves they are the same client; a
+    // second `QueryClient` handed to `TRPCProvider` would never see it.
+    const { queryClient, options } = mount();
+    const onSuccess = jest.fn();
+    queryClient.setMutationDefaults(options.user.favorites.edit.mutationKey(), {
+      onSuccess,
+    });
 
-    expect(getUntypedClient(utils.client)).toBe(getUntypedClient(trpcClient));
-  });
-
-  it("shares a value the classic hooks write with the new proxy", () => {
-    const { utils, options, queryClient } = mount();
-    const me = { id: "user-1" };
-
-    utils.user.me.setData(undefined, me as never);
-
-    expect(queryClient.getQueryData(options.user.me.queryKey())).toBe(me);
-  });
-
-  it("shares a value the new proxy writes with the classic hooks", () => {
-    const { utils, options, queryClient } = mount();
-    const input = { handle: "someone" };
-    const profile = { handle: "someone" };
-
-    queryClient.setQueryData(
-      options.community.profiles.byHandle.queryKey(input),
-      profile as never,
+    const built = options.user.favorites.edit.mutationOptions();
+    void built.onSuccess?.(
+      undefined as never,
+      undefined as never,
+      undefined,
+      {} as never,
     );
 
-    expect(utils.community.profiles.byHandle.getData(input)).toBe(profile);
-  });
-
-  it("lets a new-style filter invalidate a query the classic hooks cached", () => {
-    // The direction the migration leans on most: a migrated component's
-    // `invalidateQueries(trpc.x.queryFilter())` has to reach the classic
-    // `trpc.x.useQuery()` still rendering the same data elsewhere.
-    const { utils, options, queryClient } = mount();
-    utils.user.me.setData(undefined, { id: "user-1" } as never);
-    const key = options.user.me.queryKey();
-
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-
-    void queryClient.invalidateQueries(options.user.me.queryFilter());
-
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 
   it("builds the shared QueryClient from the app's query defaults", () => {

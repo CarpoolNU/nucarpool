@@ -33,8 +33,12 @@
  */
 
 import { act, render, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { trpc } from "../../utils/trpc";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { roleFetchesRecommendations } from "./viewerAccess";
 
 const recommendationsQueryFn = jest.fn(async () => [] as unknown[]);
@@ -95,13 +99,16 @@ const QUERY_INPUT = {
  * `gated` exists only for the control case. `true` is the shipped shape.
  */
 const ExplorePage = ({ gated }: { gated: boolean }) => {
-  const { data: user = null } = trpc.user.me.useQuery();
+  const trpc = useTRPC();
+  const { data: user = null } = useQuery(trpc.user.me.queryOptions());
   rolesSeen.push(user?.role);
 
-  trpc.user.recommendations.me.useQuery(QUERY_INPUT, {
-    refetchOnMount: true,
-    ...(gated ? { enabled: roleFetchesRecommendations(user?.role) } : {}),
-  });
+  useQuery(
+    trpc.user.recommendations.me.queryOptions(QUERY_INPUT, {
+      refetchOnMount: true,
+      ...(gated ? { enabled: roleFetchesRecommendations(user?.role) } : {}),
+    }),
+  );
 
   return <div>explore</div>;
 };

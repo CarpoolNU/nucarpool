@@ -4,7 +4,6 @@ import {
   loggerLink,
   routerType,
 } from "@trpc/client";
-import { createTRPCReact } from "@trpc/react-query";
 import { createTRPCContext } from "@trpc/tanstack-react-query";
 import type { AppRouter } from "../server/router";
 import superjson from "superjson";
@@ -120,40 +119,23 @@ export const realTimeQueryOptions = {
 } satisfies DefaultOptions["queries"];
 
 /**
- * The **classic** hooks: `trpc.x.y.useQuery()`, `.useMutation()`,
- * `.useInfiniteQuery()` and `trpc.useUtils()`. Every call site in the app uses
- * these today.
- *
- * Built on `@trpc/react-query`, which npm marks deprecated and tRPC 12 removes.
- * SCRUM-850 moves the call sites to {@link useTRPC} one area at a time, and the
- * last part of it deletes this export along with the package.
- *
- * This used to be `createTRPCNext` from `@trpc/next`, whose `withTRPC` built
- * its own tRPC client and `QueryClient` where nothing else could reach them.
- * `createTRPCReact` is the same proxy without that wrapper, so
- * [`TrpcProviders`](../components/TrpcProviders.tsx) can hand it the clients
- * {@link useTRPC} uses as well.
- */
-export const trpc = createTRPCReact<AppRouter>();
-
-/**
- * The **new** integration, from `@trpc/tanstack-react-query`: `useTRPC()`
+ * The app's tRPC integration, from `@trpc/tanstack-react-query`: `useTRPC()`
  * returns an options proxy (`trpc.x.y.queryOptions(input)`,
  * `.mutationOptions()`, `.queryFilter()`) that is handed to TanStack's own
  * `useQuery` / `useMutation` / `useQueryClient`.
  *
- * Mounted beside the classic hooks on the **same** `QueryClient` and tRPC
- * client. tRPC builds identical query keys in both integrations, so an
- * invalidation through either one reaches queries cached by the other, and
- * call sites can move over a feature at a time without stale data at the
- * seam.
+ * It replaced the classic `trpc.x.y.useQuery()` hooks of `@trpc/react-query`,
+ * which npm marks deprecated and tRPC 12 removes; SCRUM-850 moved every call
+ * site and then deleted that package. Those hooks' `utils.x.invalidate()` maps
+ * to `queryClient.invalidateQueries(trpc.x.pathFilter())` here, not
+ * `queryFilter()`, which adds `type: "query"` and so misses infinite queries.
  */
 export const { TRPCProvider, useTRPC, useTRPCClient } = createTRPCContext({
   router: routerType<AppRouter>(),
 });
 
 /**
- * The one tRPC client both integrations send through.
+ * The one tRPC client the app sends through.
  *
  * Called once per app mount, from a `useState` initialiser in `TrpcProviders`,
  * which is when `withTRPC` used to call its `config()`. That keeps
@@ -191,7 +173,7 @@ export const makeTRPCClient = () =>
   });
 
 /**
- * The one `QueryClient` both integrations cache in, built from
+ * The one `QueryClient` the app caches in, built from
  * {@link defaultQueryOptions} and nothing else. Mutations keep React Query's
  * own defaults, as they did under `withTRPC`.
  */

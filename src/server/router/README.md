@@ -82,9 +82,10 @@ Subrouters nest by key, so the router path _is_ the call path:
 // index.ts → router({ user: userRouter, mapbox: mapboxRouter })
 // user.ts  → router({ me: ..., favorites: favoritesRouter, ... })
 
-const { data: user } = trpc.user.me.useQuery();
-const { data: favorites } = trpc.user.favorites.me.useQuery();
-const createGroup = trpc.user.groups.create.useMutation();
+const trpc = useTRPC();
+const { data: user } = useQuery(trpc.user.me.queryOptions());
+const { data: favorites } = useQuery(trpc.user.favorites.me.queryOptions());
+const createGroup = useMutation(trpc.user.groups.create.mutationOptions());
 ```
 
-[`index.ts`](./index.ts) exports the `AppRouter` type, which [`src/utils/trpc.ts`](../../utils/trpc.ts) uses to generate fully typed hooks. Rename a procedure here and the frontend stops compiling — that is the point. `superjson` is configured as the transformer, so `Date` values survive the round trip intact.
+[`index.ts`](./index.ts) exports the `AppRouter` type, which [`src/utils/trpc.ts`](../../utils/trpc.ts) uses to type the `useTRPC()` options proxy from `@trpc/tanstack-react-query`. Its options go to TanStack's own `useQuery` and `useMutation`. Rename a procedure here and the frontend stops compiling — that is the point. `superjson` is configured as the transformer, so `Date` values survive the round trip intact.

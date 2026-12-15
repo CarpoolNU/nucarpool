@@ -4,6 +4,15 @@
 **Status:** Approved for implementation, phase 1
 **Baseline:** `ba0ef68` (`origin/main`)
 
+> **Superseded surface (SCRUM-859).** The four classic hooks under _Surface_
+> below, and the `useUtils()` spies under _Accessors_, went with
+> `@trpc/react-query` when SCRUM-850 moved the app to
+> `@trpc/tanstack-react-query`. The harness now serves `useTRPC()`, built on
+> the real options proxy, and `trpcSpies(path)` holds `queryFn`, `mutationFn`
+> and `mutate`. The header of
+> [`src/testing/trpcHarness.ts`](../../../src/testing/trpcHarness.ts) is the
+> current description; the rationale below still holds.
+
 ## Why
 
 An audit of the whole suite found that NUCarpool's tests are not duplicated
