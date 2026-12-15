@@ -22,8 +22,9 @@
  */
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import type { ModeratorThreadComment } from "../../server/community/content/public";
-import { trpc } from "../../utils/trpc";
+import { useTRPC } from "../../utils/trpc";
 import { HandleLink } from "./handleLink";
 import { isNotFound, readableError } from "./readableError";
 import { EmptyState, ErrorNote, LoadFailed } from "./shell";
@@ -44,8 +45,9 @@ const hiddenFrame = (hidden: boolean) =>
   hidden ? "rounded-md border border-amber-300 bg-amber-50 p-3" : "";
 
 export const ModeratorThreadView = ({ postId }: { postId: string }) => {
-  const first = trpc.community.moderation.thread.useMutation();
-  const more = trpc.community.moderation.thread.useMutation();
+  const trpc = useTRPC();
+  const first = useMutation(trpc.community.moderation.thread.mutationOptions());
+  const more = useMutation(trpc.community.moderation.thread.mutationOptions());
   // Replies past the first page, and the cursor after them. `null` until
   // "Load more replies" has been used, so the first page's cursor applies.
   const [extra, setExtra] = useState<{

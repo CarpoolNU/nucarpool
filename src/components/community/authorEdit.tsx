@@ -33,7 +33,8 @@ import type {
   PublicComment,
   PublicPost,
 } from "../../server/community/content/public";
-import { trpc } from "../../utils/trpc";
+import { useMutation } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { editDraftState } from "./editDraft";
 import { ErrorNote } from "./shell";
 
@@ -204,12 +205,15 @@ export const PostEditor = ({
   const [title, setTitle] = useState(post.title);
   const [content, setContent] = useState(post.content);
 
-  const edit = trpc.community.posts.edit.useMutation({
-    onSuccess: async () => {
-      await onSaved();
-      onCancel();
-    },
-  });
+  const trpc = useTRPC();
+  const edit = useMutation(
+    trpc.community.posts.edit.mutationOptions({
+      onSuccess: async () => {
+        await onSaved();
+        onCancel();
+      },
+    }),
+  );
 
   const draft = editDraftState([
     { value: title, original: post.title, max: POST_TITLE_MAX_LENGTH },
@@ -299,12 +303,15 @@ export const CommentEditor = ({
 }) => {
   const [content, setContent] = useState(comment.content);
 
-  const edit = trpc.community.comments.edit.useMutation({
-    onSuccess: async () => {
-      await onSaved();
-      onCancel();
-    },
-  });
+  const trpc = useTRPC();
+  const edit = useMutation(
+    trpc.community.comments.edit.mutationOptions({
+      onSuccess: async () => {
+        await onSaved();
+        onCancel();
+      },
+    }),
+  );
 
   const draft = editDraftState([
     {

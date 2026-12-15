@@ -18,7 +18,12 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   CategoryChip,
   CommunityShell,
@@ -51,20 +56,23 @@ const Feed = () => {
   const view = readFeedView(router.query);
   const { categorySlug, sort } = view;
 
-  const me = trpc.community.profiles.me.useQuery();
-  const categories = trpc.community.posts.categories.useQuery();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
+  const categories = useQuery(trpc.community.posts.categories.queryOptions());
   // Both the category and the sort are part of the query key, so changing
   // either starts a fresh paged query rather than appending pages read under
   // the old one — which on a sort change would also mean replaying a cursor
   // the server is about to refuse.
-  const feed = trpc.community.posts.list.useInfiniteQuery(
-    { ...(categorySlug ? { categorySlug } : {}), sort },
-    {
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const feed = useInfiniteQuery(
+    trpc.community.posts.list.infiniteQueryOptions(
+      { ...(categorySlug ? { categorySlug } : {}), sort },
+      {
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
-  const utils = trpc.useUtils();
 
   // A suspended member has a handle and still may not write (SCRUM-844).
   const isMember = canWrite(me.data);
@@ -170,7 +178,11 @@ const Feed = () => {
               post={post}
               canWrite={isMember}
               suspended={isSuspended(me.data)}
-              onChanged={() => utils.community.posts.list.invalidate()}
+              onChanged={() =>
+                queryClient.invalidateQueries(
+                  trpc.community.posts.list.pathFilter(),
+                )
+              }
             />
           ))}
         </ul>

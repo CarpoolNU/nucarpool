@@ -35,23 +35,11 @@ jest.mock("../../utils/trpc", () =>
       infiniteQuery: (input: unknown, context: unknown) =>
         queueFn(input, context),
     },
-    // `invalidate` is live, and scoped to this read alone, because
-    // `HandleGate` awaits it before `onClaimed`. An inert spy would leave the
-    // handle unread, and the page would never hold a handle and the old
-    // FORBIDDEN together, which is the state the claim test inspects.
-    //
-    // **The key is tRPC's real one**, `[["community","profiles","me"]]`, which
-    // is what `HandleGate`'s classic `utils.community.profiles.me.invalidate()`
-    // builds in the app, and what this page's migrated `me` read caches under.
-    // The harness keeps the two shapes' keys apart, so naming its classic key
-    // here would reach nothing. The override goes when `HandleGate` moves.
-    "community.profiles.me": {
-      query: () => meFn(),
-      invalidate: (queryClient: QueryClient) =>
-        queryClient.invalidateQueries({
-          queryKey: [["community", "profiles", "me"]],
-        }),
-    },
+    // `HandleGate` invalidates this through the live client, under
+    // `useTRPC()` (SCRUM-858), and awaits the re-read before `onClaimed`. That
+    // is what lets the page hold a handle and the old FORBIDDEN together,
+    // which is the state the claim test inspects.
+    "community.profiles.me": { query: () => meFn() },
     "community.profiles.create": {
       mutation: (variables: unknown) => claimFn(variables),
     },

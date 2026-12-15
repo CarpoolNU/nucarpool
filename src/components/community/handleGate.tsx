@@ -27,9 +27,10 @@
  * Product UI — merges into NUCarpool.
  */
 import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { parseHandle } from "../../server/community/identity/domain/handle";
 import { DomainError } from "../../server/community/shared/errors";
-import { trpc } from "../../utils/trpc";
+import { useTRPC } from "../../utils/trpc";
 import { readableError } from "./readableError";
 import { ErrorNote, LoadFailed } from "./shell";
 
@@ -45,15 +46,20 @@ export const HandleGate = ({
   // A shape refusal raised here rather than by the server. Cleared on every
   // keystroke, so it never outlives the text that caused it.
   const [shapeError, setShapeError] = useState<string | null>(null);
-  const utils = trpc.useUtils();
-  const claim = trpc.community.profiles.create.useMutation({
-    onSuccess: async () => {
-      setHandle("");
-      setShapeError(null);
-      await utils.community.profiles.me.invalidate();
-      await onClaimed();
-    },
-  });
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const claim = useMutation(
+    trpc.community.profiles.create.mutationOptions({
+      onSuccess: async () => {
+        setHandle("");
+        setShapeError(null);
+        await queryClient.invalidateQueries(
+          trpc.community.profiles.me.pathFilter(),
+        );
+        await onClaimed();
+      },
+    }),
+  );
 
   return (
     <section className="rounded-lg border border-gray-200 p-5">

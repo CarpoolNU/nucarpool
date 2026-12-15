@@ -19,7 +19,12 @@
  */
 import Link from "next/link";
 import { useEffect, useRef } from "react";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   CommunityShell,
   EmptyState,
@@ -44,27 +49,30 @@ import { communityQueryOptions } from "../../utils/community/queryOptions";
 export const getServerSideProps = communityPageGuard;
 
 const Saved = () => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
 
-  const me = trpc.community.profiles.me.useQuery();
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
   // A suspended member is refused by the member tier too (SCRUM-844).
   const isMember = canWrite(me.data);
 
   // Member-only, unlike every other read in this module: a saved list is not
   // something there is a version of for someone who has never saved anything.
-  const saved = trpc.community.saved.list.useInfiniteQuery(
-    {},
-    {
-      enabled: isMember,
-      // **`retry: false`, because the one error this can return is FORBIDDEN**
-      // and retrying it three times changes nothing. The query waits for
-      // membership, so a FORBIDDEN here means the server no longer agrees
-      // with the `me` this page read, and a second attempt gets the same
-      // answer.
-      retry: false,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const saved = useInfiniteQuery(
+    trpc.community.saved.list.infiniteQueryOptions(
+      {},
+      {
+        enabled: isMember,
+        // **`retry: false`, because the one error this can return is
+        // FORBIDDEN** and retrying it three times changes nothing. The query
+        // waits for membership, so a FORBIDDEN here means the server no
+        // longer agrees with the `me` this page read, and a second attempt
+        // gets the same answer.
+        retry: false,
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
 
   const pages = saved.data?.pages ?? [];
@@ -131,7 +139,11 @@ const Saved = () => {
         <div className="mt-6">
           <HandleGate
             reason="save posts"
-            onClaimed={() => utils.community.saved.list.invalidate()}
+            onClaimed={() =>
+              queryClient.invalidateQueries(
+                trpc.community.saved.list.pathFilter(),
+              )
+            }
           />
         </div>
       </CommunityShell>
@@ -203,7 +215,11 @@ const Saved = () => {
               canWrite
               // An unsave from here has to take the row with it, which means
               // refetching the list rather than the post.
-              onChanged={() => utils.community.saved.list.invalidate()}
+              onChanged={() =>
+                queryClient.invalidateQueries(
+                  trpc.community.saved.list.pathFilter(),
+                )
+              }
             />
           ))}
         </ul>

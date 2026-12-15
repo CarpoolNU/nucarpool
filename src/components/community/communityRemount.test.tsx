@@ -66,12 +66,9 @@ jest.mock("../../utils/trpc", () =>
   require("../../testing/trpcHarness").buildTrpcMock({
     "community.profiles.me": { query: () => fns.me() },
     "community.posts.categories": { query: () => fns.categories() },
-    "community.posts.list": {
-      infiniteQuery: () => fns.list(),
-      // The real `utils.…reset()` is `resetQueries` on the procedure's key.
-      reset: (queryClient: import("@tanstack/react-query").QueryClient) =>
-        queryClient.resetQueries({ queryKey: ["community.posts.list"] }),
-    },
+    // The thread's delete resets this through the live client, under
+    // `useTRPC()`, so the reset the last case counts on is the real one.
+    "community.posts.list": { infiniteQuery: () => fns.list() },
     "community.posts.byId": { query: () => fns.byId() },
     "community.comments.list": { infiniteQuery: () => fns.comments() },
     "community.saved.list": { infiniteQuery: () => fns.saved() },

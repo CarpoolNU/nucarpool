@@ -17,7 +17,8 @@
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { useEffect } from "react";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   POST_CONTENT_MAX_LENGTH,
   POST_TITLE_MAX_LENGTH,
@@ -36,7 +37,8 @@ import { communityPageGuard } from "../../utils/community/pageGuard";
 export const getServerSideProps = communityPageGuard;
 
 const NewPost = () => {
-  const me = trpc.community.profiles.me.useQuery();
+  const trpc = useTRPC();
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
 
   // Only `null` is "no handle"; `undefined` is an answer not yet in, and a
   // failed one is not a reason to ask a member for a handle (SCRUM-810).
@@ -91,8 +93,9 @@ const NewPost = () => {
  */
 const Composer = ({ handle }: { handle: string }) => {
   const router = useRouter();
-  const categories = trpc.community.posts.categories.useQuery();
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const categories = useQuery(trpc.community.posts.categories.queryOptions());
 
   const { draft, update, discard } = usePostDraft(handle);
   const { categorySlug, title, content } = draft;
@@ -113,17 +116,21 @@ const Composer = ({ handle }: { handle: string }) => {
     }
   }, [categoryExists, firstCategory, update]);
 
-  const create = trpc.community.posts.create.useMutation({
-    onSuccess: async (post) => {
-      // Before the push: the post exists now, and coming back to the composer
-      // should not offer it again.
-      discard();
-      await utils.community.posts.list.invalidate();
-      // Straight to the post, so the author sees what everyone else will see
-      // rather than a confirmation of something they cannot inspect.
-      await router.push(`/community/${post.id}`);
-    },
-  });
+  const create = useMutation(
+    trpc.community.posts.create.mutationOptions({
+      onSuccess: async (post) => {
+        // Before the push: the post exists now, and coming back to the
+        // composer should not offer it again.
+        discard();
+        await queryClient.invalidateQueries(
+          trpc.community.posts.list.pathFilter(),
+        );
+        // Straight to the post, so the author sees what everyone else will
+        // see rather than a confirmation of something they cannot inspect.
+        await router.push(`/community/${post.id}`);
+      },
+    }),
+  );
 
   const titleRemaining = POST_TITLE_MAX_LENGTH - title.length;
   const contentRemaining = POST_CONTENT_MAX_LENGTH - content.length;

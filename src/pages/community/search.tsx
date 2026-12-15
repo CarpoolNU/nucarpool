@@ -24,7 +24,12 @@
  */
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { trpc } from "../../utils/trpc";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import {
   CategoryChip,
   CommunityShell,
@@ -54,28 +59,31 @@ const Search = () => {
   const view = readFeedView(router.query);
   const { term, categorySlug, sort } = view;
 
-  const me = trpc.community.profiles.me.useQuery();
-  const categories = trpc.community.posts.categories.useQuery();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const me = useQuery(trpc.community.profiles.me.queryOptions());
+  const categories = useQuery(trpc.community.posts.categories.queryOptions());
 
   // The term is part of the query key alongside the category and the sort, so
   // editing it starts a fresh paged query rather than appending to the pages
   // read under the previous one — which would also replay a cursor minted for
   // a different result set.
-  const results = trpc.community.posts.list.useInfiniteQuery(
-    {
-      search: term ?? "",
-      ...(categorySlug ? { categorySlug } : {}),
-      sort,
-    },
-    {
-      // No term is not an empty result, it is no question — so nothing is
-      // asked of the server until there is one.
-      enabled: term !== undefined,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      ...communityQueryOptions,
-    },
+  const results = useInfiniteQuery(
+    trpc.community.posts.list.infiniteQueryOptions(
+      {
+        search: term ?? "",
+        ...(categorySlug ? { categorySlug } : {}),
+        sort,
+      },
+      {
+        // No term is not an empty result, it is no question — so nothing is
+        // asked of the server until there is one.
+        enabled: term !== undefined,
+        getNextPageParam: (last) => last.nextCursor ?? undefined,
+        ...communityQueryOptions,
+      },
+    ),
   );
-  const utils = trpc.useUtils();
 
   if (term === undefined) {
     return (
@@ -196,7 +204,11 @@ const Search = () => {
               post={post}
               canWrite={isMember}
               suspended={isSuspended(me.data)}
-              onChanged={() => utils.community.posts.list.invalidate()}
+              onChanged={() =>
+                queryClient.invalidateQueries(
+                  trpc.community.posts.list.pathFilter(),
+                )
+              }
             />
           ))}
         </ul>
