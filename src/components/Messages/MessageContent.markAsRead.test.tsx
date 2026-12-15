@@ -1,6 +1,6 @@
 /**
- * `MessageContent`: a failed `markMessagesAsRead` is retried, and a successful
- * one is not repeated.
+ * `MessageContent`: a failed `markMessagesAsRead` is retried, a successful
+ * one is not repeated, and only a successful one refreshes what it made stale.
  *
  * Its own file rather than a block in `MessageContent.test.tsx`, because that
  * suite declares `markMessagesAsRead` as `inertMutation` - a literal result
@@ -67,10 +67,10 @@ jest.mock("../../utils/trpc", () =>
           return markBehaviour(markCalls);
         },
       },
-      // Utils-only: the component invalidates both on success. Neither is the
-      // subject, and the harness's default invalidate records and resolves.
-      "user.messages.getUnreadMessageCount": {},
-      "user.requests.me": {},
+      // The component also invalidates `getUnreadMessageCount` and
+      // `requests.me` on success. Neither needs an entry: the filters come from
+      // the real options proxy, and nothing is mounted under either key to
+      // refetch.
     },
     { realTimeQueryOptions: {} },
   ),
@@ -128,20 +128,31 @@ const OWN_REPLY = {
 
 const markSpy = () => trpcSpies("user.messages.markMessagesAsRead").mutationFn;
 
-const renderThread = () =>
-  render(
+/**
+ * The procedure path of every filter the thread handed to `invalidateQueries`,
+ * read off a spy that still passes each call through to the real client.
+ */
+let invalidatedPaths: () => string[];
+
+const renderThread = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const invalidate = jest.spyOn(client, "invalidateQueries");
+  invalidatedPaths = () =>
+    invalidate.mock.calls.map(([filters]) =>
+      (filters?.queryKey?.[0] as string[]).join("."),
+    );
+  return render(
     <StrictMode>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={client}>
         <UserContext.Provider value={CURRENT_USER}>
           <MessageContent selectedUser={SELECTED_USER} />
         </UserContext.Provider>
       </QueryClientProvider>
     </StrictMode>,
   );
+};
 
 /**
  * Lets React Query's timers and promise callbacks run.
@@ -225,5 +236,37 @@ describe("marking a thread's messages as read", () => {
     await drain();
 
     expect(markSpy()).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * What a confirmed read makes stale elsewhere: the unread badge, and the
+   * request list, whose cards carry each conversation's newest message. Both
+   * are refreshed from the mutation's own `onSuccess`, so neither is touched
+   * by a mark that failed.
+   */
+  it("refreshes the unread badge and the request list once the read lands", async () => {
+    markBehaviour = async () => undefined;
+
+    renderThread();
+
+    await waitFor(() =>
+      expect([...invalidatedPaths()].sort()).toEqual([
+        "user.messages.getUnreadMessageCount",
+        "user.requests.me",
+      ]),
+    );
+  });
+
+  it("refreshes neither while the read has not landed", async () => {
+    markBehaviour = async () => {
+      throw new Error("network down");
+    };
+
+    renderThread();
+
+    await waitFor(() => expect(markSpy()).toHaveBeenCalledTimes(1));
+    await drain();
+
+    expect(invalidatedPaths()).toEqual([]);
   });
 });

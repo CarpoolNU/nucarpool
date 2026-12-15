@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import MessagePanel from "./MessagePanel";
 import { UserContext } from "../../utils/userContext";
 import { EnhancedPublicUser, User } from "../../utils/types";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * The Message/Map tab strip signals the active tab with `role="tab"` and
@@ -41,7 +42,7 @@ jest.mock("./SendBar", () => ({
 }));
 
 jest.mock("../../utils/requestHandlers", () => ({
-  createRequestHandlers: () => ({
+  useRequestHandlers: () => ({
     handleAcceptRequest: jest.fn(),
     handleRejectRequest: jest.fn(),
     isMutating: false,
@@ -49,21 +50,28 @@ jest.mock("../../utils/requestHandlers", () => ({
 }));
 
 const mockMutation = { mutate: jest.fn(), mutateAsync: jest.fn() };
+const mockRecorder = recordInvalidations();
 
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: { messages: { conversation: { invalidate: jest.fn() } } },
-    }),
-    user: {
-      messages: { sendMessage: { useMutation: () => mockMutation } },
-      emails: {
-        sendMessageNotification: { useMutation: () => mockMutation },
-        sendAcceptanceNotification: { useMutation: () => mockMutation },
-      },
+const mockedTrpc = {
+  user: {
+    messages: { sendMessage: { useMutation: () => mockMutation } },
+    emails: {
+      sendMessageNotification: { useMutation: () => mockMutation },
+      sendAcceptanceNotification: { useMutation: () => mockMutation },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 const CURRENT_USER = { id: "viewer", role: "RIDER" } as unknown as User;
 

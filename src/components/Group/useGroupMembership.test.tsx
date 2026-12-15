@@ -6,14 +6,16 @@
  * so each one must carry the link to the feedback form - and no error path
  * may, since nothing ended. The paths are driven by calling the `onSuccess` /
  * `onError` the hook hands to `useMutation`, which is the only place the
- * outcome is decided; `trpc` is mocked as a shape, as in
- * `GroupPage.driverless.test.tsx`.
+ * outcome is decided. `useMutation` is mocked at the React Query boundary and
+ * records the options it was handed, told apart by the mutation key the real
+ * options proxy puts on them.
  *
  * The toast is then rendered on its own to read the link off it. That proves
  * what the toast *contains*, not that `ToastContainer` draws it - the
  * container is mocked out with the rest of `react-toastify`.
  *
- * **`useUtils` records rather than enumerates.** A literal
+ * **The invalidations are recorded rather than enumerated.** `useTRPC()` and
+ * `useQueryClient()` hand back the recorder. A literal
  * `{ user: { me, groups: { me } } }` fixture would encode the set the hook
  * happens to invalidate rather than testing it: a missing invalidation could
  * not fail, because nothing would assert the set, and adding one would throw
@@ -24,21 +26,21 @@
 import { render, renderHook, screen } from "@testing-library/react";
 import { isValidElement, ReactElement } from "react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
 import { FEEDBACK_FORM_URL } from "../../utils/feedbackForm";
 import { recordInvalidations } from "../../testing/invalidationRecorder";
 import { useGroupMembership } from "./useGroupMembership";
 
+let mockRecorder = recordInvalidations();
+const mockUseMutation = jest.fn();
+
 jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: jest.fn(),
-    user: {
-      groups: {
-        edit: { useMutation: jest.fn() },
-        delete: { useMutation: jest.fn() },
-      },
-    },
-  },
+  useTRPC: () => mockRecorder.trpc,
+}));
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => mockRecorder.queryClient,
+  useMutation: (options: unknown) => mockUseMutation(options),
 }));
 
 jest.mock("react-toastify/unstyled", () =>
@@ -48,16 +50,6 @@ jest.mock("react-toastify/unstyled", () =>
 type MutationOptions = {
   onSuccess: (data: unknown, variables: { riderId: string }) => void;
   onError: (error: { message: string }) => void;
-};
-
-const mockedTrpc = trpc as unknown as {
-  useUtils: jest.Mock;
-  user: {
-    groups: {
-      edit: { useMutation: jest.Mock };
-      delete: { useMutation: jest.Mock };
-    };
-  };
 };
 
 const mockedToast = toast as unknown as {
@@ -84,11 +76,17 @@ const MEMBERSHIP_CACHES = [
   "user.requests.me.invalidate",
 ];
 
-let recorder = recordInvalidations();
-
-/** The options the hook passed to each mutation, from its latest render. */
-const optionsFor = (mutation: jest.Mock): MutationOptions =>
-  mutation.mock.calls[mutation.mock.calls.length - 1][0];
+/**
+ * The options the hook passed to one mutation, from its latest render, picked
+ * out by the procedure path in their mutation key.
+ */
+const optionsFor = (path: string): MutationOptions => {
+  const calls = mockUseMutation.mock.calls.filter(
+    ([options]) => options.mutationKey[0].join(".") === path,
+  );
+  expect(calls.length).toBeGreaterThan(0);
+  return calls[calls.length - 1][0];
+};
 
 const renderMembership = () => {
   renderHook(() =>
@@ -99,8 +97,8 @@ const renderMembership = () => {
     }),
   );
   return {
-    edit: optionsFor(mockedTrpc.user.groups.edit.useMutation),
-    remove: optionsFor(mockedTrpc.user.groups.delete.useMutation),
+    edit: optionsFor("user.groups.edit"),
+    remove: optionsFor("user.groups.delete"),
   };
 };
 
@@ -130,16 +128,8 @@ const expectFeedbackPrompt = (message: string) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  recorder = recordInvalidations();
-  mockedTrpc.useUtils.mockReturnValue(recorder.utils);
-  mockedTrpc.user.groups.edit.useMutation.mockReturnValue({
-    mutate: jest.fn(),
-    isPending: false,
-  });
-  mockedTrpc.user.groups.delete.useMutation.mockReturnValue({
-    mutate: jest.fn(),
-    isPending: false,
-  });
+  mockRecorder = recordInvalidations();
+  mockUseMutation.mockReturnValue({ mutate: jest.fn(), isPending: false });
 });
 
 describe("the feedback prompt after a pairing ends", () => {
@@ -189,12 +179,12 @@ describe("the feedback prompt after a pairing ends", () => {
 describe("the caches a membership change invalidates", () => {
   it("refreshes discovery when the driver dissolves the group", () => {
     renderMembership().remove.onSuccess(undefined, { riderId: "" });
-    expect(recorder.paths()).toEqual(MEMBERSHIP_CACHES);
+    expect(mockRecorder.paths()).toEqual(MEMBERSHIP_CACHES);
   });
 
   it("refreshes discovery when the caller leaves", () => {
     renderMembership().edit.onSuccess({ id: "group-1" }, { riderId: CALLER });
-    expect(recorder.paths()).toEqual(MEMBERSHIP_CACHES);
+    expect(mockRecorder.paths()).toEqual(MEMBERSHIP_CACHES);
   });
 
   /*
@@ -205,12 +195,12 @@ describe("the caches a membership change invalidates", () => {
    */
   it("refreshes discovery when a driver removes somebody else", () => {
     renderMembership().edit.onSuccess({ id: "group-1" }, { riderId: OTHER });
-    expect(recorder.paths()).toEqual(MEMBERSHIP_CACHES);
+    expect(mockRecorder.paths()).toEqual(MEMBERSHIP_CACHES);
   });
 
   it("refreshes discovery when a removal dissolves the group", () => {
     renderMembership().edit.onSuccess(null, { riderId: OTHER });
-    expect(recorder.paths()).toEqual(MEMBERSHIP_CACHES);
+    expect(mockRecorder.paths()).toEqual(MEMBERSHIP_CACHES);
   });
 
   /*
@@ -220,12 +210,12 @@ describe("the caches a membership change invalidates", () => {
    */
   it("invalidates each cache exactly once", () => {
     renderMembership().edit.onSuccess({ id: "group-1" }, { riderId: CALLER });
-    expect([...recorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
+    expect([...mockRecorder.calls].sort()).toEqual(MEMBERSHIP_CACHES);
   });
 
   it("invalidates nothing when the mutation failed", () => {
     renderMembership().edit.onError({ message: "nope" });
-    expect(recorder.calls).toEqual([]);
+    expect(mockRecorder.calls).toEqual([]);
   });
 });
 

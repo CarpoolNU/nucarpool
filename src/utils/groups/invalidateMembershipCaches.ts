@@ -1,4 +1,5 @@
-import type { trpc } from "../trpc";
+import type { QueryClient } from "@tanstack/react-query";
+import type { useTRPC } from "../trpc";
 
 /**
  * Everything a change to carpool group membership makes stale, wherever the
@@ -75,13 +76,17 @@ import type { trpc } from "../trpc";
  * should catch up behind it, which is what firing and not awaiting gives.
  * `invalidateBlockCaches` does await, because its caller has a confirmation
  * dialog to keep open until the work is done.
+ *
+ * Each entry is a `pathFilter()`, the bare `[path]` key the classic
+ * `utils.x.invalidate()` built, for the reason `invalidateBlockCaches` gives.
  */
 export const invalidateMembershipCaches = (
-  utils: ReturnType<typeof trpc.useUtils>,
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
 ): void => {
-  utils.user.me.invalidate();
-  utils.user.groups.me.invalidate();
-  utils.user.requests.me.invalidate();
-  utils.user.recommendations.me.invalidate();
-  utils.mapbox.geoJsonUserList.invalidate();
+  queryClient.invalidateQueries(trpc.user.me.pathFilter());
+  queryClient.invalidateQueries(trpc.user.groups.me.pathFilter());
+  queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
+  queryClient.invalidateQueries(trpc.user.recommendations.me.pathFilter());
+  queryClient.invalidateQueries(trpc.mapbox.geoJsonUserList.pathFilter());
 };

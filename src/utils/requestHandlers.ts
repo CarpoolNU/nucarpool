@@ -9,7 +9,8 @@ import { Request, Role } from "@prisma/client";
  * declare.
  */
 type RequestRef = Pick<Request, "id" | "fromUserId">;
-import { trpc } from "./trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "./trpc";
 import { toast } from "react-toastify/unstyled";
 import { requestUnavailableExplanation } from "./roleCompatibility";
 import { hasSeatAvailable } from "./carpoolSeats";
@@ -42,20 +43,31 @@ interface RequestHandlers {
   isMutating: boolean;
 }
 
-// Function to create the handlers
-export const createRequestHandlers = (
-  utils: ReturnType<typeof trpc.useUtils>,
-): RequestHandlers => {
+/**
+ * Accept and reject for a request, as a hook: it owns three mutations.
+ *
+ * It was `createRequestHandlers(utils)` while those mutations went through the
+ * classic proxy, whose `trpc.x.useMutation` member calls the hooks lint rule
+ * does not recognise. They are TanStack's own `useMutation` now, so it carries
+ * the `use` name the rule needs, and reads the client and options proxy itself.
+ */
+export const useRequestHandlers = (): RequestHandlers => {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { mutateAsync: deleteRequestAsync, isPending: isDeleting } =
-    trpc.user.requests.delete.useMutation({
-      onError: (error: any) => {
-        toast.error(`Something went wrong: ${error.message}`);
-      },
-      onSuccess: () => {
-        utils.user.requests.me.invalidate();
-        utils.user.recommendations.me.invalidate();
-      },
-    });
+    useMutation(
+      trpc.user.requests.delete.mutationOptions({
+        onError: (error: any) => {
+          toast.error(`Something went wrong: ${error.message}`);
+        },
+        onSuccess: () => {
+          queryClient.invalidateQueries(trpc.user.requests.me.pathFilter());
+          queryClient.invalidateQueries(
+            trpc.user.recommendations.me.pathFilter(),
+          );
+        },
+      }),
+    );
 
   /**
    * What an accepted request has just made stale, whichever shape the group
@@ -65,24 +77,29 @@ export const createRequestHandlers = (
    * call sites that need it, rather than written out separately beside each -
    * a list repeated at each call site is a list that can disagree with
    * itself. This wrapper exists only because both mutations below name it as
-   * their `onSuccess`, and `invalidateMembershipCaches` takes `utils`.
+   * their `onSuccess`, and `invalidateMembershipCaches` takes the client and
+   * the options proxy.
    */
   const invalidateAcceptedRequestCaches = () =>
-    invalidateMembershipCaches(utils);
+    invalidateMembershipCaches(queryClient, trpc);
 
   // Neither of these reports its own failure. `handleAcceptRequest` below
   // catches it instead, because the interesting failures here are the server's
   // membership refusals, and "Something went wrong: ..." framed a rule the user
   // can act on as if the app had broken.
   const { mutateAsync: editGroupAsync, isPending: isEditingGroup } =
-    trpc.user.groups.edit.useMutation({
-      onSuccess: invalidateAcceptedRequestCaches,
-    });
+    useMutation(
+      trpc.user.groups.edit.mutationOptions({
+        onSuccess: invalidateAcceptedRequestCaches,
+      }),
+    );
 
   const { mutateAsync: createGroupAsync, isPending: isCreatingGroup } =
-    trpc.user.groups.create.useMutation({
-      onSuccess: invalidateAcceptedRequestCaches,
-    });
+    useMutation(
+      trpc.user.groups.create.mutationOptions({
+        onSuccess: invalidateAcceptedRequestCaches,
+      }),
+    );
 
   const handleDelete = async (requestId: string) => {
     await deleteRequestAsync({

@@ -10,6 +10,7 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../../testing/viewport";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * What a map pin tap opens, and whether it can be closed again.
@@ -40,40 +41,45 @@ import {
 /** Asserted by name below; `mock`-prefixed for `jest.mock`'s hoisting. */
 const mockCreateRequest = jest.fn();
 
+const mockRecorder = recordInvalidations();
+
 /**
  * `requests.create` and `emails.sendRequestNotification` joined this shape
  * when the sheet gained a Connect control: pressing it mounts `ConnectModal`,
  * which calls both hooks at render.
  */
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: {
-        recommendations: { me: { invalidate: jest.fn() } },
-        requests: { me: { invalidate: jest.fn() } },
+const mockedTrpc = {
+  user: {
+    favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
+    blocks: {
+      block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
+    },
+    requests: {
+      create: {
+        useMutation: () => ({
+          mutate: mockCreateRequest,
+          isPending: false,
+        }),
       },
-    }),
-    user: {
-      favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
-      blocks: {
-        block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
-      },
-      requests: {
-        create: {
-          useMutation: () => ({
-            mutate: mockCreateRequest,
-            isPending: false,
-          }),
-        },
-      },
-      emails: {
-        sendRequestNotification: {
-          useMutation: () => ({ mutate: jest.fn() }),
-        },
+    },
+    emails: {
+      sendRequestNotification: {
+        useMutation: () => ({ mutate: jest.fn() }),
       },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("../../utils/useProfileImage", () =>
   require("../../testing/profileImageStub").buildProfileImageMock(),

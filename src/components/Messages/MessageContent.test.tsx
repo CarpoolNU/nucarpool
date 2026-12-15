@@ -68,10 +68,9 @@ jest.mock("../../utils/trpc", () =>
     {
       "user.messages.conversation": { infiniteQuery: () => queryFn() },
       "user.messages.markMessagesAsRead": { inertMutation: true },
-      // Utils-only: the component invalidates both, and neither is the
-      // subject. The harness's default invalidate records and resolves.
-      "user.messages.getUnreadMessageCount": {},
-      "user.requests.me": {},
+      // The component also invalidates `getUnreadMessageCount` and
+      // `requests.me`. Neither needs an entry: the filters come from the real
+      // options proxy, and nothing is mounted under either key to refetch.
     },
     { realTimeQueryOptions: {} },
   ),

@@ -49,6 +49,7 @@ import { Role } from "@prisma/client";
 import { GroupMemberCard } from "./GroupMemberCard";
 import { PublicUser } from "../../utils/types";
 import { profileImageSpies } from "../../testing/profileImageStub";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * `trpc` for `UserActionsMenu` only.
@@ -56,40 +57,41 @@ import { profileImageSpies } from "../../testing/profileImageStub";
  * Every test above renders without `showUserActions` and never reaches a hook,
  * which is why this file could do without a client until now and why the
  * default stays off. The menu's block confirmation mounts with the row, so the
- * moment the prop is on, `useUtils` and `blocks.block.useMutation` both run.
+ * moment the prop is on, `useQueryClient` and the `blocks.block` mutation both
+ * run. `useTRPC()` hands back the recorder's real options proxy, and
+ * `routeReactQueryToShape` sends each mutation to the stand-in below named by
+ * its procedure path.
  *
  * `mockBlock` is declared below this and read from inside the stub body, not
  * captured at factory time - `jest.mock` is hoisted above both.
  */
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: {
-        blocks: { me: { invalidate: jest.fn() } },
-        recommendations: { me: { invalidate: jest.fn() } },
-        favorites: { me: { invalidate: jest.fn() } },
-        requests: { me: { invalidate: jest.fn() } },
-        messages: {
-          getUnreadMessageCount: { invalidate: jest.fn() },
-          conversation: { invalidate: jest.fn() },
-        },
+const mockRecorder = recordInvalidations();
+
+const mockedTrpc = {
+  user: {
+    blocks: {
+      block: {
+        useMutation: () => ({ mutate: mockBlock, isPending: false }),
       },
-      mapbox: { geoJsonUserList: { invalidate: jest.fn() } },
-    }),
-    user: {
-      blocks: {
-        block: {
-          useMutation: () => ({ mutate: mockBlock, isPending: false }),
-        },
-      },
-      reports: {
-        create: {
-          useMutation: () => ({ mutate: jest.fn(), isPending: false }),
-        },
+    },
+    reports: {
+      create: {
+        useMutation: () => ({ mutate: jest.fn(), isPending: false }),
       },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("react-toastify/unstyled", () =>
   require("../../testing/toastStub").buildToastMock(),

@@ -1,4 +1,5 @@
-import type { trpc } from "../trpc";
+import type { QueryClient } from "@tanstack/react-query";
+import type { useTRPC } from "../trpc";
 
 /**
  * Everything a block or an unblock changes on the reader's screen.
@@ -11,17 +12,25 @@ import type { trpc } from "../trpc";
  *
  * `messages.conversation` is invalidated with no input, so every cached thread
  * is refetched, and the one with the blocked person comes back FORBIDDEN.
+ *
+ * Every entry is a `pathFilter()`, which builds the bare `[path]` key the
+ * classic `utils.x.invalidate()` built. `queryFilter()` would add
+ * `type: "query"`, and `messages.conversation` is an *infinite* query, so
+ * that filter would match no thread at all.
  */
 export const invalidateBlockCaches = async (
-  utils: ReturnType<typeof trpc.useUtils>,
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
 ): Promise<void> => {
   await Promise.all([
-    utils.user.blocks.me.invalidate(),
-    utils.user.recommendations.me.invalidate(),
-    utils.mapbox.geoJsonUserList.invalidate(),
-    utils.user.favorites.me.invalidate(),
-    utils.user.requests.me.invalidate(),
-    utils.user.messages.getUnreadMessageCount.invalidate(),
-    utils.user.messages.conversation.invalidate(),
+    queryClient.invalidateQueries(trpc.user.blocks.me.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.recommendations.me.pathFilter()),
+    queryClient.invalidateQueries(trpc.mapbox.geoJsonUserList.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.favorites.me.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.requests.me.pathFilter()),
+    queryClient.invalidateQueries(
+      trpc.user.messages.getUnreadMessageCount.pathFilter(),
+    ),
+    queryClient.invalidateQueries(trpc.user.messages.conversation.pathFilter()),
   ]);
 };

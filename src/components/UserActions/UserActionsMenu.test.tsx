@@ -4,6 +4,7 @@ import { act } from "react";
 import UserActionsMenu from "./UserActionsMenu";
 import { BLOCK_GROUP_MEMBER_MESSAGE } from "../../server/router/user/blocks";
 import { toastSpies } from "../../testing/toastStub";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * The overflow menu and the block confirmation.
@@ -25,48 +26,33 @@ const mockMutationOptions: {
   onError?: (error: { message: string }) => void;
 } = {};
 
-const mockInvalidations = {
-  blocks: jest.fn(),
-  recommendations: jest.fn(),
-  map: jest.fn(),
-  favorites: jest.fn(),
-  requests: jest.fn(),
-  unread: jest.fn(),
-  conversation: jest.fn(),
-};
+/**
+ * `useTRPC()` and `useQueryClient()` hand back the recorder, so a block's
+ * invalidations are read as the set of filters they built. `useMutation`
+ * stays a literal stand-in, told apart by the mutation key the real options
+ * proxy puts on each call.
+ */
+let mockRecorder = recordInvalidations();
 
 jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: {
-        blocks: { me: { invalidate: mockInvalidations.blocks } },
-        recommendations: {
-          me: { invalidate: mockInvalidations.recommendations },
-        },
-        favorites: { me: { invalidate: mockInvalidations.favorites } },
-        requests: { me: { invalidate: mockInvalidations.requests } },
-        messages: {
-          getUnreadMessageCount: { invalidate: mockInvalidations.unread },
-          conversation: { invalidate: mockInvalidations.conversation },
-        },
-      },
-      mapbox: { geoJsonUserList: { invalidate: mockInvalidations.map } },
-    }),
-    user: {
-      blocks: {
-        block: {
-          useMutation: (options: typeof mockMutationOptions) => {
-            Object.assign(mockMutationOptions, options);
-            return { mutate: mockBlock, isPending: false };
-          },
-        },
-      },
-      reports: {
-        create: {
-          useMutation: () => ({ mutate: mockReport, isPending: false }),
-        },
-      },
-    },
+  useTRPC: () => mockRecorder.trpc,
+}));
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => mockRecorder.queryClient,
+  useMutation: (
+    options: typeof mockMutationOptions & { mutationKey: string[][] },
+  ) => {
+    switch (options.mutationKey[0].join(".")) {
+      case "user.blocks.block":
+        Object.assign(mockMutationOptions, options);
+        return { mutate: mockBlock, isPending: false };
+      case "user.reports.create":
+        return { mutate: mockReport, isPending: false };
+      default:
+        throw new Error(`unexpected mutation ${options.mutationKey}`);
+    }
   },
 }));
 
@@ -88,6 +74,7 @@ const mockToast = toastSpies();
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRecorder = recordInvalidations();
 });
 
 const renderMenu = (onBlocked = jest.fn()) => {
@@ -188,13 +175,16 @@ describe("UserActionsMenu", () => {
       await mockMutationOptions.onSuccess?.();
     });
 
-    // One assertion per cache, so a missing invalidation names itself.
-    for (const [surface, invalidate] of Object.entries(mockInvalidations)) {
-      expect({ surface, calls: invalidate.mock.calls.length }).toEqual({
-        surface,
-        calls: 1,
-      });
-    }
+    // The whole set, each once, so a missing invalidation names itself.
+    expect([...mockRecorder.calls].sort()).toEqual([
+      "mapbox.geoJsonUserList.invalidate",
+      "user.blocks.me.invalidate",
+      "user.favorites.me.invalidate",
+      "user.messages.conversation.invalidate",
+      "user.messages.getUnreadMessageCount.invalidate",
+      "user.recommendations.me.invalidate",
+      "user.requests.me.invalidate",
+    ]);
     expect(mockToast.success).toHaveBeenCalledWith("You blocked Taylor.");
     expect(onBlocked).toHaveBeenCalledTimes(1);
     await waitFor(() =>
@@ -212,7 +202,7 @@ describe("UserActionsMenu", () => {
 
     expect(mockToast.error).toHaveBeenCalledWith(BLOCK_GROUP_MEMBER_MESSAGE);
     expect(onBlocked).not.toHaveBeenCalled();
-    expect(mockInvalidations.blocks).not.toHaveBeenCalled();
+    expect(mockRecorder.calls).toEqual([]);
   });
 });
 

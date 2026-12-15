@@ -11,6 +11,7 @@ import {
 import { REPORT_MESSAGE_MAX_LENGTH } from "../../utils/textLimits";
 import { toastSpies } from "../../testing/toastStub";
 import { suppressLinkNavigation } from "../../testing/suppressLinkNavigation";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * The report form.
@@ -36,53 +37,32 @@ const mockMutationOptions: {
 } = {};
 
 /**
- * Every `invalidate` the dialog makes, by path.
+ * Every invalidation the dialog makes, by path.
  *
- * It records the path because two different refreshes now run on success and
- * they have to be told apart: the reporter's own list is refreshed on every
- * report, and the seven block caches only when "Also block" went through. A
- * single anonymous spy would make "the block caches were left alone" pass on
- * a call that was really the reports list.
+ * Recorded by path because two different refreshes run on success and they
+ * have to be told apart: the reporter's own list is refreshed on every report,
+ * and the seven block caches only when "Also block" went through. A single
+ * anonymous spy would make "the block caches were left alone" pass on a call
+ * that was really the reports list.
+ *
+ * `useTRPC()` and `useQueryClient()` hand back the recorder; `useMutation`
+ * stays a literal stand-in that captures its options, as it was under the
+ * classic proxy.
  */
-const mockInvalidate = jest.fn();
-const invalidatedPaths = () =>
-  mockInvalidate.mock.calls.map(([path]) => path as string);
+let mockRecorder = recordInvalidations();
 
-jest.mock("../../utils/trpc", () => {
-  const invalidator = (path: string) => ({
-    invalidate: (...args: unknown[]) => mockInvalidate(path, ...args),
-  });
-  return {
-    trpc: {
-      useUtils: () => ({
-        user: {
-          reports: { me: invalidator("user.reports.me") },
-          blocks: { me: invalidator("user.blocks.me") },
-          recommendations: { me: invalidator("user.recommendations.me") },
-          favorites: { me: invalidator("user.favorites.me") },
-          requests: { me: invalidator("user.requests.me") },
-          messages: {
-            getUnreadMessageCount: invalidator(
-              "user.messages.getUnreadMessageCount",
-            ),
-            conversation: invalidator("user.messages.conversation"),
-          },
-        },
-        mapbox: { geoJsonUserList: invalidator("mapbox.geoJsonUserList") },
-      }),
-      user: {
-        reports: {
-          create: {
-            useMutation: (options: typeof mockMutationOptions) => {
-              Object.assign(mockMutationOptions, options);
-              return { mutate: mockReport, isPending: false };
-            },
-          },
-        },
-      },
-    },
-  };
-});
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
+}));
+
+jest.mock("@tanstack/react-query", () => ({
+  ...jest.requireActual("@tanstack/react-query"),
+  useQueryClient: () => mockRecorder.queryClient,
+  useMutation: (options: typeof mockMutationOptions) => {
+    Object.assign(mockMutationOptions, options);
+    return { mutate: mockReport, isPending: false };
+  },
+}));
 
 jest.mock("react-toastify/unstyled", () =>
   require("../../testing/toastStub").buildToastMock(),
@@ -112,6 +92,7 @@ const { track } = (
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRecorder = recordInvalidations();
   suppressLinkNavigation.install();
 });
 
@@ -230,10 +211,18 @@ describe("ReportDialog", () => {
       });
     });
 
-    // Eight: the reporter's own list, plus the seven in
-    // `invalidateBlockCaches`.
-    expect(invalidatedPaths()).toContain("user.blocks.me");
-    expect(mockInvalidate).toHaveBeenCalledTimes(8);
+    // The reporter's own list, plus the seven in `invalidateBlockCaches`,
+    // each once.
+    expect([...mockRecorder.calls].sort()).toEqual([
+      "mapbox.geoJsonUserList.invalidate",
+      "user.blocks.me.invalidate",
+      "user.favorites.me.invalidate",
+      "user.messages.conversation.invalidate",
+      "user.messages.getUnreadMessageCount.invalidate",
+      "user.recommendations.me.invalidate",
+      "user.reports.me.invalidate",
+      "user.requests.me.invalidate",
+    ]);
     expect(mockToast.success).toHaveBeenCalledWith(
       "Thanks. We've received your report, and you blocked Taylor.",
     );
@@ -258,7 +247,7 @@ describe("ReportDialog", () => {
     expect(mockToast.info).toHaveBeenCalledWith(BLOCK_GROUP_MEMBER_MESSAGE);
     // The reporter's own list still refreshes - the report was saved. Nothing
     // the block was hiding changes, because no block was placed.
-    expect(invalidatedPaths()).toEqual(["user.reports.me"]);
+    expect(mockRecorder.calls).toEqual(["user.reports.me.invalidate"]);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onBlocked).not.toHaveBeenCalled();
   });
@@ -280,7 +269,7 @@ describe("ReportDialog", () => {
       });
     });
 
-    expect(invalidatedPaths()).toEqual(["user.reports.me"]);
+    expect(mockRecorder.calls).toEqual(["user.reports.me.invalidate"]);
   });
 
   it("on an error, shows the server's words and stays open", () => {

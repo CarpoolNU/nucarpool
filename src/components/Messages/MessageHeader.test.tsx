@@ -10,6 +10,7 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../../testing/viewport";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * Which request controls the conversation header renders, at each viewport.
@@ -58,22 +59,32 @@ jest.mock("../../utils/useProfileImage", () =>
   require("../../testing/profileImageStub").buildProfileImageMock(),
 );
 
+const mockRecorder = recordInvalidations();
+
 /**
  * The header renders `UserActionsMenu`, whose closed Block dialog calls the
  * block mutation hook. It never fires here, so a bare shape is enough.
  */
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({}),
-    user: {
-      blocks: {
-        block: {
-          useMutation: () => ({ mutate: jest.fn(), isPending: false }),
-        },
+const mockedTrpc = {
+  user: {
+    blocks: {
+      block: {
+        useMutation: () => ({ mutate: jest.fn(), isPending: false }),
       },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 // `MenuItems anchor` positions through Floating UI, which observes the
 // trigger's size once the menu opens. jsdom has no `ResizeObserver`, and does

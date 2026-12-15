@@ -10,6 +10,7 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../../testing/viewport";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * What a Requests-tab card offers, and what it deliberately does not.
@@ -39,19 +40,27 @@ import {
  * asserted: exactly one control, named for what it does.
  */
 
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: { recommendations: { me: { invalidate: jest.fn() } } },
-    }),
-    user: {
-      favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
-      blocks: {
-        block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
-      },
+const mockRecorder = recordInvalidations();
+
+const mockedTrpc = {
+  user: {
+    favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
+    blocks: {
+      block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
     },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("../../utils/useProfileImage", () =>
   require("../../testing/profileImageStub").buildProfileImageMock(),

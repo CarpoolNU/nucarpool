@@ -9,7 +9,10 @@
  * about ordering rather than about values.
  *
  * This file also stands as the pattern for testing a hook that talks to tRPC.
- * `trpc` is mocked as a shape rather than through a real client and provider:
+ * The hook calls `useTRPC()` and TanStack's own hooks; `useTRPC()` hands back
+ * the invalidation recorder's real options proxy, and `useMutation` is routed
+ * to the shape below by its procedure path (`reactQueryShapeMock`), rather
+ * than driven through a real client and provider:
  * the hook's contract is "calls `updatePreferences`, invalidates two queries",
  * and a real QueryClient would test @tanstack/react-query instead. The mocks
  * are configured per test in `beforeEach` rather than inside the `jest.mock`
@@ -34,30 +37,29 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 import { useGroupDetails } from "./useGroupDetails";
 import { DEFAULT_GROUP_DETAILS, StoredGroupPreferences } from "./groupDetails";
 
+let mockRecorder = recordInvalidations();
+
 jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: jest.fn(),
-    user: {
-      groups: {
-        updatePreferences: {
-          useMutation: jest.fn(),
-        },
-      },
-    },
-  },
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 jest.mock("react-toastify/unstyled", () =>
   require("../../testing/toastStub").buildToastMock(),
 );
 
-const mockedTrpc = trpc as unknown as {
-  useUtils: jest.Mock;
-  user: { groups: { updatePreferences: { useMutation: jest.Mock } } };
+const mockedTrpc = {
+  user: { groups: { updatePreferences: { useMutation: jest.fn() } } },
 };
 
 const mockedToast = toast as unknown as {
@@ -79,8 +81,6 @@ const STORED_UNTRIMMED: StoredGroupPreferences = Object.freeze({
   groupConversationStyle: "Quiet",
 });
 
-let invalidateMe: jest.Mock;
-let invalidateGroupsMe: jest.Mock;
 let mutateAsync: jest.Mock;
 /** The `onSuccess` the hook handed to `useMutation`, so it can be fired. */
 let onMutationSuccess: (() => void) | undefined;
@@ -88,17 +88,10 @@ let onMutationSuccess: (() => void) | undefined;
 beforeEach(() => {
   jest.clearAllMocks();
 
-  invalidateMe = jest.fn();
-  invalidateGroupsMe = jest.fn();
   mutateAsync = jest.fn().mockResolvedValue(undefined);
   onMutationSuccess = undefined;
 
-  mockedTrpc.useUtils.mockReturnValue({
-    user: {
-      me: { invalidate: invalidateMe },
-      groups: { me: { invalidate: invalidateGroupsMe } },
-    },
-  });
+  mockRecorder = recordInvalidations();
 
   mockedTrpc.user.groups.updatePreferences.useMutation.mockImplementation(
     (options?: { onSuccess?: () => void }) => {
@@ -423,8 +416,10 @@ describe("useGroupDetails", () => {
       // Two, because `user.me` feeds the no-group form and `groups.me` feeds
       // the one riders read. Invalidating only one leaves the other screen
       // showing the previous preferences until it refetches for another reason.
-      expect(invalidateMe).toHaveBeenCalledTimes(1);
-      expect(invalidateGroupsMe).toHaveBeenCalledTimes(1);
+      expect([...mockRecorder.calls].sort()).toEqual([
+        "user.groups.me.invalidate",
+        "user.me.invalidate",
+      ]);
     });
   });
 });

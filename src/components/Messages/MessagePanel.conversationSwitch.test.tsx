@@ -73,13 +73,10 @@ jest.mock("../../utils/trpc", () =>
       "user.requests.delete": { inertMutation: true },
       "user.groups.edit": { inertMutation: true },
       "user.groups.create": { inertMutation: true },
-      // Utils-only. The harness's default invalidate records and resolves
-      // without reaching the cache, which is what this file relied on.
-      "user.me": {},
-      "user.requests.me": {},
-      "user.recommendations.me": {},
-      "user.groups.me": {},
-      "user.messages.getUnreadMessageCount": {},
+      // The panel's handlers also invalidate `user.me`, `requests.me`,
+      // `recommendations.me`, `groups.me` and `getUnreadMessageCount`. None
+      // needs an entry: the filters come from the real options proxy, and
+      // nothing is mounted under those keys to refetch.
     },
     { realTimeQueryOptions: {} },
   ),

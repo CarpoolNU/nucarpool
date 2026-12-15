@@ -11,6 +11,7 @@ import {
   restoreViewportAfterEach,
   setViewportWidth,
 } from "../../testing/viewport";
+import { recordInvalidations } from "../../testing/invalidationRecorder";
 
 /**
  * How a discovery card is activated, at each viewport.
@@ -56,6 +57,8 @@ const mockRequestOnSuccessHolder: {
   onSuccess?: (request: { id: string }, variables: { message: string }) => void;
 } = {};
 
+const mockRecorder = recordInvalidations();
+
 /**
  * `UserCard` favourites through a mutation and reads `trpc.useUtils()`. The
  * subject here is which handler the card is given, so the client is mocked as
@@ -66,43 +69,46 @@ const mockRequestOnSuccessHolder: {
  * pressing Connect mounts `ConnectModal`, which calls both hooks at render.
  * Only the first is asserted on; the second would throw if absent.
  */
-jest.mock("../../utils/trpc", () => ({
-  trpc: {
-    useUtils: () => ({
-      user: {
-        recommendations: { me: { invalidate: jest.fn() } },
-        requests: { me: { invalidate: jest.fn() } },
-      },
-    }),
-    user: {
-      favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
-      blocks: {
-        block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
-      },
-      requests: {
-        create: {
-          useMutation: (opts: {
-            onSuccess?: (
-              request: { id: string },
-              variables: { message: string },
-            ) => void;
-          }) => {
-            mockRequestOnSuccessHolder.onSuccess = opts?.onSuccess;
-            return {
-              mutate: mockCreateRequest,
-              isPending: false,
-            };
-          },
-        },
-      },
-      emails: {
-        sendRequestNotification: {
-          useMutation: () => ({ mutate: jest.fn() }),
+const mockedTrpc = {
+  user: {
+    favorites: { edit: { useMutation: () => ({ mutate: jest.fn() }) } },
+    blocks: {
+      block: { useMutation: () => ({ mutate: jest.fn(), isPending: false }) },
+    },
+    requests: {
+      create: {
+        useMutation: (opts: {
+          onSuccess?: (
+            request: { id: string },
+            variables: { message: string },
+          ) => void;
+        }) => {
+          mockRequestOnSuccessHolder.onSuccess = opts?.onSuccess;
+          return {
+            mutate: mockCreateRequest,
+            isPending: false,
+          };
         },
       },
     },
+    emails: {
+      sendRequestNotification: {
+        useMutation: () => ({ mutate: jest.fn() }),
+      },
+    },
   },
+};
+
+jest.mock("../../utils/trpc", () => ({
+  useTRPC: () => mockRecorder.trpc,
 }));
+
+jest.mock("@tanstack/react-query", () =>
+  require("../../testing/reactQueryShapeMock").routeReactQueryToShape(
+    () => mockedTrpc,
+    () => mockRecorder.queryClient,
+  ),
+);
 
 /** Avatars resolve through a presigned-URL query; irrelevant here. */
 jest.mock("../../utils/useProfileImage", () =>

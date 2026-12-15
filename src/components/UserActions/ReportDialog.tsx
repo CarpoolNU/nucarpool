@@ -2,7 +2,8 @@ import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import { ReportReason } from "@prisma/client";
 import { useState } from "react";
 import { toast } from "react-toastify/unstyled";
-import { trpc } from "../../utils/trpc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "../../utils/trpc";
 import { invalidateBlockCaches } from "../../utils/blocks/invalidateBlockCaches";
 import { REPORT_MESSAGE_MAX_LENGTH } from "../../utils/textLimits";
 import {
@@ -46,40 +47,43 @@ const ReportDialog = ({
   onClose,
   onBlocked,
 }: ReportDialogProps) => {
-  const utils = trpc.useUtils();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [reason, setReason] = useState<ReportReason | "">("");
   const [message, setMessage] = useState("");
   const [alsoBlock, setAlsoBlock] = useState(true);
 
-  const { mutate: report, isPending } = trpc.user.reports.create.useMutation({
-    onSuccess: async (result) => {
-      // The profile's "Reports You've Filed" list, which this report now
-      // belongs in. Without this it would be missing from a cached list: the
-      // app's `defaultQueryOptions` set `refetchOnMount: false`, so returning
-      // to a profile visited earlier in the session shows what was fetched
-      // then - and the reporter, told their report was received, would find
-      // no sign of it where they were sent to look.
-      await utils.user.reports.me.invalidate();
-      if (result.blocked) {
-        await invalidateBlockCaches(utils);
-      }
-      toast.success(
-        result.blocked
-          ? `Thanks. We've received your report, and you blocked ${userName}.`
-          : "Thanks. We've received your report.",
-      );
-      if (result.blockRefusal) {
-        toast.info(result.blockRefusal);
-      }
-      onClose();
-      if (result.blocked) {
-        onBlocked?.();
-      }
-    },
-    onError: (error) => {
-      toast.error(error.message);
-    },
-  });
+  const { mutate: report, isPending } = useMutation(
+    trpc.user.reports.create.mutationOptions({
+      onSuccess: async (result) => {
+        // The profile's "Reports You've Filed" list, which this report now
+        // belongs in. Without this it would be missing from a cached list: the
+        // app's `defaultQueryOptions` set `refetchOnMount: false`, so returning
+        // to a profile visited earlier in the session shows what was fetched
+        // then - and the reporter, told their report was received, would find
+        // no sign of it where they were sent to look.
+        await queryClient.invalidateQueries(trpc.user.reports.me.pathFilter());
+        if (result.blocked) {
+          await invalidateBlockCaches(queryClient, trpc);
+        }
+        toast.success(
+          result.blocked
+            ? `Thanks. We've received your report, and you blocked ${userName}.`
+            : "Thanks. We've received your report.",
+        );
+        if (result.blockRefusal) {
+          toast.info(result.blockRefusal);
+        }
+        onClose();
+        if (result.blocked) {
+          onBlocked?.();
+        }
+      },
+      onError: (error) => {
+        toast.error(error.message);
+      },
+    }),
+  );
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();

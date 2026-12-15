@@ -54,9 +54,9 @@ jest.mock("mixpanel-browser", () => ({
 }));
 
 /**
- * `BlockConfirmDialog` reads `trpc.useUtils()` and one mutation. Neither is
- * exercised here - nothing presses Block - but both must exist or the dialog
- * throws on render before any link is in the DOM.
+ * `BlockConfirmDialog` reads `useTRPC()`, `useQueryClient()` and one
+ * mutation. None is exercised here - nothing presses Block - but all must
+ * exist or the dialog throws on render before any link is in the DOM.
  */
 jest.mock("../utils/trpc", () =>
   require("../testing/trpcHarness").buildTrpcMock({
@@ -141,10 +141,10 @@ describe("the surface each call site passes", () => {
 
   it("is 'block-dialog' from the block confirmation", async () => {
     /*
-     * The dialog's `useUtils()` calls `useQueryClient` unconditionally, as the
-     * real one does, so it needs a provider even though nothing here presses
-     * Block. The harness documents that as deliberate: a component reaching
-     * for utils outside a provider should fail the way it would in the app.
+     * The dialog calls `useQueryClient()` and `useTRPC()`, both of which
+     * throw outside a provider, so it needs one even though nothing here
+     * presses Block. The harness documents that as deliberate: a component
+     * rendered outside a provider should fail the way it would in the app.
      */
     render(
       <QueryClientProvider client={new QueryClient()}>
