@@ -54,6 +54,25 @@ describe("isDuplicateContent", () => {
     expect(isDuplicateContent("Is it free?", ["Is it free."])).toBe(false);
   });
 
+  it("ignores invisible characters, so a copy salted with them is still a copy (SCRUM-864)", () => {
+    // Escapes, not literals: written literally these would be invisible here too.
+    expect(
+      isDuplicateContent("Cheap garage on Ruggles\u200B", [
+        "Cheap garage on Ruggles",
+      ]),
+    ).toBe(true);
+    expect(
+      isDuplicateContent("Cheap\u2060 garage\u3164 on\u2800 Ruggles", [
+        "Cheap garage on Ruggles",
+      ]),
+    ).toBe(true);
+  });
+
+  it("drops a zero-width space rather than reading it as a word break", () => {
+    expect(isDuplicateContent("park\u200Bing", ["parking"])).toBe(true);
+    expect(isDuplicateContent("parking", ["park ing"])).toBe(false);
+  });
+
   it("matches against any of the recent texts", () => {
     expect(
       isDuplicateContent("third", ["first", "second", "third", "fourth"]),

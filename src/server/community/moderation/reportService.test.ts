@@ -358,6 +358,20 @@ describe("ReportService.create", () => {
     expect(reports.rows[0]!.message).toBeNull();
   });
 
+  it("stores a message of only invisible characters as null, not as a refusal (SCRUM-864)", async () => {
+    const { service, reports, postId } = await build();
+
+    // Zero-width space, Hangul filler, Braille blank, as escapes.
+    await service.create(REPORTER, {
+      targetType: "POST",
+      targetId: postId,
+      reason: "OTHER",
+      message: "\u200B\u3164\u2800",
+    });
+
+    expect(reports.rows[0]!.message).toBeNull();
+  });
+
   it("stores no message as null", async () => {
     const { service, reports, postId } = await build();
 

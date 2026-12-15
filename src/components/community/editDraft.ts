@@ -5,11 +5,13 @@
  * and there are two of them, at two layers. The router's Zod schema is
  * `z.string().max(N)` on the value *as sent*, and runs first; the service's
  * `requireBoundedText` then trims and refuses empty. So emptiness is judged on
- * the trimmed value and length on the untrimmed one. Measuring length after
- * trimming, as this once did, left the button live on a draft padded past the
- * limit, and the router answered it with a raw issue list (SCRUM-783). A looser
- * client hands back a `BAD_REQUEST`; a stricter one would refuse text the
- * server would have taken.
+ * the trimmed value and length on the untrimmed one. "Empty" is the server's
+ * own `hasVisibleText`, imported rather than restated, so a draft of only
+ * zero-width spaces keeps the button off exactly as the server would refuse it
+ * (SCRUM-864). Measuring length after trimming, as this once did, left the
+ * button live on a draft padded past the limit, and the router answered it with
+ * a raw issue list (SCRUM-783). A looser client hands back a `BAD_REQUEST`; a
+ * stricter one would refuse text the server would have taken.
  *
  * **"Unchanged" is this module's own rule and has no server counterpart.** An
  * edit that writes the identical row is not an error — the service would take
@@ -21,6 +23,8 @@
  * function, without rendering a form to reach it — and this is the part of an
  * edit form worth pinning.
  */
+
+import { hasVisibleText } from "../../server/community/shared/text";
 
 export type NewDraftField = {
   /** What is in the input now. */
@@ -49,7 +53,7 @@ export type DraftState<Block extends DraftBlock = DraftBlock> = {
 export const newDraftState = (
   fields: readonly NewDraftField[],
 ): DraftState<"empty" | "too-long"> => {
-  if (fields.some((f) => f.value.trim().length === 0)) {
+  if (fields.some((f) => !hasVisibleText(f.value))) {
     return { canSubmit: false, blockedBy: "empty" };
   }
   if (fields.some((f) => f.value.length > f.max)) {

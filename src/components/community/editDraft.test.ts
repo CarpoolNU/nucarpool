@@ -30,6 +30,12 @@ describe("editDraftState", () => {
     expect(state.blockedBy).toBe("unchanged");
   });
 
+  it("refuses an edit that leaves only invisible characters", () => {
+    const state = editDraftState([field("\u200B\u200B", "Old title")]);
+
+    expect(state).toEqual({ canSubmit: false, blockedBy: "empty" });
+  });
+
   it("refuses a field emptied out", () => {
     const state = editDraftState([field("   ", "Old title")]);
 
@@ -124,6 +130,24 @@ describe("newDraftState", () => {
       canSubmit: false,
       blockedBy: "empty",
     });
+  });
+
+  it("refuses a draft of only invisible characters, as the server would (SCRUM-864)", () => {
+    // Zero-width space, Hangul filler and Braille blank, as escapes.
+    expect(
+      newDraftState([
+        { value: "\u200B\u3164\u2800", max: 150 },
+        { value: "A real body", max: 5000 },
+      ]),
+    ).toEqual({ canSubmit: false, blockedBy: "empty" });
+  });
+
+  it("accepts visible text that carries an invisible character inside it", () => {
+    expect(
+      newDraftState([
+        { value: "On my way \u{1F469}\u200D\u{1F4BB}", max: 2000 },
+      ]),
+    ).toEqual({ canSubmit: true, blockedBy: null });
   });
 
   it("refuses a draft one character over, where the counter reads -1", () => {
