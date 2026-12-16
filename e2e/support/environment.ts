@@ -132,6 +132,32 @@ export const e2eDatabaseTarget = (): ApprovedTarget =>
 export const E2E_MIXPANEL_TOKEN = "e2e-placeholder-not-a-mixpanel-token";
 
 /**
+ * The Pusher app the e2e build and server are given in place of `.env`'s real
+ * one (SCRUM-868), for the reason {@link E2E_MIXPANEL_TOKEN} exists.
+ *
+ * On the map page the Header subscribes to the signed-in user's notification
+ * channel, so every journey that renders `/` signed in opens a Pusher socket.
+ * The key and cluster are `NEXT_PUBLIC_*`, inlined into the client bundle, and the
+ * cluster is also the socket's hostname: `pusher-js` connects to
+ * `ws-<cluster>.pusher.com`. Neither value names a real Pusher app.
+ *
+ * The secret and app id are server-only, read at runtime rather than inlined,
+ * and pinned so the real secret never signs a test user's subscription in
+ * `/api/pusher/auth`, and so a server-side publish, which no journey makes
+ * today, would be refused rather than delivered to the production app.
+ *
+ * Like the Mixpanel pin, this cannot reach a server Playwright reuses rather
+ * than builds, which is why `support/pusher.ts` also answers every Pusher
+ * socket locally.
+ */
+export const E2E_PUSHER = {
+  key: "e2e-placeholder-not-a-pusher-key",
+  cluster: "e2e-placeholder",
+  appId: "e2e-placeholder-not-a-pusher-app",
+  secret: "e2e-placeholder-not-a-pusher-secret",
+} as const;
+
+/**
  * Whether this run builds and boots the app with Community on (SCRUM-782).
  *
  * **One run is one build, and the flag is compiled into it.**
@@ -176,7 +202,8 @@ export const e2eCommunityEnabled = (): boolean => {
  * silently anonymous.
  *
  * `NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN` is pinned so that a developer's real
- * token never reaches the build: see {@link E2E_MIXPANEL_TOKEN}.
+ * token never reaches the build: see {@link E2E_MIXPANEL_TOKEN}. The four
+ * Pusher values are pinned for the same reason: see {@link E2E_PUSHER}.
  *
  * `NEXT_PUBLIC_COMMUNITY_ENABLED` is pinned from {@link e2eCommunityEnabled},
  * so the build is the one the collected journeys were written for.
@@ -188,5 +215,9 @@ export const appServerEnv = (
   DATABASE_URL: target.url,
   NEXTAUTH_URL: E2E_BASE_URL,
   NEXT_PUBLIC_MIXPANEL_PROJECT_TOKEN: E2E_MIXPANEL_TOKEN,
+  NEXT_PUBLIC_PUSHER_KEY: E2E_PUSHER.key,
+  NEXT_PUBLIC_PUSHER_CLUSTER: E2E_PUSHER.cluster,
+  PUSHER_APP_ID: E2E_PUSHER.appId,
+  PUSHER_SECRET: E2E_PUSHER.secret,
   NEXT_PUBLIC_COMMUNITY_ENABLED: communityEnabled ? "true" : "false",
 });
