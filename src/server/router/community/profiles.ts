@@ -26,9 +26,15 @@ import {
  * **A `HANDLE_TAKEN` refusal keeps its charge.** The limit exists to bound
  * handle enumeration through *failed* claims (parent spec §8.2), so refunding a
  * failure would leave it bounding nothing — a loop could probe the whole
- * namespace for free and only ever pay for the one claim that succeeded. The
- * gate validates shape in the browser first, so a mistyped handle never spends
- * one of the five — see `handleGate.tsx`.
+ * namespace for free and only ever pay for the one claim that succeeded.
+ *
+ * **A claim is a choice, not a typed handle (SCRUM-867).** `create` takes
+ * `{ kind: "firstName" }`, which carries nothing because the server derives
+ * the handle from the caller's own name, or `{ kind: "pseudonym", handle }`,
+ * whose handle must be one the generator could have produced. The gate shows
+ * both before the student claims; `handleChoices` is where it gets them, and
+ * draws on its own `HANDLE_SUGGEST` budget so that asking for another
+ * pseudonym never spends a claim.
  *
  * **`byHandle` and `posts` are member-tier, unlike every other read in this
  * module** (spec §10). Browsing a feed is something you do before deciding to
@@ -53,18 +59,29 @@ export const profilesRouter = router({
     mapDomainErrors(() => ctx.community.profiles.me(ctx.actor)),
   ),
 
+  /**
+   * The gate's two previews: the first-name handle, or `null` when the name
+   * cannot make one, and a pseudonym nobody holds. Calling it again is "Give
+   * me another"; each call draws a fresh pseudonym and costs one
+   * `HANDLE_SUGGEST`.
+   */
+  handleChoices: budgetedStudent("HANDLE_SUGGEST", z.void()).query(({ ctx }) =>
+    mapDomainErrors(() => ctx.community.profiles.handleChoices(ctx.actor)),
+  ),
+
   create: budgetedStudent(
     "HANDLE_CLAIM",
-    z.object({
-      // Generous relative to HANDLE_MAX_LENGTH so an over-long handle is
-      // refused by the domain with a message naming the limit, rather than
-      // by Zod with a generic string error.
-      handle: z.string().max(HANDLE_MAX_LENGTH * 4),
-    }),
+    z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("firstName") }),
+      z.object({
+        kind: z.literal("pseudonym"),
+        // Bounded, and no more: whether it is a pseudonym is the domain's
+        // call, so the refusal names the rule rather than a Zod string error.
+        handle: z.string().max(HANDLE_MAX_LENGTH * 4),
+      }),
+    ]),
   ).mutation(({ ctx, input }) =>
-    mapDomainErrors(() =>
-      ctx.community.profiles.create(ctx.actor, input.handle),
-    ),
+    mapDomainErrors(() => ctx.community.profiles.create(ctx.actor, input)),
   ),
 
   /**

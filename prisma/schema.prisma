@@ -729,6 +729,7 @@ enum CommunityBudgetAction {
   CONTENT_EDIT
   CONTENT_DELETE
   SEARCH
+  HANDLE_SUGGEST
 }
 
 // Organizes discussions. Reference data, not an enum, so adding a category is

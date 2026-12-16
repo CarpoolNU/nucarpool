@@ -2,6 +2,7 @@ import type {
   AccountStanding,
   CommunityHostPort,
   ModeratorAuditEntry,
+  OwnNames,
   PlatformIdentity,
 } from "./CommunityHostPort";
 
@@ -15,6 +16,7 @@ export class FakeCommunityHost implements CommunityHostPort {
   private standings = new Map<string, AccountStanding>();
   private blocks = new Map<string, readonly string[]>();
   private identities = new Map<string, PlatformIdentity>();
+  private names = new Map<string, OwnNames>();
   public blockLookups = 0;
   /**
    * Every audit write, in order. Public so a test can assert that a moderator
@@ -58,6 +60,16 @@ export class FakeCommunityHost implements CommunityHostPort {
     return this;
   }
 
+  /**
+   * The names `getOwnNames` answers with. An account added by `withAccount`
+   * without this has none: an empty `preferredName` and a `null` name, which
+   * is what a row that never finished onboarding holds.
+   */
+  withNames(userId: string, names: Partial<OwnNames>): this {
+    this.names.set(userId, { preferredName: "", name: null, ...names });
+    return this;
+  }
+
   setNow(clock: Date): this {
     this.clock = clock;
     return this;
@@ -72,6 +84,16 @@ export class FakeCommunityHost implements CommunityHostPort {
         permission: "USER",
       }
     );
+  }
+
+  async getOwnNames(userId: string): Promise<OwnNames | null> {
+    const named = this.names.get(userId);
+    if (named) {
+      return named;
+    }
+    return this.standings.get(userId)?.exists
+      ? { preferredName: "", name: null }
+      : null;
   }
 
   async getBlockedCounterpartIds(userId: string): Promise<readonly string[]> {

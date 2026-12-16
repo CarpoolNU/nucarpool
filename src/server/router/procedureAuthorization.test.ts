@@ -154,6 +154,7 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   // signed-in caller too; `communityHost.test.ts` sweeps that.
   "community.profiles.me": "protected",
   "community.profiles.create": "protected",
+  "community.profiles.handleChoices": "protected",
   "community.profiles.byHandle": "protected",
   "community.profiles.posts": "protected",
   "community.posts.categories": "protected",
@@ -433,6 +434,7 @@ type CommunityTier = "student" | "member" | "moderator";
 const COMMUNITY_TIER: Record<string, CommunityTier> = {
   "community.profiles.me": "student",
   "community.profiles.create": "student",
+  "community.profiles.handleChoices": "student",
   "community.profiles.byHandle": "member",
   "community.profiles.posts": "member",
   "community.posts.categories": "student",

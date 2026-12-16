@@ -24,7 +24,9 @@ import { PrismaProfileRepository } from "./prismaProfileRepository";
  * Claiming a handle, against a real MySQL.
  *
  * Two users claiming one handle at the same moment are kept apart by exactly
- * one thing: the unique index on `community_profile.handle_normalized`.
+ * one thing: the unique index on `community_profile.handle_normalized`. For a
+ * pseudonym, the loser is refused as taken. For a first name, the loser
+ * renumbers and claims the next free form of it (SCRUM-867).
  * `PrismaProfileRepository.insert` deliberately does not read first, so the
  * index is the only arbiter, and the loser's refusal depends on the repository
  * reading Prisma's P2002 `meta.target` correctly. `service.test.ts` covers the
@@ -60,6 +62,9 @@ const studentActor = (userId: string): CommunityActor => ({
 const profileRows = () =>
   prisma.communityProfile.findMany({ orderBy: { dateCreated: "asc" } });
 
+const pseudonym = (handle: string) => ({ kind: "pseudonym" as const, handle });
+const FIRST_NAME = { kind: "firstName" as const };
+
 const settle = <T>(claims: Promise<T>[]) =>
   Promise.allSettled(claims).then((results) => ({
     fulfilled: results.filter(
@@ -80,7 +85,10 @@ describe("concurrent claims for one handle", () => {
 
     const { fulfilled, rejected } = await settle(
       users.map((user) =>
-        profilesForRequest().create(studentActor(user.id), "HuskyCommuter"),
+        profilesForRequest().create(
+          studentActor(user.id),
+          pseudonym("QuietHusky42"),
+        ),
       ),
     );
 
@@ -98,8 +106,8 @@ describe("concurrent claims for one handle", () => {
     const rows = await profileRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      handle: "HuskyCommuter",
-      handleNormalized: "huskycommuter",
+      handle: "QuietHusky42",
+      handleNormalized: "quiethusky42",
     });
     expect(users.map((u) => u.id)).toContain(rows[0].userId);
   });
@@ -133,63 +141,113 @@ describe("concurrent claims for one handle", () => {
   });
 });
 
-describe("handles that differ only before normalisation", () => {
-  it("refuses a handle already held in a different case", async () => {
-    const [first, second] = await Promise.all([
-      seedUser(prisma),
-      seedUser(prisma),
+describe("concurrent first-name claims for one first name", () => {
+  it("gives both of two students named Jonathan a handle, with distinct numbers", async () => {
+    const users = await Promise.all([
+      seedUser(prisma, { preferredName: "Jonathan" }),
+      seedUser(prisma, { preferredName: "", name: "Jonathan Smith" }),
     ]);
-
-    await profilesForRequest().create(studentActor(first.id), "Husky");
-
-    await expect(
-      profilesForRequest().create(studentActor(second.id), "HUSKY"),
-    ).rejects.toBeInstanceOf(HandleTakenError);
-    expect(await prisma.communityProfile.count()).toBe(1);
-  });
-
-  it("refuses the fullwidth form of a handle already held", async () => {
-    // NFKC folds fullwidth letters onto ASCII, so `ＨＵＳＫＹ` normalises to
-    // `husky` and has to collide with it rather than slip past as a lookalike.
-    const [first, second] = await Promise.all([
-      seedUser(prisma),
-      seedUser(prisma),
-    ]);
-
-    await profilesForRequest().create(studentActor(first.id), "husky");
-
-    await expect(
-      profilesForRequest().create(studentActor(second.id), "ＨＵＳＫＹ"),
-    ).rejects.toBeInstanceOf(HandleTakenError);
-    expect(await prisma.communityProfile.count()).toBe(1);
-  });
-
-  it("lets exactly one of several spellings win when they race", async () => {
-    const spellings = [
-      "Husky",
-      "HUSKY",
-      "husky",
-      "hUsKy",
-      " Husky ",
-      "Ｈｕｓｋｙ",
-    ];
-    const users = await Promise.all(spellings.map(() => seedUser(prisma)));
 
     const { fulfilled, rejected } = await settle(
-      users.map((user, i) =>
-        profilesForRequest().create(studentActor(user.id), spellings[i]),
+      users.map((user) =>
+        profilesForRequest().create(studentActor(user.id), FIRST_NAME),
       ),
     );
 
-    expect(fulfilled).toHaveLength(1);
-    expect(rejected).toHaveLength(spellings.length - 1);
-    for (const r of rejected) {
-      expect(r.reason).toBeInstanceOf(HandleTakenError);
-    }
-
+    expect(rejected).toEqual([]);
+    expect(fulfilled.map((r) => r.value.handle).sort()).toEqual([
+      "Jonathan",
+      "Jonathan2",
+    ]);
     const rows = await profileRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0].handleNormalized).toBe("husky");
+    expect(rows.map((row) => row.userId).sort()).toEqual(
+      users.map((user) => user.id).sort(),
+    );
+  });
+
+  it("numbers four racing claimants one to four, with no refusal", async () => {
+    // Each loss on the index means another claimant won a number, so the last
+    // of four loses at most three times: inside the service's five attempts.
+    const users = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        seedUser(prisma, { preferredName: "Avery" }),
+      ),
+    );
+
+    const { fulfilled, rejected } = await settle(
+      users.map((user) =>
+        profilesForRequest().create(studentActor(user.id), FIRST_NAME),
+      ),
+    );
+
+    expect(rejected).toEqual([]);
+    expect(fulfilled.map((r) => r.value.handle).sort()).toEqual([
+      "Avery",
+      "Avery2",
+      "Avery3",
+      "Avery4",
+    ]);
+  });
+});
+
+describe("handles that differ only in casing", () => {
+  it("refuses a pseudonym already held in another casing, as taken", async () => {
+    // A handle claimed through the old free-text gate, before SCRUM-867, can
+    // be a pseudonym in lowercase. The index compares normalized forms, so the
+    // generated spelling collides with it rather than becoming a lookalike.
+    const [first, second] = await Promise.all([
+      seedUser(prisma),
+      seedUser(prisma),
+    ]);
+    await new PrismaProfileRepository(prisma).insert({
+      userId: first.id,
+      handle: "quiethusky42",
+      handleNormalized: "quiethusky42",
+      dateCreated: new Date(),
+    });
+
+    await expect(
+      profilesForRequest().create(
+        studentActor(second.id),
+        pseudonym("QuietHusky42"),
+      ),
+    ).rejects.toBeInstanceOf(HandleTakenError);
+    expect(await prisma.communityProfile.count()).toBe(1);
+  });
+
+  it("numbers a first name past a holder in another casing", async () => {
+    const [first, second] = await Promise.all([
+      seedUser(prisma),
+      seedUser(prisma, { preferredName: "Jonathan" }),
+    ]);
+    await new PrismaProfileRepository(prisma).insert({
+      userId: first.id,
+      handle: "JONATHAN",
+      handleNormalized: "jonathan",
+      dateCreated: new Date(),
+    });
+
+    await expect(
+      profilesForRequest().create(studentActor(second.id), FIRST_NAME),
+    ).resolves.toMatchObject({ handle: "Jonathan2" });
+  });
+});
+
+describe("findTakenHandles", () => {
+  it("answers which of the normalized handles are held, from one read", async () => {
+    const user = await seedUser(prisma);
+    const repository = new PrismaProfileRepository(prisma);
+    await repository.insert({
+      userId: user.id,
+      handle: "Jonathan",
+      handleNormalized: "jonathan",
+      dateCreated: new Date(),
+    });
+
+    await expect(
+      repository.findTakenHandles(["jonathan", "jonathan2"]),
+    ).resolves.toEqual(new Set(["jonathan"]));
+    await expect(repository.findTakenHandles([])).resolves.toEqual(new Set());
   });
 });
 
@@ -202,12 +260,18 @@ describe("one user claiming twice", () => {
     const user = await seedUser(prisma);
 
     const { fulfilled, rejected } = await settle([
-      profilesForRequest().create(studentActor(user.id), "HuskyCommuter"),
-      profilesForRequest().create(studentActor(user.id), "HuskyCommuter"),
+      profilesForRequest().create(
+        studentActor(user.id),
+        pseudonym("QuietHusky42"),
+      ),
+      profilesForRequest().create(
+        studentActor(user.id),
+        pseudonym("QuietHusky42"),
+      ),
     ]);
 
     expect(fulfilled).toHaveLength(1);
-    expect(fulfilled[0].value).toMatchObject({ handle: "HuskyCommuter" });
+    expect(fulfilled[0].value).toMatchObject({ handle: "QuietHusky42" });
     expect(rejected).toHaveLength(1);
     expect(rejected[0].reason).toBeInstanceOf(ProfileExistsError);
 
@@ -218,12 +282,16 @@ describe("one user claiming twice", () => {
 
   it("keeps one row when the two submits name different handles", async () => {
     // Only the user index can refuse this one, so it pins the other branch of
-    // the target mapping.
-    const user = await seedUser(prisma);
+    // the target mapping. It also pins that a first-name claim does not
+    // mistake that refusal for a lost race and renumber.
+    const user = await seedUser(prisma, { preferredName: "Jonathan" });
 
     const { fulfilled, rejected } = await settle([
-      profilesForRequest().create(studentActor(user.id), "FirstChoice"),
-      profilesForRequest().create(studentActor(user.id), "SecondChoice"),
+      profilesForRequest().create(studentActor(user.id), FIRST_NAME),
+      profilesForRequest().create(
+        studentActor(user.id),
+        pseudonym("SwiftOtter17"),
+      ),
     ]);
 
     expect(fulfilled).toHaveLength(1);

@@ -21,6 +21,7 @@ const fns = {
   categories: jest.fn(),
   list: jest.fn(),
   claim: jest.fn(),
+  choices: jest.fn(),
 };
 
 jest.mock("../../utils/trpc", () =>
@@ -31,6 +32,7 @@ jest.mock("../../utils/trpc", () =>
     "community.profiles.create": {
       mutation: (variables: unknown) => fns.claim(variables),
     },
+    "community.profiles.handleChoices": { query: () => fns.choices() },
     // Rendered by every row, never pressed here.
     "community.votes.vote": { inertMutation: true },
     "community.votes.unvote": { inertMutation: true },
@@ -55,7 +57,7 @@ jest.mock("../Header", () => ({ __esModule: true, default: () => null }));
 jest.mock("../../pages/api/auth/[...nextauth]", () => ({ authOptions: {} }));
 jest.mock("next-auth", () => ({ getServerSession: jest.fn() }));
 
-const MEMBER = { handle: "husky_commuter", memberSince: "2026-12" };
+const MEMBER = { handle: "QuietHusky42", memberSince: "2026-12" };
 
 const POST: PublicPost = {
   id: "post-1",
@@ -82,6 +84,10 @@ beforeEach(() => {
   fns.categories.mockResolvedValue([]);
   fns.list.mockResolvedValue({ posts: [POST], nextCursor: null });
   fns.claim.mockResolvedValue(MEMBER);
+  fns.choices.mockResolvedValue({
+    firstName: "Jonathan",
+    pseudonym: MEMBER.handle,
+  });
 });
 
 const renderSearch = () =>
@@ -129,7 +135,13 @@ describe("search results, for a student without a handle", () => {
         name: "Choose a handle to post, vote, save and report",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Handle")).toHaveFocus();
+    // Focus lands on the gate's heading, which a screen reader announces as
+    // the step, and which exists before the gate's options have loaded.
+    expect(
+      screen.getByRole("heading", {
+        name: "Choose a handle to post, vote, save and report",
+      }),
+    ).toHaveFocus();
     expect(screen.getByText(POST.title)).toBeInTheDocument();
     expect(mockRouter.push).not.toHaveBeenCalled();
   });
@@ -142,14 +154,21 @@ describe("search results, for a student without a handle", () => {
       await screen.findByRole("button", { name: "Choose a handle" }),
     );
     fns.me.mockResolvedValue(MEMBER);
-    await user.type(screen.getByLabelText("Handle"), MEMBER.handle);
+    await user.click(
+      await screen.findByRole("radio", {
+        name: `Use a pseudonym: ${MEMBER.handle}`,
+      }),
+    );
     await user.click(screen.getByRole("button", { name: "Claim handle" }));
 
     const confirmation = await screen.findByRole("status");
     expect(confirmation).toHaveTextContent(`You're in as ${MEMBER.handle}.`);
     expect(confirmation).toHaveFocus();
 
-    expect(fns.claim).toHaveBeenCalledWith({ handle: MEMBER.handle });
+    expect(fns.claim).toHaveBeenCalledWith({
+      kind: "pseudonym",
+      handle: MEMBER.handle,
+    });
     expect(upvote()).toBeEnabled();
     expect(save()).toBeEnabled();
     expect(

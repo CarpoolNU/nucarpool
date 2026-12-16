@@ -53,6 +53,7 @@ describe("BUDGET_RULES", () => {
       CONTENT_EDIT: { limit: 60, windowMs: 60 * 60 * 1000 },
       CONTENT_DELETE: { limit: 60, windowMs: 60 * 60 * 1000 },
       SEARCH: { limit: 120, windowMs: 60 * 60 * 1000 },
+      HANDLE_SUGGEST: { limit: 30, windowMs: 60 * 60 * 1000 },
     });
   });
 

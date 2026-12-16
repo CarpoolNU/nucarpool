@@ -43,6 +43,9 @@ jest.mock("../../utils/trpc", () =>
     "community.profiles.create": {
       mutation: (variables: unknown) => claimFn(variables),
     },
+    "community.profiles.handleChoices": {
+      query: () => ({ firstName: "Dana", pseudonym: "SteadyHeron42" }),
+    },
     "community.moderation.review": {
       mutation: (variables: unknown) => reviewFn(variables),
     },
@@ -486,9 +489,9 @@ describe("CommunityModeration", () => {
       queueFn.mockRejectedValueOnce(trpcError("FORBIDDEN", NO_HANDLE));
       meFn
         .mockResolvedValueOnce(null)
-        .mockResolvedValue({ handle: "desk_heron", memberSince: "2026-12" });
+        .mockResolvedValue({ handle: "SteadyHeron42", memberSince: "2026-12" });
       claimFn.mockResolvedValue({
-        handle: "desk_heron",
+        handle: "SteadyHeron42",
         memberSince: "2026-12",
       });
       const user = userEvent.setup();
@@ -514,14 +517,18 @@ describe("CommunityModeration", () => {
           }),
       );
 
-      await user.type(
-        screen.getByRole("textbox", { name: "Handle" }),
-        "desk_heron",
+      await user.click(
+        await screen.findByRole("radio", {
+          name: "Use a pseudonym: SteadyHeron42",
+        }),
       );
       await user.click(screen.getByRole("button", { name: "Claim handle" }));
 
       await waitFor(() => expect(queueFn).toHaveBeenCalledTimes(2));
-      expect(claimFn).toHaveBeenCalledWith({ handle: "desk_heron" });
+      expect(claimFn).toHaveBeenCalledWith({
+        kind: "pseudonym",
+        handle: "SteadyHeron42",
+      });
       expect(meFn).toHaveBeenCalledTimes(2);
       // The handle is in hand and the queue has not answered yet. The refusal
       // must not come back here, even for one round trip.

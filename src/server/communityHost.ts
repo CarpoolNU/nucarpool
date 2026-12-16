@@ -10,6 +10,7 @@ import type {
   AccountStanding,
   CommunityHostPort,
   ModeratorAuditEntry,
+  OwnNames,
   PlatformIdentity,
 } from "./community/host/CommunityHostPort";
 import {
@@ -110,6 +111,19 @@ export class NucarpoolHostAdapter implements CommunityHostPort {
 
     this.standing.set(userId, pending);
     return pending;
+  }
+
+  /**
+   * Not memoized: the handle gate is its only reader, at most once a request.
+   * `preferredName` is a non-null column with a `""` default; `name` is
+   * nullable.
+   */
+  async getOwnNames(userId: string): Promise<OwnNames | null> {
+    const row = await this.store.user.findUnique({
+      where: { id: userId },
+      select: { preferredName: true, name: true },
+    });
+    return row ? { preferredName: row.preferredName, name: row.name } : null;
   }
 
   /**
