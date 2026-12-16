@@ -75,6 +75,7 @@ const PROCEDURE_AUTHORIZATION: Record<string, ProcedureClass> = {
   "user.removeProfilePicture": "protected",
   "user.acceptTerms": "protected",
   "user.completeTutorial": "protected",
+  "user.completeCommunityIntro": "protected",
   "user.favorites.me": "protected",
   "user.favorites.edit": "protected",
   "user.messages.getUnreadMessageCount": "protected",

@@ -7,9 +7,10 @@ import {
   PROFILE_TEXT_MAX_LENGTH,
 } from "../../utils/textLimits";
 import { CURRENT_TERMS_VERSION } from "../../utils/termsAcceptance";
+import { browserEnv } from "../../utils/env/browser";
 import { Role } from "@prisma/client";
 import { Status } from "@prisma/client";
-import { Prisma } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import _ from "lodash";
 import { favoritesRouter } from "./user/favorites";
 import { groupsRouter } from "./user/groups";
@@ -104,6 +105,25 @@ const isDuplicateCarpoolSearch = (error: unknown) => {
     (Array.isArray(target) && target.length === 1 && target[0] === "userId")
   );
 };
+
+/**
+ * Records `userId`'s Community introduction, unless one is already recorded.
+ *
+ * The `communityIntroSeenAt: null` predicate is what keeps the first timestamp
+ * from moving. It is in the `WHERE` clause rather than checked first, so two
+ * concurrent callers cannot both see null and both write.
+ *
+ * Returns the unawaited Prisma promise so it can sit in a batch
+ * `$transaction` beside another write.
+ */
+const stampCommunityIntro = (
+  prisma: { user: Pick<PrismaClient["user"], "updateMany"> },
+  userId: string,
+) =>
+  prisma.user.updateMany({
+    where: { id: userId, communityIntroSeenAt: null },
+    data: { communityIntroSeenAt: new Date() },
+  });
 
 // user router to get information about or edit users
 export const userRouter = router({
@@ -930,6 +950,20 @@ export const userRouter = router({
     return updatedUser;
   }),
 
+  /**
+   * Marks the welcome tour finished.
+   *
+   * **With Community on, it also records the Community introduction**
+   * (SCRUM-862). The tour has its own Community step (SCRUM-861), so a user
+   * who finished it has been introduced and must not be shown the separate
+   * one-step introduction as well. With the flag off that step says only that
+   * Community is coming soon, so nothing is stamped and the user is still
+   * introduced at launch.
+   *
+   * The two writes share a transaction so a failure cannot leave the tour
+   * complete and the introduction owed, and the user row returned is read
+   * after both.
+   */
   completeTutorial: protectedRouter.mutation(async ({ ctx }) => {
     const userId = ctx.session.user?.id;
 
@@ -940,14 +974,58 @@ export const userRouter = router({
       });
     }
 
-    const updatedUser = await ctx.prisma.user.update({
-      where: { id: userId },
-      data: {
-        tutorialCompleted: true,
-      },
-    });
+    const markComplete = () =>
+      ctx.prisma.user.update({
+        where: { id: userId },
+        data: {
+          tutorialCompleted: true,
+        },
+      });
+
+    if (!browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED) {
+      return markComplete();
+    }
+
+    const [, updatedUser] = await ctx.prisma.$transaction([
+      stampCommunityIntro(ctx.prisma, userId),
+      markComplete(),
+    ]);
 
     return updatedUser;
+  }),
+
+  /**
+   * Records that the caller has been shown the one-step Community
+   * introduction, which is what stops it appearing again on any device
+   * (SCRUM-862). The client calls it on every way of dismissing the popover.
+   *
+   * The acting user comes from the session and nothing else: the procedure
+   * takes no input, so there is no id a caller could substitute.
+   *
+   * **Idempotent.** It writes only where the column is still null, so a
+   * second call, or a race between two tabs, leaves the first timestamp in
+   * place. **Inert while Community is off.** The client never shows the
+   * introduction on a flag-off build, and a call that arrives anyway is not
+   * evidence that anyone was introduced to anything, so it writes nothing.
+   * It does not throw, because a refusal would surface an error toast for a
+   * popover the user has already closed.
+   */
+  completeCommunityIntro: protectedRouter.mutation(async ({ ctx }) => {
+    const userId = ctx.session.user?.id;
+
+    if (!userId) {
+      throw new TRPCError({
+        code: "UNAUTHORIZED",
+        message: "User not authenticated",
+      });
+    }
+
+    if (!browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED) {
+      return { stamped: false };
+    }
+
+    const { count } = await stampCommunityIntro(ctx.prisma, userId);
+    return { stamped: count > 0 };
   }),
 
   // merging secondary user routes
