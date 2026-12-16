@@ -52,11 +52,19 @@ jobs:
     #   e2e            flag off, what production serves today. Every journey
     #                  except e2e/community/, which the Playwright config does
     #                  not collect against a flag-off build.
-    #   e2e-community  flag on. The Community journeys only, narrowed on the
-    #                  command line. The flag-off journeys would also pass
-    #                  here, and running them twice would double the most
-    #                  expensive check's runner time to re-prove pages the
-    #                  flag does not reach.
+    #   e2e-community  flag on. The Community journeys, plus e2e/onboarding/,
+    #                  narrowed on the command line. The other flag-off
+    #                  journeys would also pass here, and running them twice
+    #                  would double the most expensive check's runner time to
+    #                  re-prove pages the flag does not reach.
+    #
+    #                  e2e/onboarding/ is the exception because the flag does
+    #                  reach it: the welcome tour's Community step changes its
+    #                  copy with the flag, and the one-time Community
+    #                  introduction appears only with it on (SCRUM-863). It
+    #                  lives outside e2e/community/ so the flag-off job still
+    #                  collects it, and each job asserts its own build's
+    #                  behaviour.
     #
     # Revisit the narrowing when the flag goes on in production: from then on
     # flag-on is the build that ships, and it is the flag-off run that becomes
@@ -73,7 +81,7 @@ jobs:
             paths: ""
           - name: e2e-community
             community: "true"
-            paths: e2e/community/
+            paths: e2e/community/ e2e/onboarding/
 
     services:
       # The same image and the same reasoning as `test-db.yml`: MySQL 8.0 is the
@@ -143,8 +151,9 @@ jobs:
       #
       # The Mapbox token it emits is syntactically valid and non-functional,
       # which is why route-level stubbing is the decided approach for any
-      # journey that loads the map rather than one option among several. No
-      # journey here does.
+      # journey that loads the map rather than one option among several.
+      # e2e/onboarding/ loads it, and the automatic `mapbox` fixture
+      # (e2e/support/mapbox.ts) answers every Mapbox request locally.
       - name: provide placeholder application environment
         run: node scripts/check-env-contract.js --github-env >> "$GITHUB_ENV"
       # Chromium only. Firefox and WebKit would triple the download and the

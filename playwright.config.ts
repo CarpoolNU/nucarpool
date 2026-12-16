@@ -42,14 +42,21 @@
  * rest of that journey. **No project here sets an inset, and no test here
  * claims one.**
  *
- * **Mapbox, Pusher and SES: out of reach of these journeys, not stubbed.** The
- * honest statement is that the journeys in this skeleton never load the map,
- * never open a Pusher connection and never call an email procedure, so there is
- * nothing yet to stub. Route-level stubbing is the decided approach for when
- * they do — the env contract supplies a syntactically valid but non-functional
- * Mapbox token, so letting calls through is not an option that works — and it
- * is specified per journey in the tickets that add them. A stub written now
- * against no caller would be unexercised code that drifts.
+ * **Mapbox: stubbed at the route level, on every test (SCRUM-863).** The
+ * welcome-tour journey in `e2e/onboarding/` is the first to render the map
+ * page, so it is the first to build a `mapbox-gl` map. The env contract
+ * supplies a syntactically valid but non-functional Mapbox token, so letting
+ * calls through was never an option that works. The automatic `mapbox`
+ * fixture answers every Mapbox request with an empty style or an empty
+ * response, and fails a test whose browser sent one the route did not answer.
+ * See `e2e/support/mapbox.ts`.
+ *
+ * **SES: out of reach of these journeys, not stubbed.** No journey calls an
+ * email procedure, so there is nothing yet to stub. Route-level stubbing is
+ * the decided approach for when one does, specified in the ticket that adds
+ * it. A stub written now against no caller would be unexercised code that
+ * drifts. Pusher is tracked by SCRUM-868: the Header opens a connection on
+ * every authenticated page, so journeys already reach it.
  */
 
 import { defineConfig } from "@playwright/test";
@@ -94,8 +101,8 @@ export default defineConfig({
    *
    * A flag-on run collects everything, because the flag-off journeys hold
    * under the build production will serve once Community launches. CI's
-   * flag-on job narrows itself to `e2e/community/` on the command line; see
-   * `e2e.yml` for that trade.
+   * flag-on job narrows itself to `e2e/community/` and `e2e/onboarding/` on
+   * the command line; see `e2e.yml` for that trade.
    */
   testIgnore: communityEnabled ? [] : ["**/community/**"],
 
