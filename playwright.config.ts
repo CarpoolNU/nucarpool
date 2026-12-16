@@ -55,8 +55,17 @@
  * email procedure, so there is nothing yet to stub. Route-level stubbing is
  * the decided approach for when one does, specified in the ticket that adds
  * it. A stub written now against no caller would be unexercised code that
- * drifts. Pusher is tracked by SCRUM-868: the Header opens a connection on
- * every authenticated page, so journeys already reach it.
+ * drifts.
+ *
+ * **Pusher: answered at the socket, on every test (SCRUM-868).** On the map
+ * page the Header subscribes to the signed-in user's notification channel, so
+ * any journey that renders `/` opens a Pusher WebSocket. Two layers keep it
+ * off the real app. `appServerEnv` pins the Pusher key, cluster, app id and
+ * secret to placeholders, so a fresh build never inlines `.env`'s key. The
+ * automatic `pusher` fixture routes every Pusher socket with
+ * `routeWebSocket`, plays the server's half of the handshake and
+ * subscriptions, and fails a test whose browser opened a real one. No event is
+ * ever published to the page. See `e2e/support/pusher.ts`.
  */
 
 import { defineConfig } from "@playwright/test";

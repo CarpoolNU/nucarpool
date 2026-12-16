@@ -1,7 +1,7 @@
 /**
  * The `test` object every end-to-end file imports, in place of Playwright's.
  *
- * Four things are added. The first two exist so that a test never opens a
+ * Five things are added. The first two exist so that a test never opens a
  * database connection itself:
  *
  *   - `prisma`, worker-scoped, so one connection pool serves every test a
@@ -17,7 +17,11 @@
  *     test fails if one escaped (SCRUM-863). Only `/` loads the map today, so
  *     on every other journey it answers nothing and checks nothing; it is
  *     automatic so that the next journey to reach the map cannot forget it.
- *     See `support/mapbox.ts`.
+ *     See `support/mapbox.ts`;
+ *   - `pusher`, automatic for the same reason: every Pusher socket is routed
+ *     and answered locally, and a test fails if the browser opened a real one
+ *     (SCRUM-868). Only `/` opens one today, so like `mapbox` it is idle on
+ *     every other journey. See `support/pusher.ts`.
  *
  * `expect` is re-exported from here as well, so a test file has one import and
  * cannot accidentally take Playwright's bare `test` — which would have no
@@ -29,6 +33,7 @@ import { PrismaClient } from "@prisma/client";
 import { e2eDatabaseTarget } from "./environment";
 import { MapboxTraffic } from "./mapbox";
 import { MixpanelTraffic } from "./mixpanel";
+import { PusherTraffic } from "./pusher";
 import {
   attachSessionCookie,
   seedSessionUser,
@@ -44,6 +49,7 @@ type E2ETestFixtures = {
   signInAs: (options?: SeedSessionOptions) => Promise<SeededUser>;
   mixpanel: MixpanelTraffic;
   mapbox: MapboxTraffic;
+  pusher: PusherTraffic;
 };
 
 export const test = base.extend<E2ETestFixtures, E2EWorkerFixtures>({
@@ -99,6 +105,22 @@ export const test = base.extend<E2ETestFixtures, E2EWorkerFixtures>({
     async ({ context, page }, use) => {
       void page;
       const traffic = new MapboxTraffic();
+      await traffic.install(context);
+
+      await use(traffic);
+
+      await traffic.expectNothingEscaped();
+    },
+    { auto: true },
+  ],
+
+  pusher: [
+    // Ordered against `page` for the reason `mixpanel` is: torn down while
+    // the page is still open. The socket route is installed before the test
+    // navigates anywhere, and only sockets created after it are routed.
+    async ({ context, page }, use) => {
+      void page;
+      const traffic = new PusherTraffic();
       await traffic.install(context);
 
       await use(traffic);
