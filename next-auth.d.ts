@@ -10,6 +10,13 @@ declare module "next-auth" {
       id?: string;
       isOnboarded: boolean;
       tutorialCompleted: boolean;
+      /**
+       * Whether `User.communityIntroSeenAt` is set (SCRUM-862). The session
+       * callback always sets it. It is optional only so the many hand-built
+       * test sessions that predate it still typecheck, and a reader should
+       * treat it as absent-means-false.
+       */
+      communityIntroSeen?: boolean;
       permission: Permission;
     } & DefaultSession["user"];
   }
@@ -17,6 +24,7 @@ declare module "next-auth" {
   interface User extends DefaultUser {
     isOnboarded: boolean;
     tutorialCompleted: boolean;
+    communityIntroSeenAt: Date | null;
     permission: Permission;
   }
 }

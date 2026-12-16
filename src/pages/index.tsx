@@ -22,6 +22,8 @@ import { authOptions } from "./api/auth/[...nextauth]";
 import { withCampaignParams } from "../utils/campaignParams";
 import Spinner from "../components/Spinner";
 import WelcomeTutorial from "../components/WelcomeTutorial";
+import CommunityIntro from "../components/CommunityIntro";
+import { shouldShowCommunityIntro } from "../utils/community/communityIntro";
 import { UserContext } from "../utils/userContext";
 import _, { debounce } from "lodash";
 import { SidebarPage } from "../components/Sidebar/Sidebar";
@@ -207,6 +209,7 @@ const NO_REQUESTS = { sent: [], received: [] };
 const Home: NextPage<any> = () => {
   const { data: session } = useSession();
   const [showTutorial, setShowTutorial] = useState(false);
+  const [showCommunityIntro, setShowCommunityIntro] = useState(false);
 
   const initialFilters: FiltersState = {
     days: 0,
@@ -538,11 +541,24 @@ const Home: NextPage<any> = () => {
       const shouldShowTutorial =
         session.user.isOnboarded && !session.user.tutorialCompleted;
       setShowTutorial(shouldShowTutorial);
+      // Never true alongside the tour: it requires `tutorialCompleted`.
+      setShowCommunityIntro(
+        shouldShowCommunityIntro({
+          communityEnabled: browserEnv.NEXT_PUBLIC_COMMUNITY_ENABLED,
+          isOnboarded: session.user.isOnboarded,
+          tutorialCompleted: session.user.tutorialCompleted,
+          communityIntroSeen: session.user.communityIntroSeen ?? false,
+        }),
+      );
     }
   }, [session, user]);
 
   const handleTutorialComplete = () => {
     setShowTutorial(false);
+  };
+
+  const handleCommunityIntroComplete = () => {
+    setShowCommunityIntro(false);
   };
 
   const handleUserSelect = (userId: string) => {
@@ -1123,6 +1139,12 @@ const Home: NextPage<any> = () => {
             sheetDetent={sheetDetent}
             setSheetDetent={setSheetDetent}
           />
+        )}
+
+        {/* One-time Community introduction for users who finished the tour
+            before it had a Community step (SCRUM-862) */}
+        {showCommunityIntro && (
+          <CommunityIntro onComplete={handleCommunityIntroComplete} />
         )}
 
         {/* No max-height utility on this div, and in particular none named

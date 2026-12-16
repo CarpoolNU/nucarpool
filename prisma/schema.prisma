@@ -205,6 +205,18 @@ model User {
   permission              Permission      @default(USER)
   isOnboarded             Boolean         @default(false) @map("is_onboarded")
   tutorialCompleted       Boolean         @default(false) @map("tutorial_completed")
+  // When this user was introduced to Community, and null until they have been
+  // (SCRUM-862). Written by `user.completeCommunityIntro` when the one-step
+  // introduction is dismissed, and by `user.completeTutorial` when the full
+  // tour, which has its own Community step, finishes. Both write it only while
+  // `NEXT_PUBLIC_COMMUNITY_ENABLED` is on and only where it is still null, so
+  // the first introduction is the one recorded.
+  //
+  // **Null is not "never saw anything about Community".** A user who finished
+  // the tour while the flag was off saw a coming-soon step, and is meant to be
+  // introduced properly at launch. That is also why no backfill was needed:
+  // this column shipped before the flag went on in production.
+  communityIntroSeenAt    DateTime?       @map("community_intro_seen_at")
   licenseSigned           Boolean         @default(false) @map("license_signed")
   // When the terms were accepted, and which wording was accepted. Written
   // together with `licenseSigned` by `user.acceptTerms`, which is their only

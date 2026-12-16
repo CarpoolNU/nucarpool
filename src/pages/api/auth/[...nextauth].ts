@@ -29,6 +29,10 @@ export const authOptions: NextAuthOptions = {
         session.user.id = user.id;
         session.user.isOnboarded = user.isOnboarded;
         session.user.tutorialCompleted = user.tutorialCompleted;
+        // A boolean rather than the timestamp: the client only asks whether
+        // the Community introduction is still owed (SCRUM-862), and a `Date`
+        // would arrive as a string anyway, since the session is plain JSON.
+        session.user.communityIntroSeen = user.communityIntroSeenAt != null;
         session.user.permission = user.permission;
       }
       return session;
