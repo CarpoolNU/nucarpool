@@ -6,6 +6,10 @@ import AzureADProvider from "next-auth/providers/azure-ad";
 import GoogleProvider from "next-auth/providers/google";
 import { isSignInAllowed } from "../../../server/authSignIn";
 import { createAuthAdapter } from "../../../server/authAdapter";
+import {
+  correctStoredDirectoryName,
+  fromDirectoryOrder,
+} from "../../../server/directoryName";
 
 export const authOptions: NextAuthOptions = {
   callbacks: {
@@ -27,6 +31,9 @@ export const authOptions: NextAuthOptions = {
     session({ session, user }) {
       if (session.user) {
         session.user.id = user.id;
+        // A staff account's stored name may still be surname-first until its
+        // owner next signs in and `events.signIn` corrects the row (SCRUM-870).
+        session.user.name = fromDirectoryOrder(user.name);
         session.user.isOnboarded = user.isOnboarded;
         session.user.tutorialCompleted = user.tutorialCompleted;
         // A boolean rather than the timestamp: the client only asks whether
@@ -36,6 +43,19 @@ export const authOptions: NextAuthOptions = {
         session.user.permission = user.permission;
       }
       return session;
+    },
+  },
+  events: {
+    /**
+     * NextAuth writes `User.name` only when it creates the user, so a staff
+     * account created before SCRUM-870 keeps its surname-first directory name
+     * until something rewrites it. This does, once, on its owner's next
+     * sign-in — and writes nothing for a name already in reading order.
+     * NextAuth catches and logs an event's error, so a failed write here
+     * cannot block the sign-in.
+     */
+    async signIn({ user }) {
+      await correctStoredDirectoryName(prisma, user);
     },
   },
   secret: serverEnv.NEXTAUTH_SECRET,
