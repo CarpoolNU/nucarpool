@@ -750,7 +750,7 @@ describe.each([
       expect(step.onHighlightStarted).toBeUndefined();
     });
 
-    it("makes no claim about what a handle hides, which SCRUM-749 is reviewing", () => {
+    it("makes no claim about what a handle hides, which the handle gate owns (SCRUM-749)", () => {
       const description = tourSteps().find(
         (s) => s.popover.title === COMMUNITY_STEP_TITLE,
       ).popover.description;

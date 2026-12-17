@@ -21,8 +21,21 @@
  * It states what a person needs before choosing: the handle is permanent, the
  * first-name option shows their first name to everyone in Community, and a
  * pseudonym is not anonymity. Spec §13.5 requires the last to be said plainly.
- * The wording is in SCRUM-749's disclosure review and must not be treated as
- * reviewed until that closes.
+ *
+ * **What the footer must keep saying (SCRUM-749).** Each clause is a fact
+ * about the code, and a rewrite that drops one overpromises:
+ *
+ * - **Admins can unmask.** `community.moderation.identify` serves any `ADMIN`
+ *   or `MANAGER` who holds a handle. The footer says "NUCarpool admins", not
+ *   "Northeastern staff": the permission is granted inside NUCarpool, and the
+ *   people holding it are not necessarily university employees.
+ * - **Only from a report.** `identify` takes a report id and nothing else, so
+ *   there is no lookup by handle.
+ * - **Every look is recorded.** `ModerationService.identify` writes its audit
+ *   row before it resolves the account, so no unmasking goes unlogged.
+ * - **Database access and correlation.** Spec §13.5 names both. The mapping
+ *   from handle to account is an ordinary row, and a handle does nothing about
+ *   writing style or posting times.
  *
  * Product UI — merges into NUCarpool.
  */
@@ -210,8 +223,11 @@ export const HandleGate = ({
           </fieldset>
 
           <p className="mt-4 max-w-prose text-sm text-gray-600">
-            Either way, a handle is not anonymity. Northeastern staff can still
-            link it to your account when they investigate a report.
+            Either way, a handle is not anonymity. NUCarpool admins can see
+            whose account a handle belongs to when they review a report, and
+            every time they look, it is recorded. People who run
+            NUCarpool&apos;s systems can also find it, and others may recognize
+            you from what you write or when you post.
           </p>
 
           <button
