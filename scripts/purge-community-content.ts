@@ -1,25 +1,28 @@
 /**
- * Hard-delete Community content past its retention window, and clear expired
- * rate-limit buckets (SCRUM-790, spec §9.4 and §6.2).
+ * Hard-delete Community content and reports past their retention windows, and
+ * clear expired rate-limit buckets (SCRUM-790, SCRUM-869, spec §9.4 and §6.2).
  *
- * **The window is decided: 90 days, on SCRUM-748** (2026-12-17), which is
- * where the reasoning and the alternatives are recorded, and restated in
- * `src/server/db/README.md` under "Community content retention". The owner is
- * the project lead. No Northeastern policy sets the number, because the
- * app is student-operated and its terms disclaim university responsibility for
- * its data. Spec §17.3's open question is closed.
- *
- * SCRUM-748 also decided two windows this script does not enforce yet: 90
- * days for hidden content and 12 months for resolved reports. SCRUM-869
- * extends the script to them.
+ * **The windows are decided on SCRUM-748** (2026-12-17): 90 days for removed
+ * content and 12 months for resolved reports. That ticket records the
+ * reasoning and the alternatives, and `src/server/db/README.md` restates them
+ * under "Community content retention". The owner is the project lead. No
+ * Northeastern policy sets the numbers, because the app is student-operated
+ * and its terms disclaim university responsibility for its data. Spec §17.3's
+ * open question is closed.
  *
  * What it deletes:
  *
- *   - **A post its author deleted more than the window ago**, together with
- *     every child row: all its comments (anyone's, live or not, because a
- *     comment cannot outlive its post), its votes and its saves.
- *   - **A comment its author deleted more than the window ago**, on a post that
- *     is not itself being purged.
+ *   - **A post removed more than the window ago**, together with every child
+ *     row: all its comments (anyone's, live or not, because a comment cannot
+ *     outlive its post), its votes and its saves. "Removed" means its author
+ *     deleted it or a moderator or the auto-hide hid it, and the window runs
+ *     from whichever came first (SCRUM-869). See {@link removedAt}.
+ *   - **A comment removed more than the window ago**, on a post that is not
+ *     itself being purged.
+ *   - **A resolved `community_report` more than 12 months after its
+ *     resolution**, `content_snapshot`, `message` and `review_note` with it —
+ *     except that a report whose target still exists keeps its row, with those
+ *     three columns set to null. See {@link reportAction}.
  *   - **`community_action_budget` rows whose window ended more than a day
  *     ago.** Each action's window length comes from `BUDGET_RULES`, so a
  *     day-long bucket is not mistaken for an hour-long one and cleared while it
@@ -32,13 +35,15 @@
  *     window** — "until resolution, then 90 days" (§9.4). For a post, that
  *     includes a report on any of its comments, since purging the post takes
  *     the comments with it. See {@link holdReason}.
- *   - **Hidden content that is not deleted, yet.** `hiddenAt` is a moderator's
- *     or the auto-hide's act, not the author's. SCRUM-748 gave it the same 90
- *     days, measured from the hide. SCRUM-869 is the work to enforce that.
- *   - **`community_report`, and so `content_snapshot`, yet.** A report
- *     outlives the target it describes by design: `target_id` is a plain id,
- *     not a relation. SCRUM-748 decided 12 months from resolution, and SCRUM-869
- *     enforces it.
+ *   - **Content that was hidden and then restored.** A moderator's `DISMISS`
+ *     clears `hiddenAt`, so restored content is live content again.
+ *   - **An open report**, however old. One last written more than twelve
+ *     months ago is listed as held, since a queue that old needs a moderator.
+ *   - **A report's row while its target exists.** `shouldAutoHide` reads a
+ *     `DISMISSED` report on a target as a moderator's veto against hiding it
+ *     again automatically, and it reads `status` alone, so a cleared row keeps
+ *     the veto while the personal text goes. The row is deleted on the first
+ *     run after the target is purged.
  *
  * How the delete stays safe (§6.2.3: the purge is the only hard-delete path):
  *
@@ -66,9 +71,13 @@
  *   - **It refuses a target it cannot identify**, by the rule
  *     `provision-community-categories.ts` uses, and prints the identified
  *     target before anything else. The connection string never prints.
- *   - **`--max` ceiling** (default 500) on the number of posts and comments one
- *     run would delete. Above it the whole run, budget rows included, refuses
- *     rather than deleting anything.
+ *   - **A report is deleted or cleared by one guarded statement**, whose
+ *     `WHERE` repeats the whole rule: resolved, past the window, and for a
+ *     delete, no target. Nothing writes a resolved report, and a target never
+ *     comes back once purged, so the statement cannot act on a stale plan.
+ *   - **`--max` ceiling** (default 500) on the number of posts, comments and
+ *     reports one run would delete or clear. Above it the whole run, budget
+ *     rows included, refuses rather than deleting anything.
  *   - **It prints ids and counts only**, never content.
  *   - **Re-running it is a no-op.** After deleting, it plans again and exits
  *     non-zero if anything eligible remains.
@@ -98,15 +107,28 @@ import {
 export type { Options };
 
 /**
- * Days a soft-deleted post or comment is kept before it is hard-deleted.
+ * Days a deleted or hidden post or comment is kept before it is hard-deleted.
  *
- * **Decided on SCRUM-748** (2026-12-17). It is spec §9.4's figure, now
- * confirmed. It is not the carpool records' 12 months, because the author
- * asked for this content to be deleted, and any report on it keeps its own
- * snapshot as evidence. A change to it is a retention-policy change and
- * belongs on a ticket, not in a drive-by edit.
+ * **Decided on SCRUM-748** (2026-12-17), one window for both kinds of
+ * removal. It is spec §9.4's figure, now confirmed. It is not the carpool
+ * records' 12 months, because the author asked for this content to be deleted
+ * or a moderator removed it, and any report on it keeps its own snapshot as
+ * evidence. A change to it is a retention-policy change and belongs on a
+ * ticket, not in a drive-by edit.
  */
 export const RETENTION_DAYS = 90;
+
+/**
+ * Months a resolved report is kept after its resolution.
+ *
+ * **Decided on SCRUM-748** (2026-12-17). The same twelve months as
+ * `PAIRING_RETENTION_MONTHS` and `CONTACT_RETENTION_MONTHS`, because a report
+ * serves the purpose those records serve: tracing a safety concern across a
+ * co-op cycle and the term after it. A separate constant rather than an import
+ * of either, for the reason `CONTACT_RETENTION_MONTHS` gives: they are
+ * policies that coincide, so shortening one must not silently shorten another.
+ */
+export const REPORT_RETENTION_MONTHS = 12;
 
 /** How long after its window ends a budget row is kept (SCRUM-790). */
 export const BUDGET_GRACE_MS = DAY_MS;
@@ -146,9 +168,22 @@ export const noChildren = (): ChildCounts => ({
   community_comment: 0,
 });
 
-/** Content soft-deleted strictly before this instant is past the window. */
+/** Content removed strictly before this instant is past the window. */
 export const contentCutoff = (now: Date): Date =>
   new Date(now.getTime() - RETENTION_DAYS * DAY_MS);
+
+/**
+ * A report resolved strictly before this instant is past its window.
+ *
+ * Calendar months, as `contactRetentionCutoff` counts them, so a report's
+ * lifetime does not depend on a leap day. In UTC rather than local time, so
+ * the boundary does not move with the timezone of the operator's machine.
+ */
+export const reportCutoff = (now: Date): Date => {
+  const cutoff = new Date(now.getTime());
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - REPORT_RETENTION_MONTHS);
+  return cutoff;
+};
 
 /**
  * A budget row for `action` whose `window_start` is strictly before this
@@ -166,7 +201,34 @@ export type ReportState = {
 
 /** Why a candidate is kept. `null` from {@link holdReason} means delete it. */
 export type Hold =
-  "not-deleted" | "inside-window" | "open-report" | "recently-resolved-report";
+  "not-removed" | "inside-window" | "open-report" | "recently-resolved-report";
+
+/** When content stopped being public, as the two columns that record it say. */
+export type Removal = { deletedAt: Date | null; hiddenAt: Date | null };
+
+/**
+ * When content stopped being public: the earlier of its author's delete and a
+ * hide, or `null` if neither has happened.
+ *
+ * The earlier, not the later, because the window measures how long content
+ * has been out of public view (SCRUM-748). A post hidden in March and deleted
+ * by its author in May has been gone since March.
+ */
+export const removedAt = ({ deletedAt, hiddenAt }: Removal): Date | null => {
+  if (deletedAt === null) {
+    return hiddenAt;
+  }
+  if (hiddenAt === null) {
+    return deletedAt;
+  }
+  return hiddenAt.getTime() < deletedAt.getTime() ? hiddenAt : deletedAt;
+};
+
+/** Which removal started the clock, for the operator. A tie reads "deleted". */
+const removedHow = (removal: Removal): "deleted" | "hidden" =>
+  removal.hiddenAt !== null && removedAt(removal) !== removal.deletedAt
+    ? "hidden"
+    : "deleted";
 
 /**
  * Whether content may be hard-deleted, and if not, why.
@@ -174,25 +236,27 @@ export type Hold =
  * Pure, and the single statement of the rule: the plan and the locked re-check
  * inside each delete's transaction both call it.
  *
- * Content is kept while it is not soft-deleted, while it was deleted within
- * the window, while any report on it is open, and for the window after any
- * report on it was resolved (§9.4: "until resolution, then 90 days").
+ * Content is kept while it is neither deleted nor hidden, while it was removed
+ * within the window, while any report on it is open, and for the window after
+ * any report on it was resolved (§9.4: "until resolution, then 90 days").
+ * Restored content has no `hiddenAt`, so it is held as `not-removed`.
  * `dateModified` is the resolution time: a resolve writes it explicitly, and
  * nothing writes a resolved report afterwards. An open report is checked
  * first, because it is the stronger reason and the one an operator most needs
  * to see.
  */
 export const holdReason = (
-  content: { deletedAt: Date | null; reports: readonly ReportState[] },
+  content: Removal & { reports: readonly ReportState[] },
   cutoff: Date,
 ): Hold | null => {
-  if (content.deletedAt === null) {
-    return "not-deleted";
+  const removed = removedAt(content);
+  if (removed === null) {
+    return "not-removed";
   }
   if (content.reports.some((report) => report.status === "OPEN")) {
     return "open-report";
   }
-  if (content.deletedAt.getTime() >= cutoff.getTime()) {
+  if (removed.getTime() >= cutoff.getTime()) {
     return "inside-window";
   }
   if (
@@ -205,32 +269,30 @@ export const holdReason = (
   return null;
 };
 
-/** A soft-deleted post, with everything purging it would take. */
-export type DeletedPost = {
+/** A deleted or hidden post, with everything purging it would take. */
+export type RemovedPost = Removal & {
   id: string;
-  deletedAt: Date;
   /** Reports on the post **and** on any of its comments. */
   reports: ReportState[];
   /** The rows purging it would delete from each child table. */
   children: ChildCounts;
 };
 
-/** A soft-deleted comment. */
-export type DeletedComment = {
+/** A deleted or hidden comment. */
+export type RemovedComment = Removal & {
   id: string;
   postId: string;
-  deletedAt: Date;
   /** Reports on this comment. */
   reports: ReportState[];
 };
 
-export type Held<T> = { item: T; reason: Hold };
+export type Held<T, R = Hold> = { item: T; reason: R };
 
 export type ContentPlan = {
-  posts: DeletedPost[];
-  comments: DeletedComment[];
-  heldPosts: Held<DeletedPost>[];
-  heldComments: Held<DeletedComment>[];
+  posts: RemovedPost[];
+  comments: RemovedComment[];
+  heldPosts: Held<RemovedPost>[];
+  heldComments: Held<RemovedComment>[];
 };
 
 /**
@@ -242,8 +304,8 @@ export type ContentPlan = {
  * does not touch the post.
  */
 export const planContent = (
-  posts: readonly DeletedPost[],
-  comments: readonly DeletedComment[],
+  posts: readonly RemovedPost[],
+  comments: readonly RemovedComment[],
   cutoff: Date,
 ): ContentPlan => {
   const plan: ContentPlan = {
@@ -275,6 +337,99 @@ export const planContent = (
   return plan;
 };
 
+/** A report last written before the report cutoff, as the plan sees it. */
+export type AgedReport = {
+  id: string;
+  status: CommunityReportStatus;
+  /** For a resolved report, when it was resolved. */
+  dateModified: Date;
+  /** Whether the post or comment `targetId` names still has a row. */
+  targetExists: boolean;
+  /** Whether any of `content_snapshot`, `message` and `review_note` is set. */
+  hasText: boolean;
+};
+
+/** What happens to a report past its window. */
+export type ReportAction = "delete" | "clear";
+
+/** Why a report past its window is kept as it is. */
+export type ReportHold = "open-report" | "inside-window";
+
+/**
+ * What the purge does with one report: delete it, clear it, keep it for a
+ * reason the operator should see, or nothing at all (`null`).
+ *
+ * Pure, and the single statement of the rule. The guarded statements in
+ * {@link PurgeStore.purgeReport} repeat it in their `WHERE`.
+ *
+ *   - **An open report is kept**, however old. Nothing has been decided about
+ *     it, so it is evidence still in use.
+ *   - **A report resolved at or after the cutoff is kept.** `dateModified` is
+ *     the resolution time, for the reason {@link holdReason} gives.
+ *   - **A resolved report whose target is gone is deleted.**
+ *   - **A resolved report whose target still exists is cleared, not
+ *     deleted.** `shouldAutoHide` reads a `DISMISSED` report as a veto, and
+ *     deleting the row would let fresh reports auto-hide content a moderator
+ *     has already ruled on. SCRUM-869 set the rule for `DISMISSED`, expecting a
+ *     `REVIEWED` report's target to be gone by then, since it was hidden and
+ *     has been purged. That holds once the purge runs on schedule, and until
+ *     it does a `REVIEWED` row on content still waiting to be purged is
+ *     cleared too: `hasReviewedReport` is what stops a later dismissal from
+ *     restoring a deliberate hide, so it must not vanish before the content
+ *     does.
+ *   - **A cleared report on a live target needs nothing**, which is what makes
+ *     a second run a no-op. It returns `null` rather than a hold, because it is
+ *     kept by design rather than waiting on anything, and listing every one
+ *     would grow without bound.
+ */
+export const reportAction = (
+  report: AgedReport,
+  cutoff: Date,
+): ReportAction | ReportHold | null => {
+  if (report.status === "OPEN") {
+    return "open-report";
+  }
+  if (report.dateModified.getTime() >= cutoff.getTime()) {
+    return "inside-window";
+  }
+  if (!report.targetExists) {
+    return "delete";
+  }
+  return report.hasText ? "clear" : null;
+};
+
+export type ReportPlan = {
+  delete: AgedReport[];
+  clear: AgedReport[];
+  held: Held<AgedReport, ReportHold>[];
+};
+
+/** What `--apply` would do to reports, and which it would keep and why. */
+export const planReports = (
+  reports: readonly AgedReport[],
+  cutoff: Date,
+): ReportPlan => {
+  const plan: ReportPlan = { delete: [], clear: [], held: [] };
+  for (const report of reports) {
+    const action = reportAction(report, cutoff);
+    if (action === "delete") {
+      plan.delete.push(report);
+    } else if (action === "clear") {
+      plan.clear.push(report);
+    } else if (action !== null) {
+      plan.held.push({ item: report, reason: action });
+    }
+  }
+  return plan;
+};
+
+/**
+ * The outcome of one report's guarded write. `deleted` and `cleared` can each
+ * differ from the plan: a report planned for clearing is deleted instead when
+ * this run purged its target first.
+ */
+export type ReportOutcome = "deleted" | "cleared" | "unchanged";
+
 /** The outcome of one locked delete. */
 export type PurgeOutcome =
   | {
@@ -299,14 +454,22 @@ export type PurgeOutcome =
  * run against an in-memory store.
  */
 export interface PurgeStore {
-  /** Every post soft-deleted before `cutoff`, with its reports and children. */
-  readDeletedPosts(cutoff: Date): Promise<DeletedPost[]>;
-  /** Every comment soft-deleted before `cutoff`, with its reports. */
-  readDeletedComments(cutoff: Date): Promise<DeletedComment[]>;
+  /** Every post removed before `cutoff`, with its reports and children. */
+  readRemovedPosts(cutoff: Date): Promise<RemovedPost[]>;
+  /** Every comment removed before `cutoff`, with its reports. */
+  readRemovedComments(cutoff: Date): Promise<RemovedComment[]>;
   /** Deletes the post and its children, if still eligible under lock. */
   purgePost(id: string, cutoff: Date): Promise<PurgeOutcome>;
   /** Deletes the comment, if still eligible under lock. */
   purgeComment(id: string, cutoff: Date): Promise<PurgeOutcome>;
+  /** Every report last written before `cutoff`, open or resolved. */
+  readAgedReports(cutoff: Date): Promise<AgedReport[]>;
+  /**
+   * Deletes the report if it is resolved before `cutoff` and its target is
+   * gone; otherwise clears its text if it is resolved before `cutoff` and has
+   * any. Each write's `WHERE` carries its whole condition.
+   */
+  purgeReport(id: string, cutoff: Date): Promise<ReportOutcome>;
   /** Budget rows for `action` whose window starts before `before`. */
   countExpiredBudget(
     action: CommunityBudgetAction,
@@ -374,17 +537,38 @@ const lockReports = async (
 const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && [...a].sort().join() === [...b].sort().join();
 
+/**
+ * The SQL form of `removedAt(row) < cutoff`, for the table aliased `alias`.
+ *
+ * The earlier of two nullable instants is before the cutoff exactly when
+ * either one is, and a `NULL` column compares as unknown, so it never matches
+ * by itself. `LEAST` would not do: it is `NULL` when either argument is.
+ * `alias` is a constant at every call site, never input, which is what makes
+ * splicing it with `Prisma.raw` safe; `null` leaves the columns unqualified,
+ * for a single-table `DELETE`.
+ */
+const removedBefore = (alias: "p" | "c" | null, cutoff: Date): Prisma.Sql => {
+  const prefix = alias === null ? "" : `${alias}.`;
+  return Prisma.sql`(${Prisma.raw(`${prefix}\`deleted_at\``)} < ${cutoff}
+           OR ${Prisma.raw(`${prefix}\`hidden_at\``)} < ${cutoff})`;
+};
+
+/** A `0`/`1` from MySQL, which the driver may hand back as a `bigint`. */
+const isTrue = (value: bigint | number | boolean): boolean =>
+  Number(value) === 1;
+
 export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
-  // No index serves `deleted_at`, so each read scans its table, like the
-  // reconciliation's `GROUP BY`. It is an occasional operator's read, not a
-  // request path.
-  readDeletedPosts: async (cutoff) => {
-    const posts = await prisma.$queryRaw<{ id: string; deleted_at: Date }[]>`
-      SELECT \`id\`, \`deleted_at\`
-        FROM \`community_post\`
-       WHERE \`deleted_at\` IS NOT NULL
-         AND \`deleted_at\` < ${cutoff}
-       ORDER BY \`id\``;
+  // No index serves `deleted_at` or `hidden_at`, so each read scans its table,
+  // like the reconciliation's `GROUP BY`. It is an occasional operator's read,
+  // not a request path.
+  readRemovedPosts: async (cutoff) => {
+    const posts = await prisma.$queryRaw<
+      { id: string; deleted_at: Date | null; hidden_at: Date | null }[]
+    >`
+      SELECT p.\`id\`, p.\`deleted_at\`, p.\`hidden_at\`
+        FROM \`community_post\` AS p
+       WHERE ${removedBefore("p", cutoff)}
+       ORDER BY p.\`id\``;
     const counts = new Map<string, ChildCounts>();
     for (const { table } of POST_CHILDREN) {
       const rows = await prisma.$queryRaw<
@@ -393,8 +577,7 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
         SELECT c.\`post_id\`, COUNT(*) AS n
           FROM ${Prisma.raw(`\`${table}\``)} AS c
           JOIN \`community_post\` AS p ON p.\`id\` = c.\`post_id\`
-         WHERE p.\`deleted_at\` IS NOT NULL
-           AND p.\`deleted_at\` < ${cutoff}
+         WHERE ${removedBefore("p", cutoff)}
          GROUP BY c.\`post_id\``;
       for (const row of rows) {
         const entry = counts.get(row.post_id) ?? noChildren();
@@ -408,8 +591,7 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
           FROM \`community_report\` AS r
           JOIN \`community_post\` AS p
             ON r.\`target_type\` = 'POST' AND r.\`target_id\` = p.\`id\`
-         WHERE p.\`deleted_at\` IS NOT NULL
-           AND p.\`deleted_at\` < ${cutoff}
+         WHERE ${removedBefore("p", cutoff)}
         UNION ALL
         SELECT c.\`post_id\` AS owner_id, r.\`status\`, r.\`date_modified\`
           FROM \`community_report\` AS r
@@ -417,39 +599,43 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
             ON r.\`target_type\` = 'COMMENT' AND r.\`target_id\` = c.\`id\`
           JOIN \`community_post\` AS p
             ON p.\`id\` = c.\`post_id\`
-         WHERE p.\`deleted_at\` IS NOT NULL
-           AND p.\`deleted_at\` < ${cutoff}`,
+         WHERE ${removedBefore("p", cutoff)}`,
     );
     return posts.map((row) => ({
       id: row.id,
       deletedAt: row.deleted_at,
+      hiddenAt: row.hidden_at,
       reports: reports.get(row.id) ?? [],
       children: counts.get(row.id) ?? noChildren(),
     }));
   },
 
-  readDeletedComments: async (cutoff) => {
+  readRemovedComments: async (cutoff) => {
     const comments = await prisma.$queryRaw<
-      { id: string; post_id: string; deleted_at: Date }[]
+      {
+        id: string;
+        post_id: string;
+        deleted_at: Date | null;
+        hidden_at: Date | null;
+      }[]
     >`
-      SELECT \`id\`, \`post_id\`, \`deleted_at\`
-        FROM \`community_comment\`
-       WHERE \`deleted_at\` IS NOT NULL
-         AND \`deleted_at\` < ${cutoff}
-       ORDER BY \`id\``;
+      SELECT c.\`id\`, c.\`post_id\`, c.\`deleted_at\`, c.\`hidden_at\`
+        FROM \`community_comment\` AS c
+       WHERE ${removedBefore("c", cutoff)}
+       ORDER BY c.\`id\``;
     const reports = groupReports(
       await prisma.$queryRaw<ReportRow[]>`
         SELECT r.\`target_id\` AS owner_id, r.\`status\`, r.\`date_modified\`
           FROM \`community_report\` AS r
           JOIN \`community_comment\` AS c
             ON r.\`target_type\` = 'COMMENT' AND r.\`target_id\` = c.\`id\`
-         WHERE c.\`deleted_at\` IS NOT NULL
-           AND c.\`deleted_at\` < ${cutoff}`,
+         WHERE ${removedBefore("c", cutoff)}`,
     );
     return comments.map((row) => ({
       id: row.id,
       postId: row.post_id,
       deletedAt: row.deleted_at,
+      hiddenAt: row.hidden_at,
       reports: reports.get(row.id) ?? [],
     }));
   },
@@ -460,8 +646,8 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
     prisma.$transaction(async (tx): Promise<PurgeOutcome> => {
       // Unlocked, only to know which comments' reports to lock. The locked
       // read below must agree, or the candidate is skipped. Nothing adds a
-      // comment to a deleted post — `lockPostForUpdate` refuses one — so a
-      // disagreement means something this script does not expect.
+      // comment to a deleted or hidden post — `lockPostForUpdate` refuses
+      // both — so a disagreement means something this script does not expect.
       const unlocked = await tx.$queryRaw<{ id: string }[]>`
         SELECT \`id\` FROM \`community_comment\` WHERE \`post_id\` = ${id}`;
       const commentIds = unlocked.map((row) => row.id);
@@ -475,8 +661,10 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
         SELECT \`id\` FROM \`community_comment\`
          WHERE \`post_id\` = ${id}
            FOR UPDATE`;
-      const posts = await tx.$queryRaw<{ deleted_at: Date | null }[]>`
-        SELECT \`deleted_at\` FROM \`community_post\`
+      const posts = await tx.$queryRaw<
+        { deleted_at: Date | null; hidden_at: Date | null }[]
+      >`
+        SELECT \`deleted_at\`, \`hidden_at\` FROM \`community_post\`
          WHERE \`id\` = ${id}
            FOR UPDATE`;
       if (posts.length === 0) {
@@ -491,7 +679,11 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
         return { purged: false, reason: "children-changed" };
       }
       const reason = holdReason(
-        { deletedAt: posts[0].deleted_at, reports },
+        {
+          deletedAt: posts[0].deleted_at,
+          hiddenAt: posts[0].hidden_at,
+          reports,
+        },
         cutoff,
       );
       if (reason !== null) {
@@ -506,8 +698,7 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
       const post = await tx.$executeRaw`
         DELETE FROM \`community_post\`
          WHERE \`id\` = ${id}
-           AND \`deleted_at\` IS NOT NULL
-           AND \`deleted_at\` < ${cutoff}`;
+           AND ${removedBefore(null, cutoff)}`;
       if (post !== 1) {
         // Unreachable while the row is locked and was just judged eligible;
         // throwing rolls the children back rather than orphan-proofing by
@@ -520,20 +711,26 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
     }),
 
   // Lock order: the comment's reports, then the comment — a review's order.
-  // The post is not locked: a deleted comment is not in `comment_count`, so
-  // removing it moves no counter.
+  // The post is not locked: neither a deleted comment nor a hidden one is in
+  // `comment_count` (SCRUM-806), so removing it moves no counter.
   purgeComment: (id, cutoff) =>
     prisma.$transaction(async (tx): Promise<PurgeOutcome> => {
       const reports = await lockReports(tx, "COMMENT", [id]);
-      const rows = await tx.$queryRaw<{ deleted_at: Date | null }[]>`
-        SELECT \`deleted_at\` FROM \`community_comment\`
+      const rows = await tx.$queryRaw<
+        { deleted_at: Date | null; hidden_at: Date | null }[]
+      >`
+        SELECT \`deleted_at\`, \`hidden_at\` FROM \`community_comment\`
          WHERE \`id\` = ${id}
            FOR UPDATE`;
       if (rows.length === 0) {
         return { purged: false, reason: "gone" };
       }
       const reason = holdReason(
-        { deletedAt: rows[0].deleted_at, reports },
+        {
+          deletedAt: rows[0].deleted_at,
+          hiddenAt: rows[0].hidden_at,
+          reports,
+        },
         cutoff,
       );
       if (reason !== null) {
@@ -542,8 +739,7 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
       const deleted = await tx.$executeRaw`
         DELETE FROM \`community_comment\`
          WHERE \`id\` = ${id}
-           AND \`deleted_at\` IS NOT NULL
-           AND \`deleted_at\` < ${cutoff}`;
+           AND ${removedBefore(null, cutoff)}`;
       if (deleted !== 1) {
         throw new Error(
           `comment ${id}: expected to delete 1 row, deleted ${deleted}`,
@@ -551,6 +747,88 @@ export const prismaPurgeStore = (prisma: PrismaClient): PurgeStore => ({
       }
       return { purged: true, children: noChildren() };
     }),
+
+  // No index serves `date_modified`, so this scans the table, as the content
+  // reads do. `target_id` is a plain id rather than a relation, so whether the
+  // target exists is a lookup by primary key in its own table.
+  readAgedReports: async (cutoff) => {
+    const rows = await prisma.$queryRaw<
+      {
+        id: string;
+        status: CommunityReportStatus;
+        date_modified: Date;
+        target_exists: bigint | number;
+        has_text: bigint | number;
+      }[]
+    >`
+      SELECT r.\`id\`, r.\`status\`, r.\`date_modified\`,
+             CASE r.\`target_type\`
+               WHEN 'POST' THEN EXISTS (
+                 SELECT 1 FROM \`community_post\` AS p
+                  WHERE p.\`id\` = r.\`target_id\`)
+               ELSE EXISTS (
+                 SELECT 1 FROM \`community_comment\` AS c
+                  WHERE c.\`id\` = r.\`target_id\`)
+             END AS target_exists,
+             (r.\`content_snapshot\` IS NOT NULL
+               OR r.\`message\` IS NOT NULL
+               OR r.\`review_note\` IS NOT NULL) AS has_text
+        FROM \`community_report\` AS r
+       WHERE r.\`date_modified\` < ${cutoff}
+       ORDER BY r.\`id\``;
+    return rows.map((row) => ({
+      id: row.id,
+      status: row.status,
+      dateModified: row.date_modified,
+      targetExists: isTrue(row.target_exists),
+      hasText: isTrue(row.has_text),
+    }));
+  },
+
+  // Two guarded statements and no transaction, the way
+  // `PrismaReportRepository.resolve` writes a report: each `WHERE` carries its
+  // whole condition, and MySQL evaluates it against the row it is changing.
+  // A locked read first would add nothing. No write path touches a resolved
+  // report (every one of them requires `status = 'OPEN'`), a resolved report
+  // never reopens, and a purged target never comes back, so the only thing
+  // that can change under the plan is a target being purged, which turns a
+  // clear into a delete, and the delete is tried first.
+  //
+  // Raw SQL bypasses `@updatedAt`, so clearing leaves `date_modified` at the
+  // resolution time, which is what the next run measures from.
+  purgeReport: async (id, cutoff) => {
+    const deleted = await prisma.$executeRaw`
+      DELETE FROM \`community_report\`
+       WHERE \`id\` = ${id}
+         AND \`status\` <> 'OPEN'
+         AND \`date_modified\` < ${cutoff}
+         AND NOT EXISTS (
+           SELECT 1 FROM \`community_post\` AS p
+            WHERE \`community_report\`.\`target_type\` = 'POST'
+              AND p.\`id\` = \`community_report\`.\`target_id\`)
+         AND NOT EXISTS (
+           SELECT 1 FROM \`community_comment\` AS c
+            WHERE \`community_report\`.\`target_type\` = 'COMMENT'
+              AND c.\`id\` = \`community_report\`.\`target_id\`)`;
+    if (deleted === 1) {
+      return "deleted";
+    }
+    // The text predicate keeps the count honest: Prisma reports matched rows,
+    // not changed ones, so without it an already-cleared row would read as a
+    // second clear.
+    const cleared = await prisma.$executeRaw`
+      UPDATE \`community_report\`
+         SET \`content_snapshot\` = NULL,
+             \`message\` = NULL,
+             \`review_note\` = NULL
+       WHERE \`id\` = ${id}
+         AND \`status\` <> 'OPEN'
+         AND \`date_modified\` < ${cutoff}
+         AND (\`content_snapshot\` IS NOT NULL
+           OR \`message\` IS NOT NULL
+           OR \`review_note\` IS NOT NULL)`;
+    return cleared === 1 ? "cleared" : "unchanged";
+  },
 
   countExpiredBudget: async (action, before) => {
     const rows = await prisma.$queryRaw<{ n: bigint | number }[]>`
@@ -597,16 +875,20 @@ export const describeChildren = (children: ChildCounts): string =>
     ", ",
   );
 
-/** The plan as the operator reads it: ids and counts, never content. */
+/** `"deleted 2026-06-01"` or `"hidden 2026-06-01"`: which removal started the clock. */
+const describeRemoval = (removal: Removal): string =>
+  `${removedHow(removal)} ${day(removedAt(removal) as Date)}`;
+
+/** The content plan as the operator reads it: ids and counts, never content. */
 export const formatPlan = (plan: ContentPlan): string[] => [
   ...plan.posts.map(
     (post) =>
-      `  post       ${post.id}: deleted ${day(post.deletedAt)}, with ` +
+      `  post       ${post.id}: ${describeRemoval(post)}, with ` +
       describeChildren(post.children),
   ),
   ...plan.comments.map(
     (comment) =>
-      `  comment    ${comment.id}: deleted ${day(comment.deletedAt)}, ` +
+      `  comment    ${comment.id}: ${describeRemoval(comment)}, ` +
       `on post ${comment.postId}`,
   ),
   ...plan.heldPosts.map(
@@ -617,6 +899,21 @@ export const formatPlan = (plan: ContentPlan): string[] => [
   ),
 ];
 
+/** The report plan as the operator reads it: ids and dates, never text. */
+export const formatReportPlan = (plan: ReportPlan): string[] => [
+  ...plan.delete.map(
+    (report) =>
+      `  report     ${report.id}: ${report.status} ${day(report.dateModified)}, ` +
+      "target gone, delete",
+  ),
+  ...plan.clear.map(
+    (report) =>
+      `  report     ${report.id}: ${report.status} ${day(report.dateModified)}, ` +
+      "target exists, clear text",
+  ),
+  ...plan.held.map(({ item, reason }) => `  held report ${item.id}: ${reason}`),
+];
+
 export type BudgetPlan = {
   action: CommunityBudgetAction;
   before: Date;
@@ -625,7 +922,9 @@ export type BudgetPlan = {
 
 export type PurgeResult = {
   cutoff: Date;
+  reportCutoff: Date;
   plan: ContentPlan;
+  reports: ReportPlan;
   budget: BudgetPlan[];
   /** `true` when the run stopped at the `--max` ceiling without deleting. */
   refused: boolean;
@@ -633,19 +932,40 @@ export type PurgeResult = {
   purgedComments: string[];
   /** Rows removed with the purged posts. */
   childRows: ChildCounts;
+  deletedReports: string[];
+  clearedReports: string[];
   skipped: { id: string; reason: string }[];
   budgetDeleted: number;
   /**
-   * The plan recomputed after deleting. `null` on a dry run, a refusal, or
-   * when there was nothing to delete. Empty lists after a clean `--apply`.
+   * The content plan recomputed after deleting. `null` on a dry run, a
+   * refusal, or when there was nothing to do. Empty lists after a clean
+   * `--apply`.
    */
   afterwards: ContentPlan | null;
+  /** The report plan recomputed after deleting, on the same terms. */
+  reportsAfterwards: ReportPlan | null;
 };
 
 const ACTIONS = Object.keys(BUDGET_RULES) as CommunityBudgetAction[];
 
+const readContentPlan = async (
+  store: PurgeStore,
+  cutoff: Date,
+): Promise<ContentPlan> =>
+  planContent(
+    await store.readRemovedPosts(cutoff),
+    await store.readRemovedComments(cutoff),
+    cutoff,
+  );
+
 /**
  * One run: plan, report, and on `--apply` delete and plan again.
+ *
+ * Content goes before reports, so a report whose target this run purges is
+ * deleted in the same run rather than cleared and deleted by the next one.
+ * Nothing a report step does can change a content decision: content is held
+ * only by open reports and by reports resolved inside the 90-day window, and
+ * the report step touches neither.
  *
  * `now` is a parameter so the unit suite can place content on either side of
  * the window without a clock.
@@ -657,10 +977,11 @@ export const purgeCommunity = async (
   log: (line: string) => void = console.log,
 ): Promise<PurgeResult> => {
   const cutoff = contentCutoff(now);
-  const plan = planContent(
-    await store.readDeletedPosts(cutoff),
-    await store.readDeletedComments(cutoff),
-    cutoff,
+  const reportsBefore = reportCutoff(now);
+  const plan = await readContentPlan(store, cutoff);
+  const reports = planReports(
+    await store.readAgedReports(reportsBefore),
+    reportsBefore,
   );
   const budget: BudgetPlan[] = [];
   for (const action of ACTIONS) {
@@ -673,31 +994,41 @@ export const purgeCommunity = async (
   }
   const budgetRows = budget.reduce((total, entry) => total + entry.rows, 0);
   const contentCount = plan.posts.length + plan.comments.length;
+  const reportCount = reports.delete.length + reports.clear.length;
 
   const result: PurgeResult = {
     cutoff,
+    reportCutoff: reportsBefore,
     plan,
+    reports,
     budget,
     refused: false,
     purgedPosts: [],
     purgedComments: [],
     childRows: noChildren(),
+    deletedReports: [],
+    clearedReports: [],
     skipped: [],
     budgetDeleted: 0,
     afterwards: null,
+    reportsAfterwards: null,
   };
 
   log(
-    `Retention window: ${RETENTION_DAYS} days (decided on SCRUM-748). ` +
-      `Content deleted before ${cutoff.toISOString()} is past it.`,
+    `Retention windows (decided on SCRUM-748): content ${RETENTION_DAYS} days, ` +
+      `reports ${REPORT_RETENTION_MONTHS} months. Content deleted or hidden ` +
+      `before ${cutoff.toISOString()} is past it; reports resolved before ` +
+      `${reportsBefore.toISOString()} are past theirs.`,
   );
   log(
     `${plan.posts.length} post(s) and ${plan.comments.length} comment(s) to ` +
       `delete; ${plan.heldPosts.length} post(s) and ` +
       `${plan.heldComments.length} comment(s) held. ` +
+      `${reports.delete.length} report(s) to delete and ` +
+      `${reports.clear.length} to clear; ${reports.held.length} held. ` +
       `${budgetRows} expired budget row(s).`,
   );
-  for (const line of formatPlan(plan)) {
+  for (const line of [...formatPlan(plan), ...formatReportPlan(reports)]) {
     log(line);
   }
   for (const entry of budget) {
@@ -709,18 +1040,19 @@ export const purgeCommunity = async (
     }
   }
 
-  if (contentCount === 0 && budgetRows === 0) {
+  if (contentCount === 0 && reportCount === 0 && budgetRows === 0) {
     log(
-      "\nNothing to do: no content is past the window and no budget row has expired.",
+      "\nNothing to do: no content or report is past its window and no " +
+        "budget row has expired.",
     );
     return result;
   }
 
-  if (contentCount > options.max) {
+  if (contentCount + reportCount > options.max) {
     log(
-      `\nRefusing to run: ${contentCount} posts and comments are eligible, ` +
-        `more than --max ${options.max}. Check the plan, then re-run with a ` +
-        `higher --max.`,
+      `\nRefusing to run: ${contentCount} posts and comments and ` +
+        `${reportCount} reports are eligible, more than --max ${options.max}. ` +
+        "Check the plan, then re-run with a higher --max.",
     );
     result.refused = true;
     return result;
@@ -750,6 +1082,16 @@ export const purgeCommunity = async (
       result.skipped.push({ id: comment.id, reason: outcome.reason });
     }
   }
+  for (const report of [...reports.delete, ...reports.clear]) {
+    const outcome = await store.purgeReport(report.id, reportsBefore);
+    if (outcome === "deleted") {
+      result.deletedReports.push(report.id);
+    } else if (outcome === "cleared") {
+      result.clearedReports.push(report.id);
+    } else {
+      result.skipped.push({ id: report.id, reason: "unchanged" });
+    }
+  }
   for (const entry of budget) {
     if (entry.rows === 0) {
       continue;
@@ -771,6 +1113,8 @@ export const purgeCommunity = async (
     `\nDeleted ${result.purgedPosts.length} post(s) with ` +
       `${describeChildren(result.childRows)}; ` +
       `${result.purgedComments.length} comment(s) on their own; ` +
+      `${result.deletedReports.length} report(s), and cleared the text of ` +
+      `${result.clearedReports.length}; ` +
       `${result.budgetDeleted} budget row(s).`,
   );
   for (const skip of result.skipped) {
@@ -781,10 +1125,10 @@ export const purgeCommunity = async (
       "orphans (spec §9.3).",
   );
 
-  result.afterwards = planContent(
-    await store.readDeletedPosts(cutoff),
-    await store.readDeletedComments(cutoff),
-    cutoff,
+  result.afterwards = await readContentPlan(store, cutoff);
+  result.reportsAfterwards = planReports(
+    await store.readAgedReports(reportsBefore),
+    reportsBefore,
   );
   return result;
 };
@@ -822,23 +1166,26 @@ const main = async (): Promise<number> => {
     if (result.refused) {
       return 2;
     }
-    const remaining = result.afterwards
-      ? result.afterwards.posts.length + result.afterwards.comments.length
-      : 0;
-    if (remaining > 0 && result.afterwards) {
+    const content = result.afterwards;
+    const reports = result.reportsAfterwards;
+    const remaining =
+      (content ? content.posts.length + content.comments.length : 0) +
+      (reports ? reports.delete.length + reports.clear.length : 0);
+    if (remaining > 0) {
       console.error(
-        "\nContent past the window remains after deleting:\n" +
-          formatPlan({
-            ...result.afterwards,
-            heldPosts: [],
-            heldComments: [],
-          }).join("\n") +
+        "\nWork past a window remains after deleting:\n" +
+          [
+            ...(content
+              ? formatPlan({ ...content, heldPosts: [], heldComments: [] })
+              : []),
+            ...(reports ? formatReportPlan({ ...reports, held: [] }) : []),
+          ].join("\n") +
           "\nRe-run the dry run to see why before running --apply again.",
       );
       return 1;
     }
-    if (result.afterwards) {
-      console.log("Verified: nothing past the window remains to delete.");
+    if (content) {
+      console.log("Verified: nothing past a window remains to delete.");
     }
     return 0;
   } finally {
