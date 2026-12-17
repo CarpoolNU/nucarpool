@@ -114,6 +114,23 @@ describe("createAuthAdapter — createUser", () => {
     });
   });
 
+  it("stores a staff directory name in reading order (SCRUM-870)", async () => {
+    // Azure AD's `name` claim for a staff account is surname-first. This is
+    // the only place a name enters `User.name` from the provider, so a new
+    // account is stored the right way round from its first sign-in.
+    const { client, create } = clientStub();
+
+    await createAuthAdapter(client).createUser!({
+      id: "ignored",
+      name: "Cho, Jonathan",
+      email: "staff@northeastern.edu",
+      emailVerified: null,
+      image: null,
+    });
+
+    expect(create.mock.calls[0][0].data.name).toBe("Jonathan Cho");
+  });
+
   it("returns an empty string rather than null for a missing email", async () => {
     // NextAuth's `AdapterUser` types `email` as a string, but the column is
     // nullable. Returning null here would violate the type the session layer

@@ -1,6 +1,7 @@
 import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import type { Adapter } from "next-auth/adapters";
 import { Prisma } from "@prisma/client";
+import { fromDirectoryOrder } from "./directoryName";
 
 /** The application's Prisma client, typed without importing it at runtime. */
 type AppPrismaClient = (typeof import("./db/client"))["prisma"];
@@ -58,6 +59,8 @@ export const createAuthAdapter = (p: AppPrismaClient): Adapter => {
       const user = await p.user.create({
         data: {
           ...data,
+          // Staff directory names arrive surname-first (SCRUM-870).
+          name: fromDirectoryOrder(data.name),
           image: null,
         },
       });
