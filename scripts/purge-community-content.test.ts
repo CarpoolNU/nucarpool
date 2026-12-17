@@ -35,7 +35,7 @@ import {
  *
  * The boundary tests state their instants as literals rather than deriving
  * them from `RETENTION_DAYS`, so a change to the window fails them, which is
- * the point: the window is a retention commitment, and SCRUM-748 owns it.
+ * the point: the window is a retention commitment, decided on SCRUM-748.
  *
  * Importing the module is safe because it only calls `main()` when run
  * directly.
@@ -393,7 +393,10 @@ describe("purgeCommunity", () => {
     ).toEqual(["VOTE"]);
     expect(state.writes).toBe(0);
     expect(result.afterwards).toBeNull();
-    expect(lines.join("\n")).toContain("PROVISIONAL");
+    expect(lines.join("\n")).toContain(
+      "Retention window: 90 days (decided on SCRUM-748).",
+    );
+    expect(lines.join("\n")).not.toContain("PROVISIONAL");
     expect(lines.join("\n")).toContain(
       "post       old-post: deleted 2026-06-01, with 2 vote(s), 1 save(s), 2 comment(s)",
     );
