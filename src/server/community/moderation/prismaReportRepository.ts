@@ -104,8 +104,12 @@ export class PrismaReportRepository implements ReportRepository {
    * reads the outcome at all, since it re-counts on every filing (SCRUM-808).
    * Reading the count would also bet on `CLIENT_FOUND_ROWS`: an OPEN
    * report re-filed with the same reason and message matches the row without
-   * changing it. A future delete path would turn this silent `"updated"` into
-   * a lost report.
+   * changing it. The one delete path, `purge-community-content.ts`
+   * (SCRUM-869), removes only reports resolved more than twelve months ago,
+   * which this `UPDATE` never matches anyway. A re-report that loses a race
+   * with that delete is acknowledged and changes nothing, which is what it
+   * would have done had the row survived. A delete path for OPEN reports
+   * would turn this silent `"updated"` into a lost report.
    */
   async upsert(
     input: Omit<StoredReport, "id" | "status" | "reviewedById" | "reviewNote">,
