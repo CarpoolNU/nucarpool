@@ -2,13 +2,16 @@
  * Hard-delete Community content past its retention window, and clear expired
  * rate-limit buckets (SCRUM-790, spec §9.4 and §6.2).
  *
- * **The window is provisional.** Spec §9.4 says a soft-deleted post or comment
- * is hard-deleted 90 days after deletion, and §17.3 says that number has never
- * been checked against any Northeastern records-retention or student-privacy
- * requirement. SCRUM-748 owns that decision and had not made it when this was
- * written, so {@link RETENTION_DAYS} is the spec's figure, held in one constant
- * so that the decision is a one-line change. Do not run `--apply` against a
- * shared database until SCRUM-748 records an owner and a window.
+ * **The window is decided: 90 days, on SCRUM-748** (2026-12-17), which is
+ * where the reasoning and the alternatives are recorded, and restated in
+ * `src/server/db/README.md` under "Community content retention". The owner is
+ * the project lead. No Northeastern policy sets the number, because the
+ * app is student-operated and its terms disclaim university responsibility for
+ * its data. Spec §17.3's open question is closed.
+ *
+ * SCRUM-748 also decided two windows this script does not enforce yet: 90
+ * days for hidden content and 12 months for resolved reports. SCRUM-869
+ * extends the script to them.
  *
  * What it deletes:
  *
@@ -29,11 +32,13 @@
  *     window** — "until resolution, then 90 days" (§9.4). For a post, that
  *     includes a report on any of its comments, since purging the post takes
  *     the comments with it. See {@link holdReason}.
- *   - **Hidden content that is not deleted.** `hiddenAt` is a moderator's or
- *     the auto-hide's act, and §9.4 sets no window for it; SCRUM-748 asks for
- *     one. A hide is not a delete.
- *   - **`community_report`, and so `content_snapshot`.** A report outlives the
- *     target it describes by design: `target_id` is a plain id, not a relation.
+ *   - **Hidden content that is not deleted, yet.** `hiddenAt` is a moderator's
+ *     or the auto-hide's act, not the author's. SCRUM-748 gave it the same 90
+ *     days, measured from the hide. SCRUM-869 is the work to enforce that.
+ *   - **`community_report`, and so `content_snapshot`, yet.** A report
+ *     outlives the target it describes by design: `target_id` is a plain id,
+ *     not a relation. SCRUM-748 decided 12 months from resolution, and SCRUM-869
+ *     enforces it.
  *
  * How the delete stays safe (§6.2.3: the purge is the only hard-delete path):
  *
@@ -95,8 +100,11 @@ export type { Options };
 /**
  * Days a soft-deleted post or comment is kept before it is hard-deleted.
  *
- * **PROVISIONAL: spec §9.4's figure, pending SCRUM-748.** Change it here, and
- * only here, once that ticket records the decided window.
+ * **Decided on SCRUM-748** (2026-12-17). It is spec §9.4's figure, now
+ * confirmed. It is not the carpool records' 12 months, because the author
+ * asked for this content to be deleted, and any report on it keeps its own
+ * snapshot as evidence. A change to it is a retention-policy change and
+ * belongs on a ticket, not in a drive-by edit.
  */
 export const RETENTION_DAYS = 90;
 
@@ -680,9 +688,8 @@ export const purgeCommunity = async (
   };
 
   log(
-    `Retention window: ${RETENTION_DAYS} days (PROVISIONAL: spec §9.4, ` +
-      `pending SCRUM-748). Content deleted before ${cutoff.toISOString()} ` +
-      `is past it.`,
+    `Retention window: ${RETENTION_DAYS} days (decided on SCRUM-748). ` +
+      `Content deleted before ${cutoff.toISOString()} is past it.`,
   );
   log(
     `${plan.posts.length} post(s) and ${plan.comments.length} comment(s) to ` +
