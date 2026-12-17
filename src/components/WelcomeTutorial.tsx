@@ -68,10 +68,10 @@ export const SAFETY_STEP_DESCRIPTION =
  *
  * The on-state copy names the handle requirement and nothing more about the
  * handle. `handleGate.tsx` is where a user is told what a handle does and does
- * not hide, and that wording is under review (SCRUM-749), so this step must
- * not make a privacy claim of its own. That the handle cannot be changed is
- * stated there too, and is not a privacy claim. "Post, reply or vote" are
- * three of the actions the gate guards, not the whole list.
+ * not hide, in wording settled by SCRUM-749, so this step must not make a
+ * privacy claim of its own that could drift from it. That the handle cannot be
+ * changed is stated there too, and is not a privacy claim. "Post, reply or
+ * vote" are three of the actions the gate guards, not the whole list.
  */
 export const COMMUNITY_STEP_TITLE = "This is Community";
 export const COMMUNITY_STEP_DESCRIPTION =

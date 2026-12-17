@@ -100,7 +100,7 @@ describe("the handle gate", () => {
     );
     expect(
       screen.getByText(
-        "Either way, a handle is not anonymity. Northeastern staff can still link it to your account when they investigate a report.",
+        "Either way, a handle is not anonymity. NUCarpool admins can see whose account a handle belongs to when they review a report, and every time they look, it is recorded. People who run NUCarpool's systems can also find it, and others may recognize you from what you write or when you post.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/You can't change it later/)).toBeInTheDocument();

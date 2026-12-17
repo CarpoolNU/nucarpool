@@ -16,11 +16,10 @@
  * above the feed explains all three, and it is one tap from the gate.
  *
  * **The gate opens in place.** It is `HandleGate` itself, the same component
- * the composer and the thread use, so the disclosure text SCRUM-749 is
- * reviewing has one copy. Opening it here rather than linking to
- * `/community/new` means the student is back on the feed once they claim a
- * handle, with the controls already enabled, and never lands on a composer
- * they did not ask for.
+ * the composer and the thread use, so the disclosure text SCRUM-749 settled
+ * has one copy. Opening it here rather than linking to `/community/new` means
+ * the student is back on the feed once they claim a handle, with the controls
+ * already enabled, and never lands on a composer they did not ask for.
  *
  * **Focus is kept, both ways.** Opening moves focus to the gate's heading,
  * which is the one thing in it that exists before its options have loaded
