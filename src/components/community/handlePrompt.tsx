@@ -22,7 +22,9 @@
  * handle, with the controls already enabled, and never lands on a composer
  * they did not ask for.
  *
- * **Focus is kept, both ways.** Opening moves focus into the handle field.
+ * **Focus is kept, both ways.** Opening moves focus to the gate's heading,
+ * which is the one thing in it that exists before its options have loaded
+ * (SCRUM-867), and which a screen reader then reads as the step's name.
  * "Not now" puts it back on the button that opened the gate. A claim unmounts
  * the gate and everything around it, so focus moves to the confirmation, as
  * `ReportControl` does with its acknowledgement. Without that, a keyboard or
@@ -65,7 +67,7 @@ export const HandlePrompt = ({
   const confirmed = open && member !== null && member !== undefined;
 
   useEffect(() => {
-    if (open) gate.current?.querySelector("input")?.focus();
+    if (open) gate.current?.querySelector<HTMLElement>("h2")?.focus();
   }, [open]);
 
   useEffect(() => {

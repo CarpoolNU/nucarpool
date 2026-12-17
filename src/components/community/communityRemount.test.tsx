@@ -90,6 +90,7 @@ jest.mock("../../utils/trpc", () =>
     "community.saved.unsave": { inertMutation: true },
     "community.reports.create": { inertMutation: true },
     "community.profiles.create": { inertMutation: true },
+    "community.profiles.handleChoices": { inertQuery: true },
     "community.moderation.review": { inertMutation: true },
     "community.moderation.identify": { inertMutation: true },
     "community.moderation.suspend": { inertMutation: true },

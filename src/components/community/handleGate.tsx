@@ -6,33 +6,33 @@
  * form standing between a reader and the thing they came to read, for a name
  * they cannot yet see the purpose of.
  *
- * It states the two facts a person needs before choosing: the handle is
- * permanent, and it is a pseudonym rather than anonymity. Spec §13.5 requires
- * the second to be said plainly — the wording here is a first draft and §17
- * lists it as needing review before any real-user rollout.
+ * **Two choices, and nothing typed (SCRUM-867).** The student takes either
+ * their first name, which the server derives from their own account, or a
+ * pseudonym the server generates. Each option shows the handle it would give
+ * before anything is claimed, so the claim cannot be refused for a typing
+ * mistake and the five-a-day `HANDLE_CLAIM` budget is spent only on a real
+ * attempt. "Give me another" asks `handleChoices` again, which draws on its
+ * own `HANDLE_SUGGEST` budget and never on a claim.
  *
- * **It validates the shape before it asks the server.** `parseHandle` is pure
- * and is the same function the service runs, imported the way the composer
- * already imports `textLimits` — so the client and the server cannot drift
- * apart about what a handle is, which `profiles.ts` claims and this is what
- * makes true. The reason is the rate limit: `HANDLE_CLAIM` allows five
- * attempts a day and a malformed handle is charged like any other caller
- * error, so without this a newcomer who mistypes a hyphen, a space and a
- * reserved word has spent their day's budget on five attempts that never
- * probed anything — locked out of a gate that is the entry point to every
- * write path, with no self-service recovery. A shape error costs nothing
- * because it never leaves the browser; a `HANDLE_TAKEN` still costs its
- * charge, which is the refusal the limit exists to bound.
+ * **Neither option is chosen for the student.** The first name is public and
+ * permanent, so it is never the default; the pseudonym is not preselected
+ * either, so that a student cannot claim without reading the choice.
+ *
+ * It states what a person needs before choosing: the handle is permanent, the
+ * first-name option shows their first name to everyone in Community, and a
+ * pseudonym is not anonymity. Spec §13.5 requires the last to be said plainly.
+ * The wording is in SCRUM-749's disclosure review and must not be treated as
+ * reviewed until that closes.
  *
  * Product UI — merges into NUCarpool.
  */
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { parseHandle } from "../../server/community/identity/domain/handle";
-import { DomainError } from "../../server/community/shared/errors";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTRPC } from "../../utils/trpc";
 import { readableError } from "./readableError";
 import { ErrorNote, LoadFailed } from "./shell";
+
+type Choice = "firstName" | "pseudonym";
 
 export const HandleGate = ({
   reason,
@@ -42,89 +42,194 @@ export const HandleGate = ({
   reason: string;
   onClaimed: () => Promise<unknown> | void;
 }) => {
-  const [handle, setHandle] = useState("");
-  // A shape refusal raised here rather than by the server. Cleared on every
-  // keystroke, so it never outlives the text that caused it.
-  const [shapeError, setShapeError] = useState<string | null>(null);
+  const [choice, setChoice] = useState<Choice | null>(null);
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+
+  // Fetched once per gate, and again only when asked. Each fetch costs one
+  // `HANDLE_SUGGEST`, so nothing here refetches on its own: not on focus, not
+  // on reconnect, and not when the gate is opened again from the cache.
+  const choices = useQuery(
+    trpc.community.profiles.handleChoices.queryOptions(undefined, {
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: false,
+    }),
+  );
+
   const claim = useMutation(
     trpc.community.profiles.create.mutationOptions({
       onSuccess: async () => {
-        setHandle("");
-        setShapeError(null);
+        setChoice(null);
+        // The previews belong to a student without a handle; once one is
+        // claimed they describe nothing, and must not be served from cache to
+        // a later gate.
+        queryClient.removeQueries(
+          trpc.community.profiles.handleChoices.pathFilter(),
+        );
         await queryClient.invalidateQueries(
           trpc.community.profiles.me.pathFilter(),
         );
         await onClaimed();
       },
+      onError: (error) => {
+        // Somebody took the pseudonym between the preview and the claim. A
+        // fresh one replaces it, so the student's next press is not refused
+        // for the same reason.
+        if (choice === "pseudonym" && error.data?.code === "CONFLICT") {
+          void choices.refetch();
+        }
+      },
     }),
   );
 
+  const options = choices.data;
+  const firstNameOffered = options?.firstName != null;
+
   return (
     <section className="rounded-lg border border-gray-200 p-5">
-      <h2 className="font-montserrat text-base font-bold">
+      <h2
+        tabIndex={-1}
+        className="font-montserrat text-base font-bold outline-none"
+      >
         Choose a handle to {reason}
       </h2>
       <p className="mt-1 max-w-prose text-sm text-gray-600">
-        Your handle is the only name other students see here — not your real
-        name, and nothing from your carpool profile. You cannot change it later,
-        so pick one you are happy to keep.
-      </p>
-      <p className="mt-2 max-w-prose text-sm text-gray-600">
-        A handle is a pseudonym, not anonymity. Northeastern staff can still
-        link it to your account when they investigate a report.
+        Your handle is the name other students see on everything you write in
+        Community. You can&apos;t change it later, so choose carefully.
       </p>
 
-      <form
-        className="mt-4 flex flex-wrap items-start gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          try {
-            parseHandle(handle);
-          } catch (error) {
-            // Only a shape refusal is ours to answer. Anything else is not a
-            // verdict on the handle, so it goes to the server as before rather
-            // than being swallowed here.
-            if (error instanceof DomainError) {
-              setShapeError(error.message);
-              return;
+      {options === undefined ? (
+        choices.isError ? (
+          <LoadFailed
+            heading="Couldn't load your handle options"
+            message={readableError(choices.error.message)}
+            busy={choices.isFetching}
+            onRetry={() => void choices.refetch()}
+          />
+        ) : (
+          <p className="mt-4 text-sm text-gray-500" role="status">
+            Loading your handle options…
+          </p>
+        )
+      ) : (
+        <form
+          className="mt-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (choice === "firstName") {
+              claim.mutate({ kind: "firstName" });
+            } else if (choice === "pseudonym") {
+              claim.mutate({ kind: "pseudonym", handle: options.pseudonym });
             }
-            throw error;
-          }
-          setShapeError(null);
-          claim.mutate({ handle });
-        }}
-      >
-        <label htmlFor="handle" className="sr-only">
-          Handle
-        </label>
-        <input
-          id="handle"
-          value={handle}
-          onChange={(event) => {
-            setHandle(event.target.value);
-            setShapeError(null);
           }}
-          placeholder="husky_commuter"
-          autoComplete="off"
-          className="focus:border-northeastern-red min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={claim.isPending || handle.trim().length === 0}
-          className="bg-northeastern-red font-montserrat rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
         >
-          {claim.isPending ? "Claiming…" : "Claim handle"}
-        </button>
-      </form>
-      {/* The local refusal wins: it is the newer of the two, since typing
-          clears it and a stale server error from a previous attempt is still
-          on the mutation. */}
-      {shapeError ? <ErrorNote>{shapeError}</ErrorNote> : null}
-      {!shapeError && claim.error ? (
-        <ErrorNote>{claim.error.message}</ErrorNote>
+          <fieldset className="space-y-4">
+            <legend className="sr-only">Handle</legend>
+
+            <div className="flex items-start gap-3">
+              <input
+                type="radio"
+                id="handle-choice-first-name"
+                name="handle-choice"
+                value="firstName"
+                checked={choice === "firstName"}
+                disabled={!firstNameOffered}
+                onChange={() => setChoice("firstName")}
+                aria-describedby="handle-choice-first-name-note"
+                className="accent-northeastern-red mt-1"
+              />
+              <div className="min-w-0">
+                <label
+                  htmlFor="handle-choice-first-name"
+                  className={`text-sm font-bold ${
+                    firstNameOffered ? "text-gray-900" : "text-gray-400"
+                  }`}
+                >
+                  Use my first name
+                  {firstNameOffered ? (
+                    <>
+                      :{" "}
+                      <span data-testid="first-name-preview">
+                        {options.firstName}
+                      </span>
+                    </>
+                  ) : null}
+                </label>
+                <p
+                  id="handle-choice-first-name-note"
+                  className="mt-0.5 max-w-prose text-sm text-gray-600"
+                >
+                  {firstNameOffered
+                    ? "Every Community member will see your first name as your handle, permanently. Nothing else from your carpool profile is shown."
+                    : "Your first name can't be made into a handle: handles use only the letters A to Z, and a few words are kept for staff. Choose a pseudonym instead."}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <input
+                type="radio"
+                id="handle-choice-pseudonym"
+                name="handle-choice"
+                value="pseudonym"
+                checked={choice === "pseudonym"}
+                onChange={() => setChoice("pseudonym")}
+                aria-describedby="handle-choice-pseudonym-note"
+                className="accent-northeastern-red mt-1"
+              />
+              <div className="min-w-0">
+                <label
+                  htmlFor="handle-choice-pseudonym"
+                  className="text-sm font-bold text-gray-900"
+                >
+                  Use a pseudonym:{" "}
+                  <span data-testid="pseudonym-preview">
+                    {options.pseudonym}
+                  </span>
+                </label>
+                <p
+                  id="handle-choice-pseudonym-note"
+                  className="mt-0.5 max-w-prose text-sm text-gray-600"
+                >
+                  Other students see this name instead of yours.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!choices.isFetching) void choices.refetch();
+                  }}
+                  aria-disabled={choices.isFetching}
+                  className="focus-visible:outline-northeastern-red mt-1 rounded text-sm font-bold text-gray-700 underline hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2"
+                >
+                  {choices.isFetching ? "Finding another…" : "Give me another"}
+                </button>
+              </div>
+            </div>
+          </fieldset>
+
+          <p className="mt-4 max-w-prose text-sm text-gray-600">
+            Either way, a handle is not anonymity. Northeastern staff can still
+            link it to your account when they investigate a report.
+          </p>
+
+          <button
+            type="submit"
+            disabled={claim.isPending || choice === null}
+            className="bg-northeastern-red font-montserrat mt-4 rounded-md px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#a60d26] disabled:opacity-40"
+          >
+            {claim.isPending ? "Claiming…" : "Claim handle"}
+          </button>
+        </form>
+      )}
+
+      {/* A failed "Give me another" keeps the pseudonym already shown, which
+          is still claimable, and says why no new one came. */}
+      {options !== undefined && choices.isError ? (
+        <ErrorNote>{choices.error.message}</ErrorNote>
       ) : null}
+      {claim.error ? <ErrorNote>{claim.error.message}</ErrorNote> : null}
     </section>
   );
 };

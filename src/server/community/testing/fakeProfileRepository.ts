@@ -59,6 +59,16 @@ export class FakeProfileRepository
     return this.rows.filter((row) => userIds.includes(row.userId));
   }
 
+  async findTakenHandles(
+    normalized: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    return new Set(
+      this.rows
+        .map((row) => row.handleNormalized)
+        .filter((held) => normalized.includes(held)),
+    );
+  }
+
   async insert(input: {
     userId: string;
     handle: string;

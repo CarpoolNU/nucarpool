@@ -36,7 +36,6 @@ import {
   seedCategory,
   seedMember,
   seedPosts,
-  uniqueHandle,
   uniqueTag,
 } from "../support/community";
 import { DESKTOP_VIEWPORT, E2E_BASE_URL } from "../support/environment";
@@ -62,6 +61,10 @@ const asModerator = async (
     const moderator = await seedSessionUser(prisma, {
       permission: "ADMIN",
       termsAccepted: true,
+      // The first word is what the gate's first-name option derives a handle
+      // from (SCRUM-867). Parallel runs share it, and the server numbers
+      // each claim past the others.
+      name: "Warden Moderator",
     });
     await attachSessionCookie(context, moderator.sessionToken);
     const page = await context.newPage();
@@ -135,9 +138,13 @@ test.describe("Community reports, filed and moderated", () => {
           name: "Choose a handle to moderate reports",
         }),
       ).toBeVisible();
-      await admin
-        .getByRole("textbox", { name: "Handle" })
-        .fill(uniqueHandle("warden"));
+      // The first-name option, so one journey drives each of the gate's two
+      // choices; the member journey takes the pseudonym. The preview is the
+      // derived name, numbered past any other run's claim of it.
+      const firstName = admin.getByRole("radio", {
+        name: /^Use my first name: Warden\d*$/,
+      });
+      await firstName.check();
       await admin.getByRole("button", { name: "Claim handle" }).click();
 
       const card = admin

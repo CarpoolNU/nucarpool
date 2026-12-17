@@ -35,7 +35,6 @@ import {
   openCommunityPage,
   postRow,
   seedCategory,
-  uniqueHandle,
   uniqueTag,
 } from "../support/community";
 
@@ -47,7 +46,6 @@ test.describe("Community, as a student", () => {
   }) => {
     const category = await seedCategory(prisma);
     const user = await signInAs({ termsAccepted: true });
-    const handle = uniqueHandle("rider");
     const tag = uniqueTag();
     const title = `Parking near Ruggles ${tag}`;
     const body = `Is the Columbus garage still the cheapest option? ${tag}`;
@@ -58,9 +56,14 @@ test.describe("Community, as a student", () => {
     await feedSettled(page);
     await expect(postRow(page, title)).toHaveCount(0);
 
-    // 2. The handle, from the feed's own prompt (SCRUM-797).
+    // 2. The handle, from the feed's own prompt (SCRUM-797): the pseudonym
+    // the server offers (SCRUM-867). Read off the gate, because the server
+    // draws it at random; the moderator journey takes the first name.
     await page.getByRole("button", { name: "Choose a handle" }).click();
-    await page.getByRole("textbox", { name: "Handle" }).fill(handle);
+    await page.getByRole("radio", { name: /^Use a pseudonym: / }).check();
+    const handle =
+      (await page.getByTestId("pseudonym-preview").textContent())?.trim() ?? "";
+    expect(handle).toMatch(/^[A-Z][a-z]+[A-Z][a-z]+[1-9][0-9]$/);
     await page.getByRole("button", { name: "Claim handle" }).click();
     // Filtered: the feed's "That's every post." footer is a status too.
     await expect(

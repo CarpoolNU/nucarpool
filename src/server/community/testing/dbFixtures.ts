@@ -53,6 +53,7 @@ export const seedUser = async (
     Pick<
       User,
       | "name"
+      | "preferredName"
       | "email"
       | "permission"
       | "isOnboarded"

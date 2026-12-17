@@ -25,6 +25,7 @@ import type { Context } from "./router/context";
 type UserRow = {
   id: string;
   name: string | null;
+  preferredName: string;
   email: string | null;
   permission: Permission;
   isOnboarded: boolean;
@@ -34,6 +35,7 @@ type UserRow = {
 
 const user = (overrides: Partial<UserRow> & { id: string }): UserRow => ({
   name: `Name ${overrides.id}`,
+  preferredName: "",
   email: `${overrides.id}@example.com`,
   permission: Permission.USER,
   isOnboarded: true,
@@ -166,6 +168,30 @@ describe("getAccountStanding", () => {
     await adapter.getAccountStanding("u");
 
     expect(store.user.findUnique).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getOwnNames", () => {
+  it("reads the preferred name and the directory name from the user row", async () => {
+    const { adapter, store } = buildStore({
+      users: [user({ id: "u", preferredName: "Jo", name: "Jonathan Cho" })],
+    });
+
+    await expect(adapter.getOwnNames("u")).resolves.toEqual({
+      preferredName: "Jo",
+      name: "Jonathan Cho",
+    });
+    // Those two columns and no others: not the email, not the permission.
+    expect(store.user.findUnique).toHaveBeenCalledWith({
+      where: { id: "u" },
+      select: { preferredName: true, name: true },
+    });
+  });
+
+  it("answers null for a user with no row", async () => {
+    const { adapter } = buildStore();
+
+    await expect(adapter.getOwnNames("ghost")).resolves.toBeNull();
   });
 });
 

@@ -15,9 +15,10 @@
  *   - `StandaloneHostAdapter` the standalone build. Scaffold; discarded at merge.
  *   - `FakeCommunityHost`     every service test. See `fakeHost.ts`.
  *
- * The port carries five members: standing, blocks and the clock, which every
- * read path uses, and the two moderation members, `resolvePlatformIdentities`
- * and `recordModeratorAction`; see the spec, §4.2.
+ * The port carries six members: standing, blocks and the clock, which every
+ * read path uses; the two moderation members, `resolvePlatformIdentities` and
+ * `recordModeratorAction` (see the spec, §4.2); and `getOwnNames`, which the
+ * handle gate's first-name option reads (SCRUM-867).
  */
 
 /** What the platform knows about an account, as Community needs it. */
@@ -79,8 +80,31 @@ export type ModeratorAuditEntry = {
   metadata?: Record<string, unknown>;
 };
 
+/**
+ * The two names the platform holds for an account, as the first-name handle
+ * option needs them (SCRUM-867).
+ */
+export type OwnNames = {
+  /** What the student typed during onboarding. `""` when never set. */
+  preferredName: string;
+  /** The directory display name from sign-in. */
+  name: string | null;
+};
+
 export interface CommunityHostPort {
   getAccountStanding(userId: string): Promise<AccountStanding>;
+
+  /**
+   * The caller's own names, or `null` when no account matches.
+   *
+   * **Read only on the caller's behalf, about the caller.** It feeds
+   * `firstNameHandle.ts`, which turns it into the handle the first-name
+   * option would claim. Nothing else of it leaves the service: the gate is
+   * shown the derived handle, never the name it came from, and no procedure
+   * takes another user's id to this method. `PlatformIdentity` is the
+   * moderator's view of somebody else, and it is audited; this is not that.
+   */
+  getOwnNames(userId: string): Promise<OwnNames | null>;
 
   /**
    * Every user with a block against `userId` in EITHER direction.

@@ -63,6 +63,17 @@ export interface ProfileRepository {
   findByHandleNormalized(normalized: string): Promise<StoredProfile | null>;
 
   /**
+   * Which of these normalized handles are held, as a set of the held ones.
+   *
+   * **For choosing what to offer, never for deciding a claim.** The handle
+   * gate uses it to pick a first-name suffix and a pseudonym nobody has
+   * (SCRUM-867), and the answer can be stale by the time the claim arrives.
+   * `insert` and its unique index still decide; the service retries a
+   * first-name claim that loses that race.
+   */
+  findTakenHandles(normalized: readonly string[]): Promise<ReadonlySet<string>>;
+
+  /**
    * Throws {@link UniqueViolation} rather than reading first. A new profile
    * is never suspended.
    */

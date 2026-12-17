@@ -154,6 +154,20 @@ export const BUDGET_RULES: Record<CommunityBudgetAction, BudgetRule> = {
    * accept: a search that turns out to be a typo costs one of 120.
    */
   SEARCH: { limit: 120, windowMs: HOUR_MS },
+
+  /**
+   * A `profiles.handleChoices` call: the handle gate opening, or "Give me
+   * another" asking for a fresh pseudonym (SCRUM-867).
+   *
+   * **Its own bucket, not `HANDLE_CLAIM`'s.** A suggestion claims nothing, so
+   * charging it to the five-a-day claim budget would let a student who
+   * browsed a few pseudonyms lock themselves out of claiming one. What it
+   * still needs bounding for is the one thing it reveals: each answer is a
+   * handle nobody holds, read from the profile table. Thirty an hour is far
+   * past a person choosing a name and too slow to sweep a namespace of about
+   * 130,000 pseudonyms.
+   */
+  HANDLE_SUGGEST: { limit: 30, windowMs: HOUR_MS },
 };
 
 /**

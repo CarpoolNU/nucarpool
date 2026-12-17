@@ -24,7 +24,8 @@ export type ProfileStore = {
       where: { userId: string } | { handleNormalized: string };
     }): Promise<StoredProfile | null>;
     findMany(args: {
-      where: { userId: { in: string[] } };
+      where:
+        { userId: { in: string[] } } | { handleNormalized: { in: string[] } };
     }): Promise<StoredProfile[]>;
     create(args: {
       data: {
@@ -121,6 +122,22 @@ export class PrismaProfileRepository implements ProfileRepository {
     return this.store.communityProfile.findMany({
       where: { userId: { in: [...userIds] } },
     });
+  }
+
+  /**
+   * One `IN` on the unique `handle_normalized` index, so the cost is the
+   * length of the list, not the size of the table.
+   */
+  async findTakenHandles(
+    normalized: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    if (normalized.length === 0) {
+      return new Set();
+    }
+    const rows = await this.store.communityProfile.findMany({
+      where: { handleNormalized: { in: [...normalized] } },
+    });
+    return new Set(rows.map((row) => row.handleNormalized));
   }
 
   /**
