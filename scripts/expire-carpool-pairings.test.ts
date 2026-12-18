@@ -73,7 +73,7 @@ describe("the window the sweep deletes by", () => {
  * SCRUM-675 settled *how* expiry should run — a scheduled Lambda beside the
  * report digest in `infra/` — and deliberately did not build it, because
  * nobody working in this repository has an AWS account to deploy into.
- * SCRUM-677 carries that work. Until it lands the sweep is a hand-run chore,
+ * SCRUM-871 carries that work. Until it lands the sweep is a hand-run chore,
  * and a hand-run chore is a process control: nothing in the repository makes
  * anybody run it.
  *
@@ -109,17 +109,17 @@ sweep is a month in which the retention position is not true.
 
 Three ways to resolve this, in order of preference:
 
-  1. Finish SCRUM-677 - the scheduled Lambda that SCRUM-675 chose and could not
+  1. Finish SCRUM-871 - the scheduled Lambda that SCRUM-675 chose and could not
      build without AWS access. This test is deleted as part of that work.
 
   2. Run the sweep by hand, and keep running it:
        npx ts-node scripts/expire-carpool-pairings.ts           # what would go
        npx ts-node scripts/expire-carpool-pairings.ts --apply   # delete it
-     Then record the run on SCRUM-677. There is deliberately no run-state table
+     Then record the run on SCRUM-871. There is deliberately no run-state table
      in this repository, so an unrecorded run is an unanswerable question.
 
   3. Move REVIEW_DEADLINE below - but only if deferring is a deliberate
-     decision, and say why on SCRUM-677. "This test is in the way" is not one.
+     decision, and say why on SCRUM-871. "This test is in the way" is not one.
 
 Deleting this test without doing one of those three removes the only thing in
 this repository that enforces the retention window at all.

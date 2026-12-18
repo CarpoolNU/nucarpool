@@ -75,8 +75,8 @@ describe("the window the sweep deletes by", () => {
  * SCRUM-675 settled *how* expiry should run — a scheduled Lambda beside the
  * report digest in `infra/` — and deliberately did not build it, because
  * nobody working in this repository has an AWS account to deploy into.
- * SCRUM-677 carries that work, and **now has two sweeps to schedule rather
- * than one**, which is recorded on that ticket.
+ * SCRUM-871 carries that work, and **covers four sweeps rather than one**:
+ * this one, the pairing sweep, and the Community purge and reconciliation.
  *
  * `message_contact` rows begin accumulating when SCRUM-676 merges, so the
  * earliest row can fall outside the twelve-month window twelve months later.
@@ -111,19 +111,20 @@ not true.
 
 Three ways to resolve this, in order of preference:
 
-  1. Finish SCRUM-677 - the scheduled Lambda that SCRUM-675 chose and could not
-     build without AWS access. It has TWO sweeps to schedule: this one and
-     scripts/expire-carpool-pairings.ts. This test is deleted as part of that
-     work, alongside its sibling.
+  1. Finish SCRUM-871 - the scheduled Lambda that SCRUM-675 chose and could not
+     build without AWS access. It covers FOUR sweeps: this one,
+     scripts/expire-carpool-pairings.ts, and the Community purge and
+     reconciliation. This test is deleted as part of that work, alongside its
+     sibling.
 
   2. Run the sweep by hand, and keep running it:
        npx ts-node scripts/expire-message-contacts.ts           # what would go
        npx ts-node scripts/expire-message-contacts.ts --apply   # delete it
-     Then record the run on SCRUM-677. There is deliberately no run-state table
+     Then record the run on SCRUM-871. There is deliberately no run-state table
      in this repository, so an unrecorded run is an unanswerable question.
 
   3. Move REVIEW_DEADLINE below - but only if deferring is a deliberate
-     decision, and say why on SCRUM-677. "This test is in the way" is not one.
+     decision, and say why on SCRUM-871. "This test is in the way" is not one.
 
 Deleting this test without doing one of those three removes the only thing in
 this repository that enforces this record's retention window at all.
