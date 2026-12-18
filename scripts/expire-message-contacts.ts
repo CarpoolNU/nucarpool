@@ -15,14 +15,14 @@
  * describe it as the sweep for `carpool_pairing`. Widening it would change
  * what those references mean without changing what they say, and would put
  * two retention policies behind one `--max` guard whose number would then
- * mean different things for different tables. The cost is that **SCRUM-677
- * has two sweeps to schedule, not one**, which is recorded on that ticket.
+ * mean different things for different tables. The cost is one more sweep
+ * for **SCRUM-871** to schedule, which is recorded on that ticket.
  *
  * **Nothing runs this on a schedule yet.** SCRUM-675 decided expiry should be
- * a scheduled Lambda beside `infra/report-digest/`, and SCRUM-677 carries that
+ * a scheduled Lambda beside `infra/report-digest/`, and SCRUM-871 carries that
  * work, blocked on AWS account access; a scheduled GitHub Actions workflow was
  * rejected rather than deferred, because it would put a production
- * `DATABASE_URL` in repository secrets. Until SCRUM-677 lands this is a
+ * `DATABASE_URL` in repository secrets. Until SCRUM-871 lands this is a
  * hand-run chore, and `expire-message-contacts.test.ts` holds the obligation
  * with a tripwire that fails CI from 2027-07-01 — the same date as the pairing
  * sweep's, because both are waiting on the same unbuilt scheduler. It is safe
