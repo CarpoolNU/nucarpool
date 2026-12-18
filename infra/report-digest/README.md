@@ -34,10 +34,9 @@ zip of about 8 MB. Both are reproducible with `yarn package:report-digest`.
 
 **The build and the load are checked in CI** by
 [`lambda-bundle.yml`](../../.github/workflows/lambda-bundle.yml), on any change
-to the bundle's module graph, so a packaging failure now surfaces on the PR that
-causes it rather than on deploy day. That narrows the paragraph above without
-retiring it: CI proves esbuild can bundle this handler and that requiring the
-result opens no connection. It proves nothing at all about how the function
+to the bundle's module graph, so a packaging failure surfaces on the PR that
+causes it rather than on deploy day. CI proves esbuild can bundle this handler
+and that requiring the result opens no connection. It proves nothing at all about how the function
 behaves in AWS, which is still what the first deploy finds out.
 
 ## Why a Lambda rather than a GitHub Actions cron
@@ -64,8 +63,8 @@ Three variables, and only the first is a secret.
 | `REPORT_DIGEST_RECIPIENT` | The **one** address the digest goes to (SCRUM-818). Never the admin roster  |
 
 **`REPORT_DIGEST_RECIPIENT` is the only destination, and it fails closed.**
-The digest used to go to every `permission != USER` user; it now goes to the
-single address this names and nothing else. `digestRecipient.ts` validates it
+The digest goes to the single address this names and nothing else, never to
+the `permission != USER` roster. `digestRecipient.ts` validates it
 when the function starts, through `parseDigestRecipient` in
 `src/server/reportDigestRecipient.ts`, and refuses to start — before any week
 is claimed — when it is:
@@ -89,12 +88,11 @@ all: the SES client resolves them from the execution role.
 
 **`NEXT_PUBLIC_ENV` is validated on its own, by `src/utils/env/deployEnv.ts`.**
 The app's `browserEnv` validates all five `NEXT_PUBLIC_*` variables as one
-`envsafe` group and throws at import time if any is missing, so while
-`emailParams.ts` imported it the stack also had to carry the Mapbox, Mixpanel
-and Pusher values the digest never reads. SCRUM-739 gave `emailParams.ts` a
-validator for this one variable — the same allow-list and `devDefault`, held to
-the same answers as `browserEnv` by `deployEnv.test.ts` — and removed the other
-four from `template.yaml`.
+`envsafe` group and throws at import time if any is missing, so importing it
+would make the stack carry the Mapbox, Mixpanel and Pusher values the digest
+never reads. `emailParams.ts` uses this one-variable validator instead
+(SCRUM-739): the same allow-list and `devDefault`, held to the same answers as
+`browserEnv` by `deployEnv.test.ts`.
 
 **That stays true only while nothing in the handler's static import graph
 reaches `browserEnv` or `serverEnv`.** Two checks hold the line:
@@ -109,9 +107,8 @@ same environment. `src/server/ses.ts` is in the bundle, because
 `requireDeployEnv.ts`, which `handler.ts` imports first. Without it the Lambda
 would read the variable as `development`. `NODE_ENV` is unset in the Lambda
 runtime, so envsafe applies `deployEnv.ts`'s `devDefault`, and staging's
-gmail-only filter would be off. SCRUM-740 closed that gap. Before it, the
-template was the only guard. `environment.test.ts` and the `lambda-bundle`
-workflow both assert the refusal with `NODE_ENV` unset.
+gmail-only filter would be off (SCRUM-740). `environment.test.ts` and the
+`lambda-bundle` workflow both assert the refusal with `NODE_ENV` unset.
 
 An explicitly set `NEXT_PUBLIC_ENV=development` is still accepted, as it is
 everywhere else, and also leaves the filter off. The template's `DeployEnv`

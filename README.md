@@ -38,18 +38,19 @@ Ask a maintainer for development credentials. `yarn startup` runs `yarn db:start
 
 ### Working in a worktree
 
-Concurrent Claude Code sessions each get their own checkout under `.claude/worktrees/`, so one session's branch switch cannot move another's HEAD. **One ticket, one worktree, one fresh session, one PR, then stop the session.** A directory may be reused across tickets; a session never is. [The development workflow doc](docs/AI_DEVELOPMENT_WORKFLOW.md#one-ticket-one-slot-one-session) explains why.
+Concurrent Claude Code sessions each get their own checkout under `.claude/worktrees/`, so one session's branch switch cannot move another's HEAD. **One ticket, one worktree, one fresh session, one PR, then stop the session.** [The development workflow doc](docs/AI_DEVELOPMENT_WORKFLOW.md#one-ticket-one-worktree-one-session) explains why.
 
-**Task-specific worktrees** are created per ticket and removed after the merge. Always use one for schema or migration work, a blocked or long-lived ticket, or a detached HEAD, `git bisect` or a non-`main` base.
+**A task worktree per ticket is the default.** It is created for the ticket, named for it, and removed after the merge:
 
 ```bash
+git fetch origin                       # it branches from origin/main as last fetched
 claude --worktree <task-name>          # creates it, copies .env per .worktreeinclude
 ./scripts/wt-bootstrap.sh              # dependencies, Prisma client, husky hooks
 # after the human merges, from the primary checkout:
 git fetch origin && ./scripts/wt-cleanup.sh <task-name>
 ```
 
-**Reusable slots** — `.claude/worktrees/scrum` (feature and bugfix tickets) and `.claude/worktrees/infra` (tooling, CI and docs) — are created once and recycled, so a new ticket inherits `node_modules` and the Prisma client:
+**A reusable slot is optional.** It is created once and recycled between tickets, so a new ticket inherits `node_modules` and the Prisma client rather than installing them. There are two, an allowlist in `wt-recycle.sh`: `.claude/worktrees/scrum` (feature and bugfix tickets) and `.claude/worktrees/infra` (tooling, CI and docs). Schema or migration work, a blocked or long-lived ticket, and a detached HEAD, `git bisect` or a non-`main` base always get a task worktree instead.
 
 ```bash
 # once, from the primary checkout

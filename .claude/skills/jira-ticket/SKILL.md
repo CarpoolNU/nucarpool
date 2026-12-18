@@ -11,19 +11,15 @@ You own the work **through PR readiness**. The human owns the **merge**.
 
 ```
 one ticket
-  → one isolated worktree SLOT
+  → one isolated worktree
   → one FRESH Claude session
   → one PR
   → STOP SESSION
 ```
 
-```
-one ticket != one permanent worktree directory
-```
-
 This conversation belongs to **one** ticket. Finish it, report, and stop. A different ticket is a different session, started fresh.
 
-**The slot is reused; the session is not.** `.claude/worktrees/scrum` and `.claude/worktrees/infra` are long-lived directories that hold one ticket at a time and many tickets in sequence — a human recycles them between tickets. That is not licence to run a second ticket here. The directory persisting says nothing about the conversation.
+**The default workspace is a task worktree**, created for this ticket off a freshly fetched `origin/main` and removed by a human after the merge. A human may instead hand you an optional reusable slot, `.claude/worktrees/scrum` or `.claude/worktrees/infra`: a long-lived directory that holds one ticket at a time and many in sequence. **A slot is reused; the session is not.** The directory persisting is no licence to run a second ticket here.
 
 The reason is mechanical rather than stylistic: every turn re-sends the entire conversation, so a second ticket in this session pays to re-send the first one's whole history on every turn it takes — and the window fills until it has to be compacted, which loses detail from work you already did. The cost grows with the square of the session's length, and the quality falls.
 
@@ -79,17 +75,18 @@ git status --short
 git worktree list
 ```
 
-**Orient on the branch, not the directory.** A task worktree used to name its ticket — `.claude/worktrees/scrum-443` was self-describing. A reusable slot does not: `.claude/worktrees/scrum` could be on any ticket, or on the last one. The path tells you which _kind_ of workspace you are in; only the branch tells you which _ticket_ it holds.
+**Orient on the branch, not the directory.** A task worktree's name usually names its ticket, such as `.claude/worktrees/scrum-873-docs-cleanup-part-2`. A reusable slot's does not: `.claude/worktrees/scrum` could be on any ticket, or on the last one. The path tells you which _kind_ of workspace you are in; only the branch tells you which _ticket_ it holds.
 
-| Where you are                       | Branch                             | Do this                                                               |
-| ----------------------------------- | ---------------------------------- | --------------------------------------------------------------------- |
-| A reusable slot (`scrum`, `infra`)  | this ticket's branch               | **Continue.** Verify, then work.                                      |
-| A reusable slot                     | at `origin/main`, freshly prepared | **Proceed.** Create this ticket's branch off a fetched `origin/main`. |
-| A reusable slot                     | **another ticket's branch**        | **Report the mismatch and stop.**                                     |
-| A task worktree for this ticket     | this ticket's branch               | **Continue.**                                                         |
-| **Another session's task worktree** | anything                           | **Report the mismatch and stop.**                                     |
-| **The primary checkout**            | anything                           | **Report the mismatch and stop.**                                     |
-| Not in a worktree at all            | —                                  | Get one, then run `./scripts/wt-bootstrap.sh` inside it.              |
+| Where you are                       | Branch                             | Do this                                                                                                                                                                 |
+| ----------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **The primary checkout**            | anything                           | **Edit nothing and switch nothing here.** `git fetch origin`, create this ticket's task worktree (`claude --worktree <task>` or the worktree tool), and work inside it. |
+| A task worktree for this ticket     | this ticket's branch               | **Continue.**                                                                                                                                                           |
+| **Another session's task worktree** | anything                           | **Report the mismatch and stop.**                                                                                                                                       |
+| A reusable slot (`scrum`, `infra`)  | this ticket's branch               | **Continue.** Verify, then work.                                                                                                                                        |
+| A reusable slot                     | at `origin/main`, freshly prepared | **Proceed.** Create this ticket's branch off a fetched `origin/main`.                                                                                                   |
+| A reusable slot                     | **another ticket's branch**        | **Report the mismatch and stop.**                                                                                                                                       |
+
+A new worktree branches from `origin/main` as it was last fetched, which is why the fetch comes first. Check it is level afterwards with `git rev-list --count HEAD..origin/main`, then run `./scripts/wt-bootstrap.sh` inside it if it has no `node_modules`.
 
 **A wrong branch in the right slot is a stop, not a fix.** Do not switch it, and do not recycle the slot to make room — that is the human's call between tickets, and the previous ticket's PR may not be merged yet. Say which branch you found and which you expected, and ask for a session in a correctly prepared workspace.
 
@@ -97,7 +94,7 @@ Never move, stash, reset, clean, switch away from or commit another session's wo
 
 Branch off a freshly fetched `origin/main`, or reuse the ticket's existing branch.
 
-**Teardown and recycling are not yours.** After the human merges, they release the workspace — `git worktree unlock` plus `./scripts/wt-recycle.sh <slot> <next-branch>` for a slot, or `./scripts/wt-cleanup.sh <task>` for a task worktree. Never recycle your own slot, delete your own branch, or remove your own worktree. The [README](../../../README.md#working-in-a-worktree) has the commands and explains why the lock is the ownership gate.
+**Teardown and recycling are not yours.** After the human merges, they release the workspace — `./scripts/wt-cleanup.sh <task>` for a task worktree, or `git worktree unlock` plus `./scripts/wt-recycle.sh <slot> <next-branch>` for a slot. Never remove your own worktree, recycle your own slot, or delete your own branch. The [README](../../../README.md#working-in-a-worktree) has the commands and explains why the lock is the ownership gate.
 
 ## 5. Implement
 
