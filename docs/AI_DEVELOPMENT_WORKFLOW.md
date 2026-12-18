@@ -171,9 +171,9 @@ one ticket != one permanent worktree directory
 
 The **slot** is a directory and is reused: `.claude/worktrees/scrum` and `.claude/worktrees/infra` each hold one ticket at a time and many tickets in sequence. The **session** is a conversation and is never reused — it holds exactly one ticket, ever.
 
-Those two facts are easy to conflate now that the directory persists, and conflating them is the expensive mistake. A reusable directory is not licence to run a second ticket in the same conversation: every turn re-sends the whole conversation, so the cost grows with the square of the session's length and the window fills until it has to be compacted, losing detail from work already done.
+Running a second ticket in the same conversation is the expensive mistake: every turn re-sends the whole conversation, so cost grows with the square of its length, and the window fills until it is compacted and loses detail from work already done.
 
-Step 3 is therefore about the **branch**, not the directory. `.claude/worktrees/scrum-443` used to name its ticket; `.claude/worktrees/scrum` names nothing, so the branch is the only thing that identifies which ticket a workspace is on. Verify it before editing, and see the [README](../README.md#working-in-a-worktree) for the slot commands and the `git worktree lock` ownership gate.
+A slot's path names no ticket, so **the branch is the only thing that identifies which ticket a workspace holds.** Verify it before editing. The [README](../README.md#working-in-a-worktree) has the commands and the `git worktree lock` ownership gate.
 
 **Recycling is the human's, between tickets.** A session never recycles its own slot, deletes its own branch, or removes its own worktree.
 
@@ -183,45 +183,13 @@ Step 3 is therefore about the **branch**, not the directory. `.claude/worktrees/
 
 ### Rewriting many comments at once
 
-A sweep that deletes a reference from hundreds of comments can leave a sentence
-standing on the word that introduced whatever it deleted — `until.`, `by.`,
-`exists for.` The reader is told that something happened "until" and never told
-what. **No test can see this**, which is why one such sweep put nineteen of
-them on `main`, and why the last six outlived the pass that reported the set
-complete.
-
-**This is deliberately not a CI gate.** A word-list scan for comment lines
-ending in a preposition was measured against this repository: 69 hits, 66 of
-them legitimate English (`what this script is for.`, `worth asking about.`),
-and it still missed a third of the real cases because those broke mid-line
-rather than at the end of one. A check with that signal-to-noise ratio gets
-switched off, and then it protects nothing.
-
-Two things to run by hand instead, after any bulk comment edit.
-
-A triage grep, narrowed to words that cannot end a sentence. Expect a couple of
-legitimate hits and read them:
+A sweep that deletes a reference from many comments can leave a sentence ending on the word that introduced it — `until.`, `by.`, `exists for.` No test can see this. A word-list CI check was measured and rejected: most of its hits were legitimate English, and it still missed the breaks that fall mid-line. So check by hand after any bulk comment edit:
 
 ```bash
 grep -rnE '(//|\*|#).* (until|by|because|into|than|via)\.' src scripts .github
 ```
 
-And the exact check, which only works while the sweep is still identifiable as
-a commit: compare each removed line with the line that replaced it. A line
-**reworded** to stand on its own is the goal; a line **byte-identical to its
-predecessor minus the reference** is where a fact used to be and no longer is.
-That comparison reaches the cases no grep pattern does, and it enumerates the
-whole sweep rather than sampling it, which a word list cannot.
-
-**Read the line before each hit, not just the hit.** The comparison hands you
-the line that _changed_; the sentence that broke is often not on it. Where the
-deleted reference opened a clause, the dangling word is left on the line above
-— `* … which is unchanged reasoning from` followed by `* SCRUM-412: the banner
-is still scheduled for removal` loses its join, and the line that now reads as
-a fragment is the one the sweep never touched, so it appears nowhere in the
-diff. Judging each changed line on its own merits is exactly how six of the
-nineteen survived a pass that had the right method: every one of them was found
-later by reading across the seam instead of down the diff.
+Then compare each removed line with its replacement while the sweep is still one commit. A line byte-identical to its predecessor minus the reference is where a fact used to be. **Read the line before each hit, too**: when the deleted reference opened a clause, the fragment is left on the line above, which the diff never shows.
 
 ## Continuous integration
 
@@ -251,7 +219,9 @@ Two of those are not gates on your PR, and both absences are deliberate:
   gh workflow run e2e.yml --ref <your-branch>
   ```
 
-  It runs as two jobs, `e2e` with Community off and `e2e-community` with it on, because the flag is compiled into the build. What it covers is listed in [the testing docs](testing.md#the-end-to-end-suite). A green `e2e` is not whole-app assurance and should not be reported as any.
+  It runs as two jobs, `e2e` with Community off and `e2e-community` with it on, because the flag is compiled into the build; locally, `E2E_COMMUNITY_ENABLED=true` selects the flag-on build. What it covers is listed in [the testing docs](testing.md#the-end-to-end-suite). A green `e2e` is not whole-app assurance and should not be reported as any.
+
+Two workflows also run weekly. [`codeql.yml`](../.github/workflows/codeql.yml) gates pull requests as well. [`dependabot-alerts.yml`](../.github/workflows/dependabot-alerts.yml) gates nothing: it flags Dependabot alerts that have been open long enough that no automated fix is coming, which no diff can trigger. [`scripts/README.md`](../scripts/README.md#not-operational-scripts) explains it.
 
 ## Discovered-issue workflow
 
@@ -283,7 +253,7 @@ Do not file trivial observations, speculation, duplicates, or anything the activ
 
 [`.claude/settings.json`](../.claude/settings.json) is the only permission authority, and it is deliberately restrictive: read-only inspection runs freely, pushes and PR writes prompt, merges and destructive database commands are denied. A refused call with no prompt matched a `deny` pattern — that is intentional, and routing around it is not an option. Never weaken or edit permissions to make a task easier.
 
-**File rules are matched on `Edit(path)`, never `Write(path)`.** `Edit(...)` already covers every file-editing tool, `Write` included, and a `Write(...)` rule matches nothing — Claude Code prints a warning at every session start saying so. That is why the deny list carries `Edit(.env)` with no `Write(.env)` beside it: the absence is deliberate, not an oversight, and re-adding one would restore the warning without adding any protection. `Read(path)` is a separate matcher and is unaffected.
+**File rules are matched on `Edit(path)`, never `Write(path)`.** `Edit(...)` already covers every file-editing tool, and a `Write(...)` rule matches nothing except a startup warning, so the deny list's lone `Edit(.env)` is deliberate. `Read(path)` is a separate matcher.
 
 **Git safety:**
 

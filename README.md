@@ -38,87 +38,46 @@ Ask a maintainer for development credentials. `yarn startup` runs `yarn db:start
 
 ### Working in a worktree
 
-Concurrent Claude Code sessions each get their own checkout under `.claude/worktrees/`, so one session's branch switch cannot move another's HEAD. **One ticket, one worktree slot, one fresh session, one PR, then stop the session** — see [the development workflow doc](docs/AI_DEVELOPMENT_WORKFLOW.md#one-ticket-one-slot-one-session) for why a slot (a reusable directory) and a session (a conversation, never reused across tickets) are different things.
+Concurrent Claude Code sessions each get their own checkout under `.claude/worktrees/`, so one session's branch switch cannot move another's HEAD. **One ticket, one worktree, one fresh session, one PR, then stop the session.** A directory may be reused across tickets; a session never is. [The development workflow doc](docs/AI_DEVELOPMENT_WORKFLOW.md#one-ticket-one-slot-one-session) explains why.
 
-There are two kinds of workspace, and the difference is only how long the directory lives.
-
-#### Reusable slots
-
-Two, by name, and no others:
-
-```
-.claude/worktrees/scrum     feature and bugfix tickets
-.claude/worktrees/infra     tooling, CI, docs and repo-plumbing tickets
-```
-
-They are created once and then recycled between tickets, so each new ticket inherits `node_modules`, the generated Prisma client and the husky hooks instead of paying for them again.
-
-First-time setup, per slot, from the primary checkout:
+**Task-specific worktrees** are created per ticket and removed after the merge. Always use one for schema or migration work, a blocked or long-lived ticket, or a detached HEAD, `git bisect` or a non-`main` base.
 
 ```bash
+claude --worktree <task-name>          # creates it, copies .env per .worktreeinclude
+./scripts/wt-bootstrap.sh              # dependencies, Prisma client, husky hooks
+# after the human merges, from the primary checkout:
+git fetch origin && ./scripts/wt-cleanup.sh <task-name>
+```
+
+**Reusable slots** — `.claude/worktrees/scrum` (feature and bugfix tickets) and `.claude/worktrees/infra` (tooling, CI and docs) — are created once and recycled, so a new ticket inherits `node_modules` and the Prisma client:
+
+```bash
+# once, from the primary checkout
 git fetch origin
 git worktree add --no-track -b <branch> .claude/worktrees/scrum origin/main
 cp .env .claude/worktrees/scrum/.env       # never a symlink; never committed
 cd .claude/worktrees/scrum && ./scripts/wt-bootstrap.sh
-```
 
-Claiming a slot for a session, and releasing it afterwards, is [`git worktree lock`](#the-lock-is-the-ownership-gate):
+git worktree lock --reason "<branch>" .claude/worktrees/scrum   # hand it to a session
 
-```bash
-git worktree lock --reason "<branch>" .claude/worktrees/scrum   # hands it to a session
-git worktree unlock .claude/worktrees/scrum                     # takes it back
-```
-
-Between tickets, from the primary checkout, once the previous PR is merged:
-
-```bash
+# between tickets, once the previous PR is merged
 git fetch origin
 git worktree unlock .claude/worktrees/scrum
 ./scripts/wt-recycle.sh scrum <next-branch-name>
 ```
 
-#### Task-specific worktrees
-
-Still the right tool, and unchanged. Use one for:
-
-1. `prisma/schema.prisma` or migration work, which should not share a generated client with anything;
-2. a blocked or long-lived ticket, which would otherwise hold a slot hostage;
-3. a third concurrent stream, when both slots are claimed;
-4. detached HEAD, `git bisect`, an old commit, or a stacked or non-`main` base.
-
-```bash
-claude --worktree <task-name>   # creates the worktree, copies .env per .worktreeinclude
-./scripts/wt-bootstrap.sh       # dependencies, Prisma client, husky hooks
-                                # investigate, implement, validate, open the PR
-                                # then end the session — it is done
-```
-
-After the human reviews and merges, retire it from the primary checkout:
-
-```bash
-git fetch origin
-./scripts/wt-cleanup.sh <task-name>   # removes the worktree and the local branch
-```
-
 #### The lock is the ownership gate
 
-There is no reliable way to detect that a session is using a directory — a Claude session holds no shell handle to check with `lsof`. `git worktree lock` is the explicit claim instead: `wt-recycle.sh` refuses a locked slot outright and prints the lock reason, so recycling takes two deliberate human commands — `git worktree unlock`, then the recycle.
+Nothing can detect that a session is using a directory, so `git worktree lock` is the explicit claim. `wt-recycle.sh` refuses a locked slot, which makes recycling two deliberate human commands. `claude --worktree` locks its worktree automatically; a slot made with `git worktree add` must be locked by hand. There is no override, and nothing recycles on a schedule. **A session never recycles its own slot**, deletes its own branch, or removes its own worktree.
 
-A worktree created with `claude --worktree` is locked automatically, on the session's behalf. A slot created by hand with `git worktree add` is **not**, which is why handing one to a session is an explicit `git worktree lock` (commands above). Enter a slot by `cd`-ing into it and starting a session there; `claude --worktree scrum` is for creating a _new_ task worktree, not for adopting an existing slot.
-
-There is no `--yes`, no `--force` and no environment variable that skips the lock check, and nothing recycles on a schedule or a hook. **A session never recycles its own slot**, deletes its own branch, or removes its own worktree — those are the human's, between tickets.
-
-#### The scripts
-
-- [`wt-bootstrap.sh`](scripts/wt-bootstrap.sh) — idempotent; refuses on `main`, `staging`, or the primary checkout. Fingerprints what the installed tree and Prisma client were built from (via [`wt-state.sh`](scripts/wt-state.sh)) rather than comparing against the primary checkout, which could report a client as current when it was generated from something else entirely.
-- [`wt-recycle.sh`](scripts/wt-recycle.sh) — points a slot at a new branch. Refuses unless the slot is on the allowlist, unlocked, clean, and its current branch is fully merged into `origin/main`; refuses the new name if it's a protected ref or already exists. Validates, fetches, re-validates, then **switches to the new branch before deleting the old one** — so a failure at either step leaves no reachable commit lost. Clears `.next` and `coverage` by name rather than `git clean -xdf`, which would take `node_modules` and `.env` with it.
-- [`wt-cleanup.sh`](scripts/wt-cleanup.sh) — the teardown half for task-specific worktrees, same refusal grounds. Never fetches, so a stale `origin/main` only makes it refuse more, never less.
-
-All three use plain non-force git commands only — no `--force`, no `reset --hard`, no `rm -rf` over a worktree — so git's own refusals are the last line of defence. A squash or rebase merge leaves a branch's commits off `origin/main`; the scripts refuse rather than guess and print the PR state for you to decide. The remote and the shared stash (`refs/stash`, common across every worktree) are never touched automatically.
+The [`wt-*.sh`](scripts/) scripts use only non-force git commands, refuse rather than guess when a branch is not fully merged into `origin/main` (as after a squash merge), and never touch the remote or the stash. Each script's header documents its refusal rules.
 
 #### What stays shared
 
-Four things are not per-worktree. Run `yarn db:start` only from the primary checkout, because the container name and port are fixed. Only one worktree at a time can hold port 3000 for `yarn dev`. The stash stack is shared, so use `git stash push -m <tag>` and `git stash apply`, never a bare `pop`. And `yarn test:db` needs a `TEST_DATABASE_URL` naming a database no other worktree uses, since the harness truncates every table and does not lock against a concurrent run — the intended per-slot databases are `nucarpool_test_scrum` and `nucarpool_test_infra`, which do not exist yet, so until they do the two slots must not run `yarn test:db` at the same time.
+- Run `yarn db:start` only from the primary checkout; the container name and port are fixed.
+- Only one worktree at a time can hold port 3000.
+- The stash stack is shared: use `git stash push -m <tag>` and `git stash apply`, never a bare `pop`.
+- `yarn test:db` truncates every table and does not lock, so two worktrees must not run it against the same `TEST_DATABASE_URL` at once.
 
 ## Environment variables
 
@@ -154,13 +113,9 @@ Four things that reliably trip people up:
 | `yarn db:schema`                 | Apply migrations, regenerate the Prisma client      |
 | `yarn seed`                      | **Wipes** the database, then inserts sample users   |
 
-CI runs `lint`, `tsc`, `test`, `test-db`, `build`, `env-contract`, `schema` and `format` on every pull request. `test-db` brings up its own MySQL, so the database suite is exercised whether or not you run it locally. `yarn lint` and `yarn tsc` are the two worth running before you push.
+CI runs eight checks on every pull request; `yarn lint` and `yarn tsc` are the two worth running before you push. **`e2e` does not gate pull requests**, so a PR can merge while breaking an end-to-end journey. If you touch authentication, a page guard or `e2e/`, run it on your branch with `gh workflow run e2e.yml --ref <branch>`. [The CI table](docs/AI_DEVELOPMENT_WORKFLOW.md#continuous-integration) lists every check and why the triggers differ.
 
-**`e2e` is not one of them.** [`e2e.yml`](.github/workflows/e2e.yml) runs Playwright on pushes to `main` and on `workflow_dispatch`, not on pull requests — it downloads a browser, builds the app, boots it against a disposable MySQL and drives every journey twice, once per viewport, which makes it by far the most expensive check here. The cost of that trade is real: **a PR can merge while breaking an end-to-end journey**, and the failure shows up on the `main` run afterwards. If you are touching authentication, a page guard or `e2e/` itself, run it on your branch first with `gh workflow run e2e.yml --ref <branch>`. It runs as two jobs, `e2e` with Community off and `e2e-community` with it on, because the flag is compiled into the build. What it covers is listed in [the testing docs](docs/testing.md#the-end-to-end-suite).
-
-Running it locally needs `yarn test:e2e:install` once, and a `TEST_DATABASE_URL` naming a database you are willing to lose — the same guard and the same disposable-database mechanism as `yarn test:db`, and it truncates everything it finds.
-
-[`dependabot-alerts.yml`](.github/workflows/dependabot-alerts.yml) gates nothing and runs weekly instead. It asks whether any Dependabot alert has been open long enough that no automated fix is coming — a question no diff can answer, since an alert opens because an advisory was published rather than because somebody pushed. [`scripts/README.md`](scripts/README.md#not-operational-scripts) explains what it does and why it is scheduled when two other candidates for a cron were not. [`codeql.yml`](.github/workflows/codeql.yml) also runs on a weekly schedule, but gates pull requests as well.
+Running `yarn test:e2e` locally needs `yarn test:e2e:install` once, and a `TEST_DATABASE_URL` naming a database you are willing to lose. It uses the same guard as `yarn test:db` and truncates everything it finds.
 
 ## Dangerous commands
 
