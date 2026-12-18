@@ -15,7 +15,7 @@ Node 22, per [`.nvmrc`](../.nvmrc). `ts-node` comes from `node_modules`, so run 
 
 **Why these are not `yarn` scripts.** Most are one-shot tools meant to be [retired](#retiring-a-script) once applied everywhere. A `package.json` entry each would recreate a mess this repository has had once — several entries pointing at long-deleted files — and the explicit `npx ts-node` keeps `--apply` visible at the call site rather than hidden behind an alias.
 
-**Three scripts are exceptions to both opening sentences**, and they are worth reading before the tables below. `send-report-digest.ts` is **recurring rather than one-shot** — it is meant to run every Monday, for as long as the app exists — and it is the only script here that is in fact scheduled. `expire-carpool-pairings.ts` and `expire-message-contacts.ts` are recurring too, and enforce retention windows rather than repairing anything, but **nothing schedules either yet** — SCRUM-675 chose a Lambda and SCRUM-677 is blocked on AWS access, so dated tripwire tests hold the obligation in the meantime: see [Expiring retained records is not scheduled yet](#expiring-retained-records-is-not-scheduled-yet). A Lambda defined in [`infra/report-digest/`](../infra/report-digest/) does the scheduling for the digest, and calls the same code rather than this file: see [Scheduling the report digest](#scheduling-the-report-digest).
+**Three scripts are exceptions to both opening sentences**, and they are worth reading before the tables below. `send-report-digest.ts` is **recurring rather than one-shot** — it is meant to run every Monday, for as long as the app exists — and it is the only script here that is in fact scheduled. `expire-carpool-pairings.ts` and `expire-message-contacts.ts` are recurring too, and enforce retention windows rather than repairing anything, but **nothing schedules either yet** — SCRUM-675 chose a Lambda and SCRUM-677 is blocked on AWS access, so dated tripwire tests hold the obligation in the meantime: see [Expiring retained records is not scheduled yet](#expiring-retained-records-is-not-scheduled-yet). `purge-community-content.ts` and `reconcile-community-counters.ts` are in the same position, with an earlier tripwire: see [Community retention is not scheduled yet](#community-retention-is-not-scheduled-yet). A Lambda defined in [`infra/report-digest/`](../infra/report-digest/) does the scheduling for the digest, and calls the same code rather than this file: see [Scheduling the report digest](#scheduling-the-report-digest).
 
 ## Scripts that write
 
@@ -69,7 +69,7 @@ npx ts-node scripts/provision-community-categories.ts --apply  # make it so
 
 - **It also sweeps for orphans, and only reports them.** Under `relationMode = "prisma"` MySQL enforces no foreign key, so a child row whose parent is gone is invisible to everything else. The sweep checks every relation the Community models declare. A unit test reads the generated client's datamodel and fails if a new relation is left out. It also checks an **OPEN** report whose post or comment is gone, which the retention rule forbids. A _resolved_ report on a purged target is not an orphan: a report outlives what it describes, which is what `content_snapshot` is for. It prints ids only, at most 20 per kind. **It never deletes an orphan**: whether one is debris or the evidence of a bug is a decision for a human, and a delete would destroy the evidence either way.
 
-- **Run it after any retention purge, and on a schedule after that** (spec §9.3). Like `provision-community-categories`, it is recurring and never retired. **Nothing schedules it yet.** It refuses a target it cannot identify by the same rule `provision-community-categories` uses, and prints a `Target:` line, so read that before `--apply`.
+- **Run it after any retention purge, and on a schedule after that** (spec §9.3). Like `provision-community-categories`, it is recurring and never retired. **Nothing schedules it yet**: see [Community retention is not scheduled yet](#community-retention-is-not-scheduled-yet). It refuses a target it cannot identify by the same rule `provision-community-categories` uses, and prints a `Target:` line, so read that before `--apply`.
 
 ```bash
 npx ts-node scripts/reconcile-community-counters.ts          # report drift and orphans
@@ -84,7 +84,7 @@ npx ts-node scripts/reconcile-community-counters.ts --apply  # correct the drift
 
 - **It also clears `community_action_budget` rows whose window ended more than a day ago.** Without it the table gains a row per user, action and window for ever. Each action's window length comes from `BUDGET_RULES`, so a day-long bucket is kept a day longer than an hour-long one. It deletes by primary key in batches of 500, because a delete filtered on `action` and `window_start` alone cannot use the primary key and would lock every live bucket it scanned, stalling every rate-limited action until it finished.
 
-- **Run `reconcile-community-counters` straight after it** (spec §9.3), for its orphan sweep. Like that script it is recurring and never retired, and **nothing schedules it yet**. It refuses a target it cannot identify by the same rule, and prints a `Target:` line.
+- **Run `reconcile-community-counters` straight after it** (spec §9.3), for its orphan sweep. Like that script it is recurring and never retired, and **nothing schedules it yet**: see [Community retention is not scheduled yet](#community-retention-is-not-scheduled-yet). It refuses a target it cannot identify by the same rule, and prints a `Target:` line.
 
 ```bash
 npx ts-node scripts/purge-community-content.ts          # list what would be deleted or cleared, and what is held and why
@@ -132,6 +132,25 @@ npx ts-node scripts/expire-message-contacts.ts --apply    # delete it
 **A hand-run chore is a process control, so one thing here is not.** [`expire-carpool-pairings.test.ts`](./expire-carpool-pairings.test.ts) and [`expire-message-contacts.test.ts`](./expire-message-contacts.test.ts) each carry a dated tripwire: from **2027-07-01** they fail, and the failure message is the handover — what is overdue, the three ways to resolve it, and the fact that moving the date is legitimate only if the reason is recorded on SCRUM-677. The date is **the same for both**, three months before the pairing record's first row can age out on 2027-10-14: the two sweeps wait on one piece of missing work, so splitting the deadlines would be two landmines for one job, and the earlier is the one that matters. They are deliberate landmines, chosen over a warning nobody reads and a calendar reminder that lives where a reader of this directory cannot find it. **Deleting them without scheduling the sweeps removes the only thing in this repository that enforces the retention windows.**
 
 **A filter on read would not substitute for either sweep.** The decisions on SCRUM-636 and SCRUM-676 are that expired rows are gone, not hidden, so no reader may be written that treats old rows as absent and leaves them in the table.
+
+### Community retention is not scheduled yet
+
+**Nothing invokes `purge-community-content` or `reconcile-community-counters`.** Spec §9.4 says removed Community content is hard-deleted after its window, and §9.3 says the reconciliation runs after every purge and on a schedule. The windows are decided on SCRUM-748: 90 days for removed content, 12 months for resolved reports. The trigger is not built (SCRUM-849).
+
+**They go where the `expire-*` sweeps go**: the scheduled Lambda SCRUM-675 chose, with the reconciliation run straight after the purge. [SCRUM-871](https://carpoolnu.atlassian.net/browse/SCRUM-871) carries that work for all four sweeps, and is blocked on the same AWS access. A scheduled GitHub Actions workflow is rejected for the same reason as above.
+
+**Until then, run both by hand, in this order, and record each run on SCRUM-871:**
+
+```bash
+npx ts-node scripts/purge-community-content.ts                # what would be deleted or cleared
+npx ts-node scripts/purge-community-content.ts --apply        # delete it
+npx ts-node scripts/reconcile-community-counters.ts           # drift and orphans
+npx ts-node scripts/reconcile-community-counters.ts --apply   # correct drift
+```
+
+Before launch a dry run of the purge finds nothing, because the flag is off and no Community row exists. After launch `community_action_budget` rows are the first work it finds: they accumulate from the first rate-limited action, and expire a day after their window, long before any content is 90 days old.
+
+**[`purge-community-content.test.ts`](./purge-community-content.test.ts) carries a dated tripwire for both scripts**: from **2027-03-01** it fails, and the failure message is the handover. That is earlier than the `expire-*` date because the window is shorter, and no launch date is recorded. It is set against the earliest launch possible: the flag was off in production on 2026-12-18, when the date was chosen, and content removed that day passes the 90-day window on 2027-03-18. A unit test ties the deadline to `RETENTION_DAYS`, so shortening the window fails until the date moves with it. **If Community has not launched by then, moving the date is the right answer.** The new date is the launch date plus 90 days, minus two weeks, and the reason is recorded on SCRUM-871. Deleting the tripwire without scheduling the purge removes the only thing in this repository that enforces the Community retention window.
 
 ## Read-only scripts
 

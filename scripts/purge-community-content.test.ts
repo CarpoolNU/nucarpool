@@ -914,3 +914,104 @@ describe("POST_CHILDREN", () => {
     }
   });
 });
+
+/**
+ * The trigger this purge, and the reconciliation after it, still do not have.
+ *
+ * SCRUM-675 settled how retention sweeps run: a scheduled Lambda beside the
+ * report digest in `infra/`. Nobody working in this repository can deploy one,
+ * so SCRUM-871 carries that work for all four sweeps, this one included. Until
+ * it lands, the purge and `reconcile-community-counters.ts` are hand-run
+ * chores. A hand-run chore is a process control: nothing in the repository
+ * makes anybody run it.
+ *
+ * **This is the part that is not a process control.** No launch date is
+ * recorded, so the deadline is set against the earliest launch possible: the
+ * flag was still off in production when the date was chosen, on 2026-12-18.
+ * Content removed that day passes the 90-day window on 2027-03-18. This trips
+ * on 2027-03-01, before that, and the failure message is the handover. It is
+ * one tripwire for both scripts, because they wait on one piece of missing
+ * work and the reconciliation runs straight after the purge.
+ *
+ * The `expire-*` tripwires trip on 2027-07-01 instead. Their first rows age out
+ * on 2027-10-14, and this window is shorter. The reasons for a landmine over a
+ * passing warning or a calendar reminder are recorded on those tests.
+ */
+describe("the trigger the Community purge still does not have", () => {
+  const REVIEW_DEADLINE = Date.parse("2027-03-01T00:00:00.000Z");
+
+  const INSIDE_WINDOW =
+    "no Community content can be past its window yet; nothing is overdue";
+
+  // Flush to the left margin: leading spaces inside a template literal are
+  // part of the string, and this one is read in CI output, not in the source.
+  const OVERDUE = `
+It is 2027-03-01 or later and scripts/purge-community-content.ts STILL HAS NO TRIGGER.
+Neither has scripts/reconcile-community-counters.ts, which runs straight after it.
+
+If Community went live in production, posts and comments removed 90 days
+earlier are now past the window decided on SCRUM-748, and resolved reports
+follow 12 months after resolution. Every day nobody runs the purge is a day in
+which the stated retention is not true.
+
+Three ways to resolve this, in order of preference:
+
+  1. Finish SCRUM-871 - the scheduled Lambda that SCRUM-675 chose, for this
+     purge and the reconciliation after it. This test is deleted as part of
+     that work.
+
+  2. Run both by hand, in this order, and keep running them:
+       npx ts-node scripts/purge-community-content.ts                # what would go
+       npx ts-node scripts/purge-community-content.ts --apply        # delete it
+       npx ts-node scripts/reconcile-community-counters.ts           # drift and orphans
+       npx ts-node scripts/reconcile-community-counters.ts --apply   # correct drift
+     Read each script's Target: line before --apply. Record every run on
+     SCRUM-871. There is deliberately no run-state table in this repository,
+     so an unrecorded run is an unanswerable question.
+
+  3. Move REVIEW_DEADLINE below - but only if deferring is a deliberate
+     decision, and say why on SCRUM-871. If Community is still off in
+     production, nothing has aged, and the new date is the launch date plus
+     90 days minus two weeks. "This test is in the way" is not a reason.
+
+Deleting this test without doing one of those three removes the only thing in
+this repository that enforces the Community retention window at all.
+`;
+
+  /**
+   * Two strings rather than a boolean, so Jest's diff prints the message above
+   * in full. A bare `expected false` tells a reader in March 2027 nothing.
+   */
+  const schedulingStatus = (now: number): string =>
+    now < REVIEW_DEADLINE ? INSIDE_WINDOW : OVERDUE;
+
+  it("stays quiet on the last millisecond of February 2027", () => {
+    expect(schedulingStatus(Date.parse("2027-02-28T23:59:59.999Z"))).toBe(
+      INSIDE_WINDOW,
+    );
+  });
+
+  it("trips at the start of 2027-03-01", () => {
+    expect(schedulingStatus(Date.parse("2027-03-01T00:00:00.000Z"))).toBe(
+      OVERDUE,
+    );
+  });
+
+  /**
+   * At the deadline, only content removed before 2026-12-01 could be eligible.
+   * The flag was off in production until at least 2026-12-18, so the tripwire
+   * fires before anything can be. If the window is shortened, this fails, and
+   * the deadline needs moving earlier with it.
+   */
+  it("fires before any content removed since the deadline was set can age out", () => {
+    const deadlineCutoff = contentCutoff(new Date(REVIEW_DEADLINE));
+    expect(deadlineCutoff).toEqual(new Date("2026-12-01T00:00:00.000Z"));
+    expect(deadlineCutoff.getTime()).toBeLessThan(
+      Date.parse("2026-12-18T00:00:00.000Z"),
+    );
+  });
+
+  it("has not reached the deadline, or the purge has a trigger by now", () => {
+    expect(schedulingStatus(Date.now())).toBe(INSIDE_WINDOW);
+  });
+});
