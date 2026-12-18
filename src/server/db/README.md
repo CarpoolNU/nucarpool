@@ -55,9 +55,9 @@ A calendar day taken from the **UTC** date of whatever `Date` Prisma is handed. 
 
 **Never write a picker value straight to the form.** Both controls go through a handler that calls `lastDayOfMonthUTC`. Writing `date.toDate()` directly gives local midnight on the _first_ of the month, which breaks two rules at once: the UTC one, and the convention that these columns hold the **last** day of the chosen month. The consequence is silent — `dateOverlapFilter` compares a first-of-month value against a last-of-month one and drops exact matches.
 
-**Both dates are required of a DRIVER or a RIDER**, through [`missingCoopDateFields`](../../utils/dateUtils.ts). `onboardSchema` has always said so; `user.edit` did not until SCRUM-703, and neither of the two checks below could stand in for it — both treat a null as nobody's problem and so passed a dateless save. Since SCRUM-631 and SCRUM-633 a null `end_date` is excluded from [`coopLiveness`](coopLiveness.ts), which makes such a row invisible to matching and to the admin supply counters with no symptom at all, so the rule is enforced on the **submitted** role: a VIEWER changing to DRIVER or RIDER must carry both dates in the same save. **A VIEWER is exempt**, and for a stronger reason than the exemptions below — their dates are legitimately empty rather than merely unchecked.
+**Both dates are required of a DRIVER or a RIDER**, through [`missingCoopDateFields`](../../utils/dateUtils.ts), in both `onboardSchema` and `user.edit` (SCRUM-703). Neither of the two checks below can stand in for it, because both treat a null as nobody's problem and so pass a dateless save. A null `end_date` is excluded from [`coopLiveness`](coopLiveness.ts), which makes such a row invisible to matching and to the admin supply counters with no symptom at all, so the rule is enforced on the **submitted** role: a VIEWER changing to DRIVER or RIDER must carry both dates in the same save. **A VIEWER is exempt**, and for a stronger reason than the exemptions below — their dates are legitimately empty rather than merely unchecked.
 
-**The range must run forwards.** A reversed range used to be stored as submitted and then fail silently at match time, because the full-overlap branch asks for `startDate <= theirs AND endDate >= theirs`, which nothing can satisfy once crossed. `user.edit` and [`onboardSchema`](../../utils/profile/zodSchema.ts) both refuse it via [`reversedCoopRangeFields`](../../utils/dateUtils.ts) — **except for a VIEWER**, whose date pickers are disabled while every save re-sends the stored dates, so refusing theirs would block every save they make. The check returns when they switch role and the pickers enable.
+**The range must run forwards.** A reversed range would fail silently at match time, because the full-overlap branch asks for `startDate <= theirs AND endDate >= theirs`, which nothing can satisfy once crossed. `user.edit` and [`onboardSchema`](../../utils/profile/zodSchema.ts) both refuse it via [`reversedCoopRangeFields`](../../utils/dateUtils.ts) — **except for a VIEWER**, whose date pickers are disabled while every save re-sends the stored dates, so refusing theirs would block every save they make. The check returns when they switch role and the pickers enable.
 
 **Equality is allowed**, and has to be: both pickers are month-granularity and store the last day, so a one-month co-op is the same date twice.
 
@@ -112,29 +112,25 @@ An unannotated `String` is `VARCHAR(191)`, which is why so many limits are 191.
 
 The values live in [`textLimits.ts`](../../utils/textLimits.ts) so the form, the tRPC input and the column cannot drift. **Reference the constants; never write the number inline** — including where a value is only forwarded and not stored, such as the SES `messagePreview`, which is a real case of drift this module exists to prevent.
 
-### The two group-message columns are gone
+## Retiring a column
 
-Group ride preferences used to be one JSON blob written to `group.message` and mirrored into `carpool_search.group_message`. They are three real columns on the driver's own `CarpoolSearch`, and both legacy columns were dropped in migration `20260916120000_drop_legacy_group_message_columns`.
+Group ride preferences are three columns on the driver's own `CarpoolSearch`: `group_notes`, `group_music_preference` and `group_conversation_style`. `groups.updatePreferences` writes all three together, which is what keeps a cleared field cleared.
 
-The sequence is worth keeping, because it is the pattern any column retirement here follows:
+They replaced a JSON blob on `group.message`, dropped in migration `20260916120000_drop_legacy_group_message_columns`, and that retirement is the pattern any column retirement here follows:
 
-1. **Expand.** Add the new columns, write them, and leave the old one readable. [`resolveGroupDetails`](../../components/Group/groupDetails.ts) treated all three new columns being null as "never saved" and fell back to parsing the old blob, so a row that had not been backfilled still rendered correctly.
-2. **Backfill.** [`backfill-group-preferences.ts`](../../../scripts/README.md#retiring-a-script) moved the history across, and a dry run confirmed nothing was left.
-3. **Contract.** Only then drop the columns and the fallback, because dropping one a row still depends on loses that row's data with no route back but a restore.
-
-Doing 3 before 2 was the risk this sequence exists to avoid: every legacy value turned out to be plain text rather than the `GROUP_DETAILS_V1:` encoding, so `parseGroupDetails` mapped every one of them to a real note a driver could see.
-
-One asymmetry left behind by step 3: `resolveGroupDetails` no longer needs to tell null from `""`, since there is nothing to fall back to. `groups.updatePreferences` still writes all three fields together anyway, which is what keeps a cleared field cleared.
+1. **Expand.** Add the new columns, write them, and leave the old one readable, with a read path that falls back to it for a row not yet backfilled.
+2. **Backfill.** Move the history across with a script, and confirm with a dry run that nothing is left. [`backfill-group-preferences.ts`](../../../scripts/README.md#retiring-a-script) is the worked example.
+3. **Contract.** Only then drop the column and the fallback. Dropping a column a row still depends on loses that row's data, with no route back but a restore.
 
 ## Terms acceptance
 
 `user.license_signed` records acceptance of the liability disclaimer in [`CompliancePortal.tsx`](../../components/CompliancePortal.tsx), written on behalf of Northeastern, so what the column means matters.
 
-`user.acceptTerms` is now the only writer, `user.edit` does not touch it, and [`ComplianceGate`](../../components/ComplianceGate.tsx) mounts once in `_app` so the terms appear wherever a user without consent lands.
+`user.acceptTerms` is the only writer, `user.edit` does not touch it, and [`ComplianceGate`](../../components/ComplianceGate.tsx) mounts once in `_app` so the terms appear wherever a user without consent lands.
 
-> **The column is trustworthy only for rows written by `user.acceptTerms`.** It previously got set as a side effect of _any_ profile save, and the modal only rendered during onboarding — so an already-onboarded user could have `true` without ever seeing the terms. Pre-existing rows were deliberately left alone rather than forcing re-consent.
+> **The column is trustworthy only for rows written by `user.acceptTerms`.** Before that procedure existed, _any_ profile save set it and the terms showed only during onboarding, so a legacy `true` does not mean the user saw the terms. Those rows were deliberately left alone rather than forcing re-consent.
 
-### The two cohorts are now distinguishable
+### Telling the two cohorts apart
 
 `license_signed_at` and `license_version` record **when** the acceptance happened and **which wording** was accepted. `user.acceptTerms` writes all three columns together and is still their only writer.
 
@@ -144,9 +140,9 @@ One asymmetry left behind by step 3: `resolveGroupDetails` no longer needs to te
 | `true`           | a timestamp         | a date string     | A real acceptance of known wording, recorded by `user.acceptTerms`.      |
 | `true`           | **null**            | **null**          | **The legacy cohort.** Accepted, or merely saved a profile — unknowable. |
 
-**Null is the record, not a gap.** There was no timestamp to recover and no version to infer, so the migration backfills nothing; the nullness _is_ what identifies the untrusted cohort, which is what makes a targeted re-consent possible for the first time. As of the migration that is every `license_signed = true` row on production — 3,341 of 4,486 users.
+**Null is the record, not a gap.** There was no timestamp to recover and no version to infer, so the migration backfills nothing; the nullness _is_ what identifies the untrusted cohort, which is what makes a targeted re-consent possible. As of the migration that is every `license_signed = true` row on production — 3,341 of 4,486 users.
 
-**Do not treat a null-version `true` as evidence for a specific user.** That has not changed; what changed is that you can now tell which rows those are.
+**Do not treat a null-version `true` as evidence for a specific user.** The columns tell you which rows those are, not what those users saw.
 
 The boolean was kept rather than replaced because it is the only acceptance record the legacy cohort has, so the usual expand/backfill/contract cycle has nothing to backfill from and no contract phase to reach.
 
@@ -207,7 +203,7 @@ Commit the new folder under `prisma/migrations/` with your schema change. **Avoi
 
 > **Migration files are never applied to PlanetScale.** Nothing in the deploy pipeline runs `prisma migrate deploy`, and Deploy Requests diff branch schemas without reading `prisma/migrations/`. Migration history exists so anything built _from the repository_ reproduces `schema.prisma`.
 
-Doing only the PlanetScale half is how `tutorial_completed` came to exist in every shared database with no migration creating it — so a database built from history alone failed every `User` query with `P2022`: no sign-in, no account creation.
+**Doing only the PlanetScale half breaks every database built from history.** A column that exists in PlanetScale with no migration creating it is missing there, and every query selecting it fails with `P2022`. For `tutorial_completed` on `User` that meant no sign-in and no account creation.
 
 Adopting `prisma migrate deploy` for shared environments would need every branch baselined with `prisma migrate resolve --applied`, and would bypass the online-schema-change behaviour a Deploy Request provides. Not planned; needs its own ticket and a baselining plan.
 
@@ -253,7 +249,7 @@ Two points specific to this layer:
 
 > Every `Location` row is referenced by exactly one slot (`homeLocationId` **or** `companyLocationId`) of exactly one `CarpoolSearch`.
 
-This matters because `user.edit` used to find-or-create a `Location` by matching address strings, ignoring coordinates. Whoever saved an address string **first** set the coordinates for everyone who saved the same strings afterwards, collapsing two people on one street onto one point — and distance is the dominant signal in `calculateScore`, so it was a matching bug rather than a cosmetic one. A user also could not correct their own coordinates.
+A shared row means shared coordinates: one user's save moves the other's point, two people on one street collapse onto one point, and neither can correct their own. Distance is the dominant signal in `calculateScore`, so that is a matching bug rather than a cosmetic one. Never find-or-create a `Location` by matching address strings.
 
 [`resolveOwnedLocations`](./locationOwnership.ts) decides per slot whether to rewrite the referenced row or create a fresh one:
 
@@ -267,7 +263,7 @@ This matters because `user.edit` used to find-or-create a `Location` by matching
 Rewriting in place is safe exactly when nobody else can be looking at the row, which is what the reference check establishes. **A profile save cannot orphan a `Location`.**
 
 - **These writes are transactional.** `resolveOwnedLocations` is called with the transaction client inside `ctx.prisma.$transaction` in [`user.edit`](../router/user.ts), so a part-way failure rolls back the user row, both locations and the `CarpoolSearch` together. `relationMode = "prisma"` means nothing would reject an inconsistent result and there is no reconciliation job.
-- Two users at the same company now hold two rows rather than one, so list queries read more `location` rows. Accepted for correctness.
+- Two users at the same company hold two rows rather than one, so list queries read more `location` rows. Accepted for correctness.
 - Nothing in the database enforces the invariant. Giving `Location` an owning `carpoolSearchId` would, at the cost of a migration, a deploy request and a backfill.
 
 Rows orphaned before the rule existed are removed by [`cleanup-orphan-locations.ts`](../../../scripts/cleanup-orphan-locations.ts) — a one-off, dry-run by default. See [`scripts/README.md`](../../../scripts/README.md).
@@ -283,7 +279,7 @@ The `Request` ↔ `Conversation` link is stored **twice**, and the schema keeps 
 
 > Every `Conversation` is referenced by a `Request` that still exists, and no `Request` is deleted without its `Conversation`.
 
-**The declared cascade runs the wrong way for deletion.** `onDelete: Cascade` on `Request.conversation` means deleting a _Conversation_ deletes its _Requests_ — the reverse of what is needed. Nothing ran Request → Conversation, so every decline and withdrawal used to leave a conversation and all its messages behind with `requestId` dangling.
+**The declared cascade runs the wrong way for deletion.** `onDelete: Cascade` on `Request.conversation` means deleting a _Conversation_ deletes its _Requests_ — the reverse of what is needed. Nothing in the schema runs Request → Conversation, so without the explicit delete below every decline and withdrawal would leave a conversation and all its messages behind with `requestId` dangling.
 
 Those rows are **unreachable, not merely untidy**, and the two links are read by different paths — so "no request owns this row" and "nothing can read this row" are different questions. An orphan is therefore defined as a conversation no live request reaches by **either** link, which is the same definition the cleanup script re-checks immediately before each delete.
 
@@ -303,7 +299,7 @@ Production holds 620 orphaned conversations containing 1,258 messages, all confi
 
 - The admin dashboard's conversation total and messages-per-conversation average read permanently high. **Accepted, not a defect.**
 - 1,258 messages of attributable personal data remain with no read, correction or erasure path. Related to there being no account-deletion feature.
-- **Nothing produces new ones.** `requests.delete` now removes the conversation with the request, so [`cleanup-orphan-conversations.ts`](../../../scripts/cleanup-orphan-conversations.ts) reporting **above** 620 means that fix regressed. The script is a monitoring instrument, not a pending action.
+- **Nothing produces new ones.** `requests.delete` removes the conversation with the request, so [`cleanup-orphan-conversations.ts`](../../../scripts/cleanup-orphan-conversations.ts) reporting **above** 620 means that path regressed. The script is a monitoring instrument, not a pending action.
 
 Reversing the decision needs a new decision, not an `--apply` run on the strength of this paragraph. The script destroys message content, so its dry run prints the message count per conversation — that is the number to read first.
 
@@ -353,12 +349,12 @@ The `console.error` on that path is **not a control**: this repository has no kn
 
 ### Retention and visibility
 
-Decided on SCRUM-636, which is where the options considered and rejected are recorded. **The reader exists: `user.pastConnections.me`** in [`pastConnections.ts`](../router/user/pastConnections.ts), the past-connections list in the profile (SCRUM-623). So three of the four rules below are no longer a constraint on whoever writes the first reader; they describe a procedure that is written and can be checked against it. The fourth is still unbuilt. Each says which it is.
+Decided on SCRUM-636, which is where the options considered and rejected are recorded. **The reader exists: `user.pastConnections.me`** in [`pastConnections.ts`](../router/user/pastConnections.ts), the past-connections list in the profile (SCRUM-623). Three of the four rules below are shipped and can be checked against it; the fourth is unbuilt. Each says which it is.
 
 Everything in this section applies to `message_contact` as well, which [has its own section below](#message-contacts) covering only where the two differ.
 
 - **Twelve months from `endedAt`**, not `formedAt`, so a carpool that ran for a year is not already half-expired the day it ends. Long enough for a co-op cycle plus the following term; short enough not to be a permanent social graph. **Shipped, as one constant** — `PAIRING_RETENTION_MONTHS` and `pairingRetentionCutoff` in [`carpoolPairing.ts`](carpoolPairing.ts), imported by both the sweep and the reader, so the window a row is deleted on and the window it is shown on cannot drift apart. `pastConnections.test.ts` pins the boundary to the millisecond, from both sides.
-- **Expiry is deletion, not anonymisation.** A pairing stripped of its user ids is useless to everything that reads it. [`scripts/expire-carpool-pairings.ts`](../../../scripts/expire-carpool-pairings.ts) is the sweep; **nothing runs it on a schedule yet** — SCRUM-675 chose a Lambda beside [`infra/report-digest/`](../../../infra/report-digest/) and SCRUM-871 is blocked on AWS access, so until then the sweep is hand-run and a dated tripwire test fails CI from 2027-07-01 rather than letting the obligation rest on memory. See [the scripts README](../../../scripts/README.md#expiring-retained-records-is-not-scheduled-yet). Filtering old rows out on read would hide them, and the commitment is that they are gone. **Shipped as a script, not as a schedule**, as above. And that closing sentence is about where expiry happens, not a rule the reader breaks: `user.pastConnections.me` filters on `endedAt` as well, and has to, _because_ the sweep is hand-run — between sweeps a row can be past the window and still present, and showing it would break the commitment rather than keep it. Deletion is the promise; the read filter keeps it true in the gaps rather than standing in for it.
+- **Expiry is deletion, not anonymisation.** A pairing stripped of its user ids is useless to everything that reads it. [`scripts/expire-carpool-pairings.ts`](../../../scripts/expire-carpool-pairings.ts) is the sweep. **Shipped as a script, not as a schedule**: SCRUM-675 chose a Lambda beside [`infra/report-digest/`](../../../infra/report-digest/) and SCRUM-871 is blocked on AWS access, so the sweep is hand-run and a dated tripwire test fails CI from 2027-07-01 rather than letting the obligation rest on memory. See [the scripts README](../../../scripts/README.md#expiring-retained-records-is-not-scheduled-yet). Deletion is the promise, so a read filter cannot stand in for it — but `user.pastConnections.me` filters on `endedAt` as well, because between hand-run sweeps a row can be past the window and still present. The filter keeps the promise true in the gaps.
 - **A user may read only their own pairings**, scoped from `ctx.session` and never from input — the `user.blocks.me` precedent, which resolves `preferredName || name` rather than returning a `PublicUser`. A pairing list should expose a counterpart's display name and nothing beyond what the user already saw while connected. No endpoint lets one user read another's list. **Shipped and verified against the procedure.** `me` is the router's only member and takes no input at all, so there is no field a client could use to name a different reader; the caller comes from `ctx.session.user?.id`. It selects three columns and returns three fields — a counterpart id, a display name and an end date — leaving `driverId`, `formedAt` and `groupId` unfetched rather than fetched and dropped. The id is there because the report and block buttons on that list need a target. `procedureAuthorization.test.ts` pins the procedure as `protected`; `pastConnections.test.ts` asserts the session scoping, the refusal without one, and the returned shape; `pastConnections.db.test.ts` shows a pairing to its two participants and to nobody else against a real database.
 - **Admins may read pairings only where they already read reports.** This is not to grow an admin surface of its own. **Not built, and the one rule here that is still a constraint on future work.** No admin procedure touches `carpool_pairing` — `user.admin.getReports` reads `report` and the conversation snapshot on it, nothing else — so there is no admin pairing surface to have got this right or wrong yet. If one is ever wanted, this bullet is the constraint it has to meet.
 
@@ -418,10 +414,10 @@ Decided on SCRUM-748 (2026-12-17), which closes spec §17.3. The alternatives ar
 
 - **The window is derived from the calendar, never stored as "last sent".** A "last sent at" timestamp makes the period a digest covers depend on when the job ran, so a late or repeated run reports a different week. Derived, a retry covers exactly the same reports.
 - **A week in `America/New_York` is 167, 168 or 169 hours.** No boundary is found by adding a week's milliseconds to another — `Mon 2026-10-26 00:00 EDT + 168h` is `Sun 2026-11-01 23:00 EST`. The day arithmetic runs on a UTC-anchored plain date and only the final midnight is resolved into the zone.
-- **The claim is the duplicate guard, and it is a raw conditional `UPDATE`.** `window_start` is the whole primary key, so concurrent runs contend for one row and MySQL serialises them. Same reason as the notification markers above: `updateMany` is not a compare-and-swap under `relationMode = "prisma"`, and `reportDigestDelivery.db.test.ts` demonstrates that against a real database rather than asserting it.
+- **The claim is the duplicate guard, and it is a raw conditional `UPDATE`.** `window_start` is the whole primary key, so concurrent runs contend for one row and MySQL serialises them. Same reason as the [notification markers](#notification-markers) below: `updateMany` is not a compare-and-swap under `relationMode = "prisma"`, and `reportDigestDelivery.db.test.ts` demonstrates that against a real database rather than asserting it.
 - **`SENT` is written only after SES resolves**, so a failed send leaves the week retryable instead of marked delivered. A released claim becomes `FAILED`, which is claimable — the status differs from `PENDING` only so an operator can see that something went wrong.
 - **`claim_token` is what stops a stalled run undoing a healthy one.** A claim expires after a lease so a crashed run cannot strand a week forever; whoever takes over writes a new token, and the original run's attempt to mark the week `SENT` then matches no row.
-- **The digest is sent by a scheduled Lambda**, defined in [`infra/report-digest/`](../../../infra/report-digest/), and by `scripts/send-report-digest.ts` when a week has to be sent by hand. Both call one implementation, so neither can claim a week the other would. See [that directory's README](../../../scripts/README.md#scheduling-the-report-digest) for why correctness does not depend on the trigger.
+- **The digest is sent by a scheduled Lambda**, defined in [`infra/report-digest/`](../../../infra/report-digest/), and by `scripts/send-report-digest.ts` when a week has to be sent by hand. Both call one implementation, so neither can claim a week the other would. See [the scripts README](../../../scripts/README.md#scheduling-the-report-digest) for why correctness does not depend on the trigger.
 - **The digest claims no email budget.** There is no sender to charge, and the recipients are staff resolved from `Permission` rather than an address a caller can choose.
 
 ## Notification markers
@@ -445,9 +441,9 @@ The request, message and acceptance emails each send at most once. Each is backe
 
 `email_send_budget` caps how much mail one account can emit, across all three procedures in `user.emails.*` together. `src/server/db/emailBudget.ts` owns it.
 
-**What it replaced, and why a marker was not enough.** The markers above stop one _thing_ being announced twice; they say nothing about how many things a caller can manufacture. `sendRequestNotification` used to bound that by counting the caller's `Request` rows created in the last hour — and `requests.delete` hard-deletes the row it counted. So `create` → notify → `delete`, repeated, held the count near one and never tripped: a signed-in user could send a chosen recipient unlimited branded mail from the verified SES identity, with up to 255 characters of their own text in it. The same loop reset the message cooldown too, because deleting a request takes its `Conversation` and every `Message` with it, so each new request opened a thread with no prior message to be within a cooldown of. SCRUM-606.
+**Why a marker is not enough, and why the count is of sends.** The markers above stop one _thing_ being announced twice; they say nothing about how many things a caller can manufacture. A count of anything the caller can delete is no bound at all. Counting the caller's recent `Request` rows fails because `requests.delete` hard-deletes them: `create` → notify → `delete`, repeated, holds the count near one, and the recipient gets unlimited branded mail from the verified SES identity with up to 255 characters of the caller's text in it. A message cooldown fails the same way, because deleting a request takes its `Conversation` and every `Message` with it, so each new request opens a thread with no prior message to be within a cooldown of (SCRUM-606).
 
-The fix is to count **sends**, in a table no procedure a caller can reach writes to. Nothing the caller can delete is in the count.
+So the budget counts **sends**, in a table no procedure a caller can reach writes to. Nothing the caller can delete is in the count.
 
 | Column         | Meaning                                                   |
 | -------------- | --------------------------------------------------------- |
@@ -458,9 +454,9 @@ The fix is to count **sends**, in a table no procedure a caller can reach writes
 - **The claim is a real compare-and-swap, and the cap lives in the `WHERE`.** Two statements: an `INSERT … ON DUPLICATE KEY UPDATE user_id = user_id` that creates the bucket and deliberately changes nothing if it exists, then `UPDATE … SET send_count = send_count + 1 WHERE … AND send_count < cap`. Only the second has to be atomic, and it is — a single `UPDATE` against one row, serialised on that row's lock, exactly as the markers above are.
 - **Writing the cap as `SET send_count = IF(send_count < cap, …)` would be wrong.** That statement always _matches_ the row and only sometimes _changes_ it, so telling a claim from a refusal would depend on the client reporting changed rather than matched rows — which is what `CLIENT_FOUND_ROWS` switches. With the cap in the `WHERE`, a spent budget matches nothing and both readings agree. `emailBudget.db.test.ts` asserts the at-cap claim reports zero against a real server.
 - **Claimed before the marker, refunded on every path that then declines to send.** A replay, a staging-refused recipient and an SES failure all cost nothing, so the budget tracks mail that actually went out. Claiming in the other order would spend a one-shot marker on a send that never happened, and the recipient would never be told at all — where a spent budget only tells them late.
-- **Windows are fixed buckets, not sliding.** A sliding window needs a row per send to count over, which cannot be claimed in one statement. The cost is that a caller who spends a full budget at the end of one bucket and another at the start of the next sends twice the cap inside one window's length — a bounded burst, where the defect it replaces was unbounded.
+- **Windows are fixed buckets, not sliding.** A sliding window needs a row per send to count over, which cannot be claimed in one statement. The cost is that a caller who spends a full budget at the end of one bucket and another at the start of the next sends twice the cap inside one window's length — a bounded burst, where a count of deletable rows is unbounded.
 - **Rows are never pruned.** One per sender per bucket, and only for senders who actually send, so growth is bounded by active senders rather than by users. Nothing reads a bucket once its window has passed.
-- **No relation to `User`.** These rows are transient and nothing joins to them, and under `relationMode = "prisma"` a relation would add an emulated cascade to every user removal to tidy rows that expire on their own. The cost is that nothing cascades them away either: `prisma/seed.ts` has to name the table to clear it, and for a while it did not, so a re-seed left budgets attached to user ids the next seed handed to somebody else (SCRUM-615). `admin_audit_log` was in the same position for the same reason.
+- **No relation to `User`.** These rows are transient and nothing joins to them, and under `relationMode = "prisma"` a relation would add an emulated cascade to every user removal to tidy rows that expire on their own. The cost is that nothing cascades them away either: `prisma/seed.ts` has to name the table to clear it, or a re-seed leaves budgets attached to user ids the next seed hands to somebody else (SCRUM-615). `admin_audit_log` was in the same position for the same reason.
 
 ## Account deletion
 
@@ -482,7 +478,7 @@ A block means nothing once either user is gone, so it cascades. A report is evid
 
 - **The favourites relation is not part of this question.** `User.favorites` is an implicit many-to-many, and Prisma **refuses to compile** a referential action on one. Prisma owns that join table and clears it itself.
 - **The seed's delete order is load-bearing.** `deleteAllData` removes rows child-first and finishes with `user`, which is what lets it succeed against emulated `Restrict`. Reordering it or collapsing it into fewer calls breaks seeding. `SEED_DELETE_ORDER` covers every model in the schema but `VerificationToken`, and a test in `prisma/seed.test.ts` compares the two, so a model added without a decision about the wipe fails there rather than surviving a re-seed.
-- **The refusal is enforced, not just written down.** [`authAdapter.ts`](../authAdapter.ts) overrides `deleteUser` to throw. `PrismaAdapter` supplies a working-looking one, and inheriting it left the auth route carrying a primitive that could not work.
+- **The refusal is enforced, not just written down.** [`authAdapter.ts`](../authAdapter.ts) overrides `deleteUser` to throw, because `PrismaAdapter` supplies a working-looking one that can never succeed here.
 
 **If the decision is reversed**, the cascade is the easy part. The hard part is the product question: **what happens to messages a counterpart also participated in**, since deleting one party's messages edits the other party's history. Decide that first, then set the referential actions (migration **and** deploy request), remove the `deleteUser` refusal, add the procedure transactionally, delete the S3 object too — `profile-pictures/{env}/{userId}` is keyed on an id that would no longer resolve — and consider group membership.
 
@@ -490,11 +486,11 @@ Honouring a one-off erasure request is a **different question** from declining t
 
 ## Profile picture presence
 
-`User.profilePictureUpdatedAt` answers "does this user have a picture?" without leaving the datacenter, and it is the **only** answer: `getPresignedDownloadUrl` signs a URL when the column is set and returns `{ url: null }` when it is null. Signing is a local HMAC, so rendering an avatar makes no S3 request for anyone. It used to cost a `HeadObject` round trip purely to tell "no picture" from "picture exists" — and a cold explore view paid up to 50 of them.
+`User.profilePictureUpdatedAt` answers "does this user have a picture?" without leaving the datacenter, and it is the **only** answer: `getPresignedDownloadUrl` signs a URL when the column is set and returns `{ url: null }` when it is null. Signing is a local HMAC, so rendering an avatar makes no S3 request for anyone. Asking S3 instead would cost a `HeadObject` round trip per avatar purely to tell "no picture" from "picture exists", and a cold explore view renders up to 50.
 
-The client PUTs straight to S3, so nothing in that flow reaches the server; `user.recordProfilePictureUpload` exists for that reason and is called **after** the PUT returns `ok`. Writing the column when the URL is _issued_ would be simpler and wrong — signing is not evidence of an upload, and S3 rejects a body disagreeing with the signature, so the column would claim pictures that do not exist. The converse now matters as much: a PUT that succeeds without being recorded leaves an object the app never shows. The profile save reports that as a failed picture upload and keeps the file for a retry, which records it.
+The client PUTs straight to S3, so nothing in that flow reaches the server; `user.recordProfilePictureUpload` exists for that reason and is called **after** the PUT returns `ok`. Writing the column when the URL is _issued_ would be simpler and wrong — signing is not evidence of an upload, and S3 rejects a body disagreeing with the signature, so the column would claim pictures that do not exist. The converse matters as much: a PUT that succeeds without being recorded leaves an object the app never shows. The profile save reports that as a failed picture upload and keeps the file for a retry, which records it.
 
-Null reads as "no picture" only because the gap was closed first. The column was added **expand-only**: every row predating it was null whether or not an object existed, so for a while a null row still fell back to `HeadObject`. A one-off backfill then recorded each existing picture's S3 `LastModified` — not `now()`, so the column keeps meaning "when the picture last changed" — and the fallback was removed once a dry run reported nothing left to record on both staging and production. See [scripts/README.md](../../../scripts/README.md#has-a-script-been-applied-to-staging-or-production).
+**Null means "no picture" because every picture uploaded before the column existed was backfilled.** A one-off backfill recorded each one's S3 `LastModified` — not `now()`, so the column keeps meaning "when the picture last changed" — and a dry run reported nothing left to record on both staging and production. See [scripts/README.md](../../../scripts/README.md#has-a-script-been-applied-to-staging-or-production).
 
 - **There is no delete-picture path in the app** — only replacement, which writes a fresh timestamp. If removal is ever added it must clear the column, or the download path will sign URLs for a deleted object.
 - **The column is not exposed to clients.** It is read server-side inside `getPresignedDownloadUrl` and nowhere else.

@@ -130,7 +130,7 @@ Resolve transitions by workflow status **name**, never a hard-coded transition I
 ```
 1.  Jira first — get or create the issue            [To Do]
 2.  transition the issue                       → [In Progress]
-3.  own worktree SLOT off a fetched origin/main  ← not a branch switch in the shared checkout
+3.  own task worktree off a fetched origin/main  ← not a branch switch in the shared checkout
 4.  investigate: code + READMEs; Confluence only if needed
 5.  implement
 6.  yarn lint && yarn tsc            (yarn test where applicable)
@@ -151,31 +151,27 @@ Resolve transitions by workflow status **name**, never a hard-coded transition I
     (or → [Blocked] with what's blocking and what's needed)
 19. human reviews and merges, then sets     → [Done]
 20. human releases the workspace:
-      reusable slot:  git worktree unlock + ./scripts/wt-recycle.sh <slot> <next-branch>
       task worktree:  ./scripts/wt-cleanup.sh <task>
+      reusable slot:  git worktree unlock + ./scripts/wt-recycle.sh <slot> <next-branch>
 ```
 
-### One ticket, one slot, one session
+### One ticket, one worktree, one session
 
 ```
 one ticket
-  -> one isolated worktree SLOT
+  -> one isolated worktree
   -> one FRESH Claude session
   -> one PR
   -> STOP SESSION
 ```
 
-```
-one ticket != one permanent worktree directory
-```
-
-The **slot** is a directory and is reused: `.claude/worktrees/scrum` and `.claude/worktrees/infra` each hold one ticket at a time and many tickets in sequence. The **session** is a conversation and is never reused — it holds exactly one ticket, ever.
+The **worktree** is a directory. By default it is a task worktree, created for one ticket and removed after its merge. A reusable slot (`.claude/worktrees/scrum` or `.claude/worktrees/infra`) is the option for keeping dependencies warm: it holds one ticket at a time and many tickets in sequence. The **session** is a conversation and is never reused, whichever kind of directory it runs in — it holds exactly one ticket, ever.
 
 Running a second ticket in the same conversation is the expensive mistake: every turn re-sends the whole conversation, so cost grows with the square of its length, and the window fills until it is compacted and loses detail from work already done.
 
-A slot's path names no ticket, so **the branch is the only thing that identifies which ticket a workspace holds.** Verify it before editing. The [README](../README.md#working-in-a-worktree) has the commands and the `git worktree lock` ownership gate.
+**The branch is the only thing that reliably identifies which ticket a workspace holds.** A task worktree's name usually names its ticket, but a slot's names none. Verify the branch before editing. The [README](../README.md#working-in-a-worktree) has the commands and the `git worktree lock` ownership gate.
 
-**Recycling is the human's, between tickets.** A session never recycles its own slot, deletes its own branch, or removes its own worktree.
+**Releasing a workspace is the human's, after the merge.** A session never removes its own worktree, recycles its own slot, or deletes its own branch.
 
 **The PR is not the finish line.** After it exists, inspect its checks, its final diff, and its base and head branches. Confirm it contains only the intended changes and that the acceptance criteria are actually met. Report unmet criteria rather than implying the work is clean.
 

@@ -22,13 +22,13 @@ The `&&` is load-bearing. With a single `&`, `prisma generate` is backgrounded a
 
 ### There is no development build
 
-The two aliases used to read `NODE_ENV=development prisma generate && next build` and `NODE_ENV=production prisma generate && next build`, and this page used to say the three "differ only in `NODE_ENV`". Neither was true. A `VAR=value` prefix in a shell command list scopes the variable to **the first command only**, so `NODE_ENV` reached `prisma generate` and never `next build` — and `next build` sets `NODE_ENV=production` itself regardless. Every branch therefore got a production build, whichever script the console selected.
+**Every branch gets a production build, whichever script the console selects.** `next build` sets `NODE_ENV=production` itself, and a `VAR=value` prefix in a shell command list scopes the variable to **the first command only** — so `NODE_ENV=development prisma generate && next build` would reach `prisma generate` and never `next build`.
 
-They are now explicit aliases, so the three cannot drift apart again without someone meaning it. **Do not "fix" this by setting `NODE_ENV=development` for `next build`** — that opts the deployed app out of production optimisation, which is not what a staging branch wants. If a deployed environment ever needs to differ, `NEXT_PUBLIC_ENV` is the variable that already expresses which deployment this is, and it is validated against an allow-list in [`src/utils/env/browser.ts`](../src/utils/env/browser.ts).
+The two are explicit aliases, so the three cannot drift apart without someone meaning it. **Do not "fix" this by setting `NODE_ENV=development` for `next build`** — that opts the deployed app out of production optimisation, which is not what a staging branch wants. If a deployed environment ever needs to differ, `NEXT_PUBLIC_ENV` is the variable that already expresses which deployment this is, and it is validated against an allow-list in [`src/utils/env/browser.ts`](../src/utils/env/browser.ts).
 
 The names are kept rather than collapsed to one because **the console selects a script by name**. Deleting `build:development` breaks any branch whose `BUILD_ENV` is `development`, at deploy time, and the repository cannot see what that field holds.
 
-> **A `package.json` script is part of the deploy surface.** Because the console selects one by variable name, adding a `build:*` script puts it one console field away from running against a deployed environment. A previous `build:preview` entry force-pushed the schema and re-seeded; it was deleted for that reason.
+> **A `package.json` script is part of the deploy surface.** Because the console selects one by variable name, adding a `build:*` script puts it one console field away from running against a deployed environment. A `build:preview` entry that force-pushed the schema and re-seeded was deleted for that reason.
 
 ## Which Node version the deploy runs
 
@@ -40,7 +40,7 @@ To settle it, read `node --version` from a deploy log, or the build-image settin
 
 ## The environment contract
 
-Two separate things have to be true, and only the first used to be checked:
+Two separate things have to be true, and each has its own check:
 
 | Check                | Question                                                    |
 | -------------------- | ----------------------------------------------------------- |
