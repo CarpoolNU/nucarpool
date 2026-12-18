@@ -88,7 +88,9 @@
  *   npx ts-node scripts/purge-community-content.ts --apply --max 2000
  *
  * **Run `reconcile-community-counters.ts` afterwards** (§9.3). Nothing
- * schedules either script yet.
+ * schedules either script yet: SCRUM-871 carries the Lambda. Until then a
+ * dated tripwire in `purge-community-content.test.ts` fails from 2027-03-01,
+ * before any content can age past the window.
  */
 
 import {

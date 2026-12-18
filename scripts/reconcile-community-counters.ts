@@ -56,7 +56,9 @@
  *   npx ts-node scripts/reconcile-community-counters.ts --apply --max 2000
  *
  * Run it after any retention purge, and on a schedule thereafter (spec §9.3).
- * Nothing schedules it yet.
+ * Nothing schedules it yet: SCRUM-871 carries the Lambda, and the purge's
+ * dated tripwire in `purge-community-content.test.ts` holds both scripts'
+ * obligation until then.
  */
 
 import { Prisma, PrismaClient } from "@prisma/client";
