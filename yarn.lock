@@ -2756,20 +2756,20 @@
   resolved "https://registry.yarnpkg.com/@testing-library/user-event/-/user-event-14.6.14.tgz#ed8633a698375510cbfaa761d964a5c01ce4209b"
   integrity sha512-N2IuJHrFLa4uEpVzOqMjwoFJ26PLjbEZnX+8ogaDKRcKyKGb5WviZW4IZ1zOQZJzIZGpB0ESkG4QTjJ4ViiYtA==
 
-"@trpc/client@^11.36.8":
-  version "11.36.8"
-  resolved "https://registry.yarnpkg.com/@trpc/client/-/client-11.36.8.tgz#84d9f73dc0202e0f5c390125181fdc33a08b4b8a"
-  integrity sha512-xooXQIPUEyhha7OteFue2dlAFgNyFOCa3bLAqXLmntmRy+RrGpnlf+65q6nNpmOTnwfS+Gp9IsSBCAHLmIz5DQ==
+"@trpc/client@^11.36.15":
+  version "11.36.15"
+  resolved "https://registry.yarnpkg.com/@trpc/client/-/client-11.36.15.tgz#60ce92152b927a47ac2a7800f7e4959745b1834d"
+  integrity sha512-2vtexava9PsC7GM/G7QXjDeSFnOxTD+tzJ6oSPw96TKyoyatO6mkvRsvNkVWCvQwuTZt03CZUY1eDaokTga33A==
 
-"@trpc/server@^11.36.8":
-  version "11.36.8"
-  resolved "https://registry.yarnpkg.com/@trpc/server/-/server-11.36.8.tgz#2a2be73b70bf88a3a1e54840431821a2c4ebc0e2"
-  integrity sha512-oX/hSySrSHEZUmywu4o5Y79v2SKvJ/jOQtTsAfoc2Pg1hAwpLG1FzLHGytfo9mmgaOjjLOv4J9s00HVuTI2vAg==
+"@trpc/server@^11.36.15":
+  version "11.36.15"
+  resolved "https://registry.yarnpkg.com/@trpc/server/-/server-11.36.15.tgz#1785b15dc28d82ced6d2aaf7a7ce20942e9dbe9a"
+  integrity sha512-DVkajQXJurSAmRZvMHje2FdHR31y90S9agENaDf3LTJDvQR5l9c2wVn/66mL/VTUnmWzw8yVVi93cyPr87q9rA==
 
-"@trpc/tanstack-react-query@^11.36.8":
-  version "11.36.8"
-  resolved "https://registry.yarnpkg.com/@trpc/tanstack-react-query/-/tanstack-react-query-11.36.8.tgz#2a141a8b5c2f9c574a533f3b3a26f7fc33fe00be"
-  integrity sha512-rrIY1wPwLvssH+ZcbU2/cqRqU9/WWr4npmoCqEN6csas2m5c6SArAV8l/lXm/t4ikQVpGYYsQ5IzBgVqXOP7wg==
+"@trpc/tanstack-react-query@^11.36.15":
+  version "11.36.15"
+  resolved "https://registry.yarnpkg.com/@trpc/tanstack-react-query/-/tanstack-react-query-11.36.15.tgz#c66b576af4c4f155db75fc93922cf1a35fd7f1f8"
+  integrity sha512-3kpXPKXdNlNy0GJYkHafkU1hdT4ddb9FqbDe4+uBOhp75z+EqzX6k2LjJKGmF6D3eTsGx1GelJNXISYFNb0JPg==
 
 "@tsconfig/node10@^1.0.7":
   version "1.0.11"
