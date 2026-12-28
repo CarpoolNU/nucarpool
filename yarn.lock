@@ -1859,10 +1859,10 @@
   resolved "https://registry.yarnpkg.com/@next/env/-/env-15.5.29.tgz#eac699ab559a810f16e2172c1848eebb0a7579fc"
   integrity sha512-9SrTiTsgORa+KfhlXXAGC1eSs847E+d2MQTPUX+n7R5XA8g/B6ZitfL6GoYHNMLwG3Hzs1wjDH0/ME5WrGMqBQ==
 
-"@next/eslint-plugin-next@15.5.29":
-  version "15.5.29"
-  resolved "https://registry.yarnpkg.com/@next/eslint-plugin-next/-/eslint-plugin-next-15.5.29.tgz#33b8cba118863eef87a5ba581ffbfe706c1ee156"
-  integrity sha512-d3dH0WVbXr+W/3f/TMU6fl7vHJBuok7ugMCDPfRnHhCLl8ppAtFbfXgVHpnLrUirHN4vE5GkTMnId3Fmxv9UCQ==
+"@next/eslint-plugin-next@15.5.31":
+  version "15.5.31"
+  resolved "https://registry.yarnpkg.com/@next/eslint-plugin-next/-/eslint-plugin-next-15.5.31.tgz#6963473d2e35998c56fe4a77d370708be74b637b"
+  integrity sha512-8YkL/L8wHAJSXkcfHsRo80EaluQMqdJg4C1kTgH62vxsHsXN/4rFoAZWxctZKgPFb0zCdXlZCgeTzw0Q6ESJyw==
   dependencies:
     fast-glob "3.3.1"
 
@@ -2035,12 +2035,12 @@
   resolved "https://registry.yarnpkg.com/@pkgr/core/-/core-0.3.6.tgz#3569708bd4be4d8870ba32bf1c456dac81600d97"
   integrity sha512-SEeaJLb3qBNF/OaXnaR1NmmBbFYk1zC0ZH/52fATcRPLFg/p791YrcyFFy44Bo9sLaGuSuLp5Q6axbb/O+v/RA==
 
-"@playwright/test@1.65.2":
-  version "1.65.2"
-  resolved "https://registry.yarnpkg.com/@playwright/test/-/test-1.65.2.tgz#7fc283a18f48fded9224827224af44c965aa0b41"
-  integrity sha512-YCNiTHPXCL7V3SOXfjAW27WcmwhqtInvsSbz8by1nRKZ7n6/GGgZfXtEx2ALLs+yUpiMptPFCT9V4HskTVw8Tg==
+"@playwright/test@1.66.1":
+  version "1.66.1"
+  resolved "https://registry.yarnpkg.com/@playwright/test/-/test-1.66.1.tgz#c82bbc7d2e377c35086a4bf6ef65b9d76048e6b2"
+  integrity sha512-JDVkFvGJAOGyod8pCw6ts/Xz/IWaL0zo9VFLMRwZhrHocq2jEohmLJo1urZBTISHj2OGodaJX9y+O5Jpi85TgA==
   dependencies:
-    playwright "1.65.2"
+    playwright "1.66.1"
 
 "@popperjs/core@^2.11.8":
   version "2.11.8"
@@ -2751,10 +2751,10 @@
   dependencies:
     "@babel/runtime" "^7.12.5"
 
-"@testing-library/user-event@^14.6.14":
-  version "14.6.14"
-  resolved "https://registry.yarnpkg.com/@testing-library/user-event/-/user-event-14.6.14.tgz#ed8633a698375510cbfaa761d964a5c01ce4209b"
-  integrity sha512-N2IuJHrFLa4uEpVzOqMjwoFJ26PLjbEZnX+8ogaDKRcKyKGb5WviZW4IZ1zOQZJzIZGpB0ESkG4QTjJ4ViiYtA==
+"@testing-library/user-event@^14.6.15":
+  version "14.6.15"
+  resolved "https://registry.yarnpkg.com/@testing-library/user-event/-/user-event-14.6.15.tgz#a8bdf255c6bc47ad626573718fdcf9a1aed325ea"
+  integrity sha512-f4UV7aw+F+5JjUPQ+sGeNmh6DH5N0Op2RpGkNfkJszC/sWLOIwCNaicdzR0xz5cb1GXbQwz/cWPm8XBmALkcHQ==
 
 "@trpc/client@^11.36.8":
   version "11.36.8"
@@ -2936,10 +2936,10 @@
   dependencies:
     undici-types "~8.9.0"
 
-"@types/node@^22.20.7":
-  version "22.20.7"
-  resolved "https://registry.yarnpkg.com/@types/node/-/node-22.20.7.tgz#7896a7b5a9f7e977d74ced8c5b91610ee569fc84"
-  integrity sha512-F/Mcc4pD3YwXQCG50hb8BjB5RmrOere6hge7n2XHf0V8tpkZOVEjwYv9Ql7n0MpMn8Bv7+q12P9w6UHsBm0Sfw==
+"@types/node@^22.20.8":
+  version "22.20.8"
+  resolved "https://registry.yarnpkg.com/@types/node/-/node-22.20.8.tgz#8a267fcb53ca2c4777903d6db182da57184f5de2"
+  integrity sha512-HIbu2jGjtyPQptTmB/D/rtGXwdz5ZRxQ9AkMJCT/t7jNNg/+91X+pOBGV9/PC1Qt78QXrnptUfkssoDQyWgsAA==
   dependencies:
     undici-types "~6.21.0"
 
@@ -4583,12 +4583,12 @@ escape-string-regexp@^4.0.0:
   resolved "https://registry.npmjs.org/escape-string-regexp/-/escape-string-regexp-4.0.0.tgz"
   integrity sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==
 
-eslint-config-next@15.5.29:
-  version "15.5.29"
-  resolved "https://registry.yarnpkg.com/eslint-config-next/-/eslint-config-next-15.5.29.tgz#4c49576d557ac7ffd719903a4ddc9087922c7ee1"
-  integrity sha512-44lyVuWyyuYgLeuJvuHSMcvHsfC/JLae6C2xCdi6neWAxk94vKm5qGBFmTrGQavQ2JIL2Jrll16incpNlKOJbQ==
+eslint-config-next@15.5.31:
+  version "15.5.31"
+  resolved "https://registry.yarnpkg.com/eslint-config-next/-/eslint-config-next-15.5.31.tgz#f9b3d136b1c03aa0bbe4765124714acb1afa38ed"
+  integrity sha512-BEz0uGwhM7vKNT4ytmnEUUcEZjfWAhm0WxPTFzgNKziP36ZwF+xLFDMw6gXsRZa5TweCHQAQggSilUgw9UEeRg==
   dependencies:
-    "@next/eslint-plugin-next" "15.5.29"
+    "@next/eslint-plugin-next" "15.5.31"
     "@rushstack/eslint-patch" "^1.10.3"
     "@typescript-eslint/eslint-plugin" "^5.4.2 || ^6.0.0 || ^7.0.0 || ^8.0.0"
     "@typescript-eslint/parser" "^5.4.2 || ^6.0.0 || ^7.0.0 || ^8.0.0"
@@ -7194,17 +7194,17 @@ pkg-dir@^4.2.0:
   dependencies:
     find-up "^4.0.0"
 
-playwright-core@1.65.2:
-  version "1.65.2"
-  resolved "https://registry.yarnpkg.com/playwright-core/-/playwright-core-1.65.2.tgz#10b242db00a3cf9d01d2cc38cd91afb66664be6c"
-  integrity sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA==
+playwright-core@1.66.1:
+  version "1.66.1"
+  resolved "https://registry.yarnpkg.com/playwright-core/-/playwright-core-1.66.1.tgz#4517860d083771a4db40385c87cdf79653671a97"
+  integrity sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==
 
-playwright@1.65.2:
-  version "1.65.2"
-  resolved "https://registry.yarnpkg.com/playwright/-/playwright-1.65.2.tgz#0d52d659720f7bd5fe1bfd26602c442092e23487"
-  integrity sha512-Bfg9lfUnqknFzjWrvz2GMckl656TWYwDHiR+T8MQK1V+Sp1D+ODuxpcsnMQ31BYH+LBiKs6kXRMInesqO8F41w==
+playwright@1.66.1:
+  version "1.66.1"
+  resolved "https://registry.yarnpkg.com/playwright/-/playwright-1.66.1.tgz#600bf92f7a15438315f75430575968a6005de125"
+  integrity sha512-dc9JMi1mUPTn0lNKkxLZQBFbFV3pU2xJjjCKx6mNi20ipII36WjWGsf+Yh/J7HrL5dxl4QtR3G892K/FLabMPw==
   dependencies:
-    playwright-core "1.65.2"
+    playwright-core "1.66.1"
 
 possible-typed-array-names@^1.0.0:
   version "1.0.0"
@@ -7221,7 +7221,7 @@ postcss-value-parser@^4.0.2:
   resolved "https://registry.npmjs.org/postcss-value-parser/-/postcss-value-parser-4.2.0.tgz"
   integrity sha512-1NNCs6uurfkVbeXG4S8JFT9t19m45ICnif8zWLd5oPSZ50QnwMfK+H3jv408d4jw/7Bttv5axS5IiHoLaVNHeQ==
 
-postcss@8.4.31, postcss@8.5.34, postcss@^8.4.38, postcss@^8.5.25:
+postcss@8.4.31, postcss@8.5.34:
   version "8.5.34"
   resolved "https://registry.yarnpkg.com/postcss/-/postcss-8.5.34.tgz#2c831942dc7c6896aa87e891e6e38c8f56f02c3f"
   integrity sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==
@@ -7229,6 +7229,15 @@ postcss@8.4.31, postcss@8.5.34, postcss@^8.4.38, postcss@^8.5.25:
     nanoid "^3.3.20"
     picocolors "^1.1.1"
     source-map-js "^1.2.4"
+
+postcss@8.5.35, postcss@^8.4.38, postcss@^8.5.25:
+  version "8.5.35"
+  resolved "https://registry.yarnpkg.com/postcss/-/postcss-8.5.35.tgz#ca6d3988e25df51374f02e983615dcf48f3f3e4c"
+  integrity sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==
+  dependencies:
+    nanoid "^3.3.20"
+    picocolors "^1.1.1"
+    source-map-js "^1.3.0"
 
 preact-render-to-string@^5.1.19:
   version "5.2.6"
@@ -7252,10 +7261,10 @@ prettier-plugin-tailwindcss@^0.8.1:
   resolved "https://registry.yarnpkg.com/prettier-plugin-tailwindcss/-/prettier-plugin-tailwindcss-0.8.1.tgz#bb30f2794dbaa2ef0d36e39ebc258c8c03d8f0c3"
   integrity sha512-iaFMYqDsE4ffdDkn5qup0j5f2aCEBFZrdrZnvu9QKTlWx/iGPeQ4HHu7b7fCPMxeo9nwQBiOAh2nSypdFYWJkw==
 
-prettier@3.10.2:
-  version "3.10.2"
-  resolved "https://registry.yarnpkg.com/prettier/-/prettier-3.10.2.tgz#b5cecbafb490b54f749723ca735ee3407a5834c9"
-  integrity sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==
+prettier@3.10.3:
+  version "3.10.3"
+  resolved "https://registry.yarnpkg.com/prettier/-/prettier-3.10.3.tgz#8f1122175905f7538bb46dd98520d4c256a97431"
+  integrity sha512-BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==
 
 pretty-format@30.5.0:
   version "30.5.0"
@@ -7882,7 +7891,7 @@ slash@^3.0.0:
   resolved "https://registry.npmjs.org/slash/-/slash-3.0.0.tgz"
   integrity sha512-g9Q1haeby36OSStwb4ntCGGGaKsaVSjQ68fBxoQcutl5fS1vuY18H3wSt3jFyFtrkx+Kz0V1G85A4MyAdDMi2Q==
 
-source-map-js@^1.2.1, source-map-js@^1.2.4:
+source-map-js@^1.2.1, source-map-js@^1.2.4, source-map-js@^1.3.0:
   version "1.3.0"
   resolved "https://registry.yarnpkg.com/source-map-js/-/source-map-js-1.3.0.tgz#4456112bd033ae3ed9feaa584bec4f08a409b727"
   integrity sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==
